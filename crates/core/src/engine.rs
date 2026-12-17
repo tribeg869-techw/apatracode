@@ -1,14 +1,14 @@
 //! The engine turn loop.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use apatracode_protocol::{TurnEnd, TurnEvent};
+use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
 use apatracode_providers::{
     Message, Provider, ProviderEvent, ProviderRequest, ToolCall, ToolSchema,
 };
-use apatracode_tools::Registry;
+use apatracode_tools::{Registry, Risk};
 use futures_util::StreamExt;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
@@ -25,12 +25,53 @@ pub enum EngineError {
     Store(#[from] StoreError),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Build,
+    Plan,
+}
+
+impl Mode {
+    pub fn parse(value: &str) -> Option<Mode> {
+        match value {
+            "build" => Some(Mode::Build),
+            "plan" => Some(Mode::Plan),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Build => "build",
+            Mode::Plan => "plan",
+        }
+    }
+}
+
+#[async_trait::async_trait]
+pub trait Approver: Send + Sync {
+    async fn approve(&self, request: ApprovalRequest) -> ApprovalDecision;
+}
+
+/// Default approver: every write or command is denied until a client can ask.
+pub struct DenyAll;
+
+#[async_trait::async_trait]
+impl Approver for DenyAll {
+    async fn approve(&self, _request: ApprovalRequest) -> ApprovalDecision {
+        ApprovalDecision::Deny
+    }
+}
+
 pub struct Engine {
     provider: Arc<dyn Provider>,
     tools: Arc<Registry>,
     store: SessionStore,
     model: String,
+    approver: Arc<dyn Approver>,
     sessions: HashMap<String, Session>,
+    modes: HashMap<String, Mode>,
+    allowlists: HashMap<String, HashSet<String>>,
 }
 
 impl Engine {
@@ -45,8 +86,16 @@ impl Engine {
             tools,
             store,
             model,
+            approver: Arc::new(DenyAll),
             sessions: HashMap::new(),
+            modes: HashMap::new(),
+            allowlists: HashMap::new(),
         }
+    }
+
+    pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
+        self.approver = approver;
+        self
     }
 
     pub fn store(&self) -> &SessionStore {
@@ -68,6 +117,31 @@ impl Engine {
         let session = self.store.load(id)?;
         self.sessions.insert(id.to_string(), session.clone());
         Ok(session)
+    }
+
+    pub fn resume_latest(&mut self, cwd: &Path) -> Result<Option<Session>, EngineError> {
+        Ok(self.store.latest_for_cwd(cwd).map(|session| {
+            self.sessions.insert(session.id.clone(), session.clone());
+            session
+        }))
+    }
+
+    pub fn set_mode(&mut self, session_id: &str, mode: Mode) -> Result<(), EngineError> {
+        if !self.sessions.contains_key(session_id) {
+            return Err(EngineError::UnknownSession(session_id.to_string()));
+        }
+        self.modes.insert(session_id.to_string(), mode);
+        Ok(())
+    }
+
+    pub fn mode(&self, session_id: &str) -> Mode {
+        self.modes.get(session_id).copied().unwrap_or(Mode::Build)
+    }
+
+    fn is_allowed(&self, session_id: &str, tool: &str) -> bool {
+        self.allowlists
+            .get(session_id)
+            .is_some_and(|allowed| allowed.contains(tool))
     }
 
     fn persist(&self, session_id: &str, message: &Message) -> Result<(), EngineError> {
@@ -117,8 +191,73 @@ impl Engine {
         result
     }
 
+    async fn call_tool(
+        &mut self,
+        session_id: &str,
+        cwd: &Path,
+        call: &ToolCall,
+        mode: Mode,
+        cancel: &CancellationToken,
+        turn_id: &str,
+        events: &UnboundedSender<TurnEvent>,
+    ) -> Result<Option<(bool, String)>, EngineError> {
+        let Some(tool) = self.tools.get(&call.name) else {
+            return Ok(Some((false, format!("unknown tool `{}`", call.name))));
+        };
+        let spec = tool.spec();
+
+        if mode == Mode::Plan && spec.risk == Risk::Write {
+            return Ok(Some((
+                false,
+                format!("`{}` is not available in plan mode", spec.id),
+            )));
+        }
+
+        if spec.risk != Risk::Read && !self.is_allowed(session_id, spec.id) {
+            let request = ApprovalRequest {
+                approval_id: uuid::Uuid::new_v4().to_string(),
+                session_id: session_id.to_string(),
+                tool: spec.id.to_string(),
+                risk: match spec.risk {
+                    Risk::Read => "read",
+                    Risk::Write => "write",
+                    Risk::Execute => "execute",
+                }
+                .to_string(),
+                summary: tool.summary(&call.arguments),
+                diff: tool.preview(&call.arguments, cwd),
+            };
+            let approver = self.approver.clone();
+            let decision = tokio::select! {
+                decision = approver.approve(request) => decision,
+                _ = cancel.cancelled() => {
+                    self.end_turn(session_id, turn_id, TurnEnd::Cancelled, events)?;
+                    return Ok(None);
+                }
+            };
+            match decision {
+                ApprovalDecision::Deny => {
+                    return Ok(Some((false, "Denied by the user.".to_string())));
+                }
+                ApprovalDecision::AllowSession => {
+                    self.allowlists
+                        .entry(session_id.to_string())
+                        .or_default()
+                        .insert(spec.id.to_string());
+                }
+                ApprovalDecision::AllowOnce => {}
+            }
+        }
+
+        let outcome = match tool.execute(call.arguments.clone(), cwd).await {
+            Ok(output) => (true, output.content),
+            Err(err) => (false, err.to_string()),
+        };
+        Ok(Some(outcome))
+    }
+
     async fn run_on(
-        &self,
+        &mut self,
         session: &mut Session,
         prompt: String,
         events: &UnboundedSender<TurnEvent>,
@@ -140,19 +279,22 @@ impl Engine {
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
             }
 
+            let mode = self.mode(&session_id);
+            let tools: Vec<ToolSchema> = self
+                .tools
+                .specs()
+                .into_iter()
+                .filter(|spec| !(mode == Mode::Plan && spec.risk == Risk::Write))
+                .map(|spec| ToolSchema {
+                    name: spec.id.to_string(),
+                    description: spec.description.to_string(),
+                    parameters: spec.parameters,
+                })
+                .collect();
             let request = ProviderRequest {
                 model: self.model.clone(),
                 messages: session.messages.clone(),
-                tools: self
-                    .tools
-                    .specs()
-                    .into_iter()
-                    .map(|spec| ToolSchema {
-                        name: spec.id.to_string(),
-                        description: spec.description.to_string(),
-                        parameters: spec.parameters,
-                    })
-                    .collect(),
+                tools,
             };
             let mut stream = self.provider.stream(request);
             let mut assistant_text = String::new();
@@ -218,12 +360,11 @@ impl Engine {
             self.persist(&session_id, &assistant)?;
 
             for call in &tool_calls {
-                let (ok, content) = match self.tools.get(&call.name) {
-                    Some(tool) => match tool.execute(call.arguments.clone(), &session.cwd).await {
-                        Ok(output) => (true, output.content),
-                        Err(err) => (false, err.to_string()),
-                    },
-                    None => (false, format!("unknown tool `{}`", call.name)),
+                let outcome = self
+                    .call_tool(&session_id, &session.cwd, call, mode, cancel, &turn_id, events)
+                    .await?;
+                let Some((ok, content)) = outcome else {
+                    return Ok(());
                 };
                 let _ = events.send(TurnEvent::ToolResult {
                     call_id: call.id.clone(),

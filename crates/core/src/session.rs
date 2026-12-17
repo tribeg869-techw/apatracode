@@ -112,6 +112,34 @@ impl SessionStore {
         Ok(())
     }
 
+    pub fn latest_for_cwd(&self, cwd: &Path) -> Option<Session> {
+        let entries = fs::read_dir(&self.dir).ok()?;
+        let mut best: Option<(SystemTime, Session)> = None;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Ok(session) = self.load(stem) else {
+                continue;
+            };
+            if session.cwd != cwd {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(time, _)| modified > *time) {
+                best = Some((modified, session));
+            }
+        }
+        best.map(|(_, session)| session)
+    }
+
     pub fn load(&self, session_id: &str) -> Result<Session, StoreError> {
         if !Self::valid_id(session_id) {
             return Err(StoreError::Missing(session_id.to_string()));

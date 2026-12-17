@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use apatracode_core::{Engine, MAX_STEPS};
-use apatracode_protocol::{TurnEnd, TurnEvent};
+use apatracode_core::{Approver, Engine, MAX_STEPS, Mode};
+use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
 use apatracode_providers::{Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream};
 use futures_util::stream::{self, StreamExt};
 use tokio::sync::Notify;
@@ -181,4 +181,170 @@ async fn cancel_before_start_skips_the_provider() {
     let events = run_turn_with(&mut engine, &session_id, "hello", token).await;
     assert_eq!(events, vec![TurnEvent::TurnFinished { reason: TurnEnd::Cancelled }]);
     assert_eq!(*provider.calls.lock().unwrap(), 0);
+}
+
+struct HangingApprover {
+    started: Arc<Notify>,
+}
+
+#[async_trait::async_trait]
+impl Approver for HangingApprover {
+    async fn approve(&self, _request: ApprovalRequest) -> ApprovalDecision {
+        self.started.notify_one();
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn denied_write_reports_failure_and_leaves_the_file_untouched() {
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "write_file",
+            serde_json::json!({"path": "new.txt", "content": "hello"}),
+        ),
+        text_reply("done"),
+    ]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::Deny]);
+    let (mut engine, _store) = make_engine_approver(provider, "approval-deny", approver.clone());
+    let cwd = cwd_with_file("approval-deny-cwd", "a.txt", "x");
+    let session_id = engine.new_session(&cwd).unwrap();
+
+    let events = run_turn_text(&mut engine, &session_id, "write a file").await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        TurnEvent::ToolResult { ok: false, content, .. } if content == "Denied by the user."
+    )));
+    assert!(!cwd.join("new.txt").exists());
+    let requests = approver.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].tool, "write_file");
+    assert!(!requests[0].summary.is_empty());
+    assert!(requests[0]
+        .diff
+        .as_deref()
+        .unwrap_or_default()
+        .contains("+hello"));
+    assert_eq!(
+        events.last(),
+        Some(&TurnEvent::TurnFinished { reason: TurnEnd::Completed })
+    );
+}
+
+#[tokio::test]
+async fn allow_once_asks_for_every_call() {
+    let provider = Scripted::new(vec![
+        tool_reply("c1", "write_file", serde_json::json!({"path": "a.txt", "content": "one"})),
+        tool_reply("c2", "write_file", serde_json::json!({"path": "b.txt", "content": "two"})),
+        text_reply("done"),
+    ]);
+    let approver = RecordingApprover::new(vec![
+        ApprovalDecision::AllowOnce,
+        ApprovalDecision::AllowOnce,
+    ]);
+    let (mut engine, _store) = make_engine_approver(provider, "approval-once", approver.clone());
+    let cwd = cwd_with_file("approval-once-cwd", "placeholder.txt", "x");
+    let session_id = engine.new_session(&cwd).unwrap();
+
+    let events = run_turn_text(&mut engine, &session_id, "write twice").await;
+    assert_eq!(approver.requests().len(), 2);
+    assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).unwrap(), "one");
+    assert_eq!(std::fs::read_to_string(cwd.join("b.txt")).unwrap(), "two");
+    assert_eq!(
+        events.last(),
+        Some(&TurnEvent::TurnFinished { reason: TurnEnd::Completed })
+    );
+}
+
+#[tokio::test]
+async fn allow_session_stops_asking_for_the_same_tool() {
+    let provider = Scripted::new(vec![
+        tool_reply("c1", "write_file", serde_json::json!({"path": "a.txt", "content": "one"})),
+        tool_reply("c2", "write_file", serde_json::json!({"path": "b.txt", "content": "two"})),
+        text_reply("done"),
+    ]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::AllowSession]);
+    let (mut engine, _store) = make_engine_approver(provider, "approval-session", approver.clone());
+    let cwd = cwd_with_file("approval-session-cwd", "placeholder.txt", "x");
+    let session_id = engine.new_session(&cwd).unwrap();
+
+    run_turn_text(&mut engine, &session_id, "write twice").await;
+    assert_eq!(approver.requests().len(), 1);
+    assert!(cwd.join("a.txt").exists());
+    assert!(cwd.join("b.txt").exists());
+}
+
+#[tokio::test]
+async fn plan_mode_hides_write_tools_and_keeps_shell_approval_gated() {
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "write_file",
+            serde_json::json!({"path": "x.txt", "content": "no"}),
+        ),
+        tool_reply("c2", "run_command", serde_json::json!({"command": "echo hi"})),
+        text_reply("planned"),
+    ]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::AllowOnce]);
+    let (mut engine, _store) =
+        make_engine_approver(provider.clone(), "plan-mode", approver.clone());
+    let cwd = cwd_with_file("plan-mode-cwd", "a.txt", "x");
+    let session_id = engine.new_session(&cwd).unwrap();
+    engine.set_mode(&session_id, Mode::Plan).unwrap();
+
+    let events = run_turn_text(&mut engine, &session_id, "plan").await;
+    let calls = provider.calls();
+    let names: Vec<&str> = calls[0].tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert!(names.contains(&"read_file"), "{names:?}");
+    assert!(names.contains(&"run_command"), "{names:?}");
+    assert!(!names.contains(&"write_file"), "{names:?}");
+    assert!(!names.contains(&"edit_file"), "{names:?}");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        TurnEvent::ToolResult { ok: false, content, .. } if content.contains("plan mode")
+    )));
+    assert!(!cwd.join("x.txt").exists());
+    let requests = approver.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].tool, "run_command");
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_for_approval_ends_the_turn() {
+    let provider = Scripted::new(vec![tool_reply(
+        "c1",
+        "write_file",
+        serde_json::json!({"path": "never.txt", "content": "x"}),
+    )]);
+    let approver = Arc::new(HangingApprover { started: Arc::new(Notify::new()) });
+    let (mut engine, _store) =
+        make_engine_approver(provider, "approval-cancel", approver.clone());
+    let cwd = cwd_with_file("approval-cancel-cwd", "a.txt", "x");
+    let session_id = engine.new_session(&cwd).unwrap();
+
+    let token = CancellationToken::new();
+    let token_clone = token.clone();
+    let started = approver.started.clone();
+    tokio::spawn(async move {
+        started.notified().await;
+        token_clone.cancel();
+    });
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        engine.run_turn(&session_id, "write".into(), tx, token),
+    )
+    .await;
+    assert!(result.is_ok(), "turn did not finish after cancel");
+    result.unwrap().unwrap();
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events.last(),
+        Some(&TurnEvent::TurnFinished { reason: TurnEnd::Cancelled })
+    );
+    assert!(!cwd.join("never.txt").exists());
 }

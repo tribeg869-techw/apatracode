@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use apatracode_core::{Engine, SessionStore};
-use apatracode_protocol::TurnEvent;
+use apatracode_core::{Approver, Engine, SessionStore};
+use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEvent};
 use apatracode_providers::{
     Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream, StopReason,
 };
-use apatracode_tools::{ReadFile, Registry};
+use apatracode_tools::{EditFile, ReadFile, Registry, RunCommand, WriteFile};
 use futures_util::stream;
 use tokio_util::sync::CancellationToken;
 
@@ -51,6 +51,9 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 pub fn registry() -> Arc<Registry> {
     let mut registry = Registry::new();
     registry.register(Arc::new(ReadFile));
+    registry.register(Arc::new(WriteFile));
+    registry.register(Arc::new(EditFile));
+    registry.register(Arc::new(RunCommand));
     Arc::new(registry)
 }
 
@@ -58,6 +61,47 @@ pub fn make_engine(provider: Arc<Scripted>, tag: &str) -> (Engine, SessionStore)
     let store = SessionStore::new(temp_dir(tag).join("sessions"));
     let engine = Engine::new(provider, registry(), store.clone(), "test-model".into());
     (engine, store)
+}
+
+pub fn make_engine_approver(
+    provider: Arc<Scripted>,
+    tag: &str,
+    approver: Arc<dyn Approver>,
+) -> (Engine, SessionStore) {
+    let store = SessionStore::new(temp_dir(tag).join("sessions"));
+    let engine = Engine::new(provider, registry(), store.clone(), "test-model".into())
+        .with_approver(approver);
+    (engine, store)
+}
+
+pub struct RecordingApprover {
+    decisions: Mutex<VecDeque<ApprovalDecision>>,
+    requests: Mutex<Vec<ApprovalRequest>>,
+}
+
+impl RecordingApprover {
+    pub fn new(decisions: Vec<ApprovalDecision>) -> Arc<Self> {
+        Arc::new(Self {
+            decisions: Mutex::new(decisions.into()),
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn requests(&self) -> Vec<ApprovalRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl Approver for RecordingApprover {
+    async fn approve(&self, request: ApprovalRequest) -> ApprovalDecision {
+        self.requests.lock().unwrap().push(request);
+        self.decisions
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(ApprovalDecision::Deny)
+    }
 }
 
 pub async fn run_turn_text(engine: &mut Engine, session_id: &str, prompt: &str) -> Vec<TurnEvent> {
