@@ -1,0 +1,90 @@
+use apatracode_providers::{
+    Message, OpenAiCompat, Provider, ProviderEvent, ProviderRequest, StopReason,
+};
+use futures_util::StreamExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+const BODY: &str = concat!(
+    "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"a.rs\\\"}\"}}]}}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+    "data: [DONE]\n\n"
+);
+
+async fn serve_once(body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+        );
+        let _ = sock.write_all(response.as_bytes()).await;
+        let _ = sock.flush().await;
+    });
+    format!("http://{addr}")
+}
+
+fn request() -> ProviderRequest {
+    ProviderRequest {
+        model: "test-model".into(),
+        messages: vec![Message::user("hello")],
+        tools: vec![],
+    }
+}
+
+#[tokio::test]
+async fn stream_parses_text_tool_calls_and_finish() {
+    let base = serve_once(BODY).await;
+    let provider = OpenAiCompat::new(base, None, "test-model".into());
+    let mut stream = provider.stream(request());
+    let mut events = Vec::new();
+    while let Some(item) = stream.next().await {
+        events.push(item.expect("stream item"));
+    }
+    assert_eq!(
+        events,
+        vec![
+            ProviderEvent::TextDelta("Hello".into()),
+            ProviderEvent::ToolCall {
+                id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({"path": "a.rs"}),
+            },
+            ProviderEvent::Finished { stop: StopReason::ToolCalls },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn truncated_stream_reports_an_error() {
+    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+        );
+        let _ = sock.write_all(response.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    });
+    let provider = OpenAiCompat::new(format!("http://{addr}"), None, "test-model".into());
+    let mut stream = provider.stream(request());
+    let mut events = Vec::new();
+    let mut saw_error = false;
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(event) => events.push(event),
+            Err(_) => saw_error = true,
+        }
+    }
+    assert_eq!(events, vec![ProviderEvent::TextDelta("partial".into())]);
+    assert!(saw_error, "stream ended without [DONE] must report an error");
+}
