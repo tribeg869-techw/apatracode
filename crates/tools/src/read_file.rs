@@ -1,0 +1,76 @@
+//! `read_file`: reads a text file inside the session working directory.
+
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
+
+const DEFAULT_LIMIT: usize = 2000;
+
+pub struct ReadFile;
+
+#[async_trait::async_trait]
+impl Tool for ReadFile {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            id: "read_file",
+            description: "Read a text file inside the session working directory.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "start_line": {"type": "integer", "minimum": 1},
+                    "limit": {"type": "integer", "minimum": 1}
+                },
+                "required": ["path"]
+            }),
+            risk: Risk::Read,
+        }
+    }
+
+    async fn execute(&self, args: Value, cwd: &Path) -> Result<ToolOutput, ToolError> {
+        let path = args["path"]
+            .as_str()
+            .ok_or_else(|| ToolError("read_file needs a string `path`".into()))?;
+        let start_line = args["start_line"].as_u64().map_or(1, |n| n.max(1)) as usize;
+        let limit = args["limit"]
+            .as_u64()
+            .map_or(DEFAULT_LIMIT, |n| n as usize)
+            .max(1);
+
+        let cwd = tokio::fs::canonicalize(cwd)
+            .await
+            .map_err(|e| ToolError(format!("cannot resolve working directory: {e}")))?;
+        let target = tokio::fs::canonicalize(cwd.join(path))
+            .await
+            .map_err(|e| ToolError(format!("cannot read `{path}`: {e}")))?;
+        if !target.starts_with(&cwd) {
+            return Err(ToolError(format!("path `{path}` is outside the workspace")));
+        }
+        if !tokio::fs::metadata(&target)
+            .await
+            .map_err(|e| ToolError(format!("cannot read `{path}`: {e}")))?
+            .is_file()
+        {
+            return Err(ToolError(format!("`{path}` is not a file")));
+        }
+
+        let content = tokio::fs::read_to_string(&target)
+            .await
+            .map_err(|e| ToolError(format!("cannot read `{path}`: {e}")))?;
+        let lines: Vec<&str> = content.lines().collect();
+        let total = lines.len();
+        let from = (start_line - 1).min(total);
+        let to = (from + limit).min(total);
+        let slice = &lines[from..to];
+        let mut out = slice.join("\n");
+        if to < total {
+            out.push_str(&format!(
+                "\n… truncated (showing {} of {total} lines)",
+                slice.len()
+            ));
+        }
+        Ok(ToolOutput { content: out })
+    }
+}
