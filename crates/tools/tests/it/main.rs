@@ -76,3 +76,55 @@ fn registry_exposes_read_file_with_read_risk() {
     assert!(registry.get("read_file").is_some());
     assert!(registry.get("nope").is_none());
 }
+
+#[test]
+fn diff_is_empty_for_equal_inputs() {
+    assert_eq!(apatracode_tools::diff::unified_diff("f.rs", "a\nb\n", "a\nb\n"), "");
+}
+
+#[test]
+fn diff_shows_headers_and_changed_lines() {
+    let diff = apatracode_tools::diff::unified_diff("f.rs", "a\nb\n", "a\nc\n");
+    assert!(diff.contains("--- a/f.rs"), "{diff}");
+    assert!(diff.contains("+++ b/f.rs"), "{diff}");
+    assert!(diff.contains("@@ "), "{diff}");
+    assert!(diff.lines().any(|l| l == "-b"), "{diff}");
+    assert!(diff.lines().any(|l| l == "+c"), "{diff}");
+}
+
+#[test]
+fn diff_of_a_new_or_deleted_file_only_adds_or_removes() {
+    let added = apatracode_tools::diff::unified_diff("new.rs", "", "x\ny\n");
+    assert!(added.lines().any(|l| l == "+x"));
+    assert!(added.lines().any(|l| l == "+y"));
+    assert!(!added.lines().any(|l| l.starts_with('-') && !l.starts_with("--- ")), "{added}");
+
+    let removed = apatracode_tools::diff::unified_diff("old.rs", "x\ny\n", "");
+    assert!(removed.lines().any(|l| l == "-x"));
+    assert!(removed.lines().any(|l| l == "-y"));
+    assert!(!removed.lines().any(|l| l.starts_with('+') && !l.starts_with("+++ ")), "{removed}");
+}
+
+fn numbered_lines(count: usize) -> Vec<String> {
+    (1..=count).map(|n| format!("line {n}")).collect()
+}
+
+#[test]
+fn far_apart_changes_split_into_two_hunks() {
+    let old = numbered_lines(20);
+    let mut new = old.clone();
+    new[1] = "changed two".into();
+    new[18] = "changed nineteen".into();
+    let diff = apatracode_tools::diff::unified_diff("f.txt", &old.join("\n"), &new.join("\n"));
+    assert_eq!(diff.matches("@@ ").count(), 2, "{diff}");
+}
+
+#[test]
+fn adjacent_changes_share_one_hunk() {
+    let old = numbered_lines(10);
+    let mut new = old.clone();
+    new[2] = "changed three".into();
+    new[4] = "changed five".into();
+    let diff = apatracode_tools::diff::unified_diff("f.txt", &old.join("\n"), &new.join("\n"));
+    assert_eq!(diff.matches("@@ ").count(), 1, "{diff}");
+}

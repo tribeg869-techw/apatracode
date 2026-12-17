@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+pub mod diff;
 pub mod read_file;
 
 pub use read_file::ReadFile;
