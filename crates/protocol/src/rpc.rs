@@ -1,0 +1,82 @@
+//! Line-delimited JSON-RPC messages used between the engine and its clients.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const SESSION_NEW: &str = "session/new";
+pub const SESSION_RESUME: &str = "session/resume";
+pub const TURN_START: &str = "turn/start";
+pub const TURN_CANCEL: &str = "turn/cancel";
+pub const TURN_EVENT: &str = "turn/event";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Request {
+    pub id: u64,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Notification {
+    pub method: String,
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+}
+
+impl Response {
+    pub fn ok(id: u64, result: Value) -> Self {
+        Self { id: Some(id), result: Some(result), error: None }
+    }
+
+    pub fn error(id: Option<u64>, code: i64, message: impl Into<String>) -> Self {
+        Self {
+            id,
+            result: None,
+            error: Some(RpcError { code, message: message.into() }),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ClientMessage {
+    Request(Request),
+    Notification(Notification),
+}
+
+/// Parses one line of client input. A line with a numeric `id` is a request;
+/// without one it is a notification.
+pub fn parse_line(line: &str) -> Result<ClientMessage, RpcError> {
+    let value: Value = serde_json::from_str(line).map_err(|err| RpcError {
+        code: -32700,
+        message: format!("parse error: {err}"),
+    })?;
+    let object = value.as_object().ok_or_else(|| RpcError {
+        code: -32600,
+        message: "message must be a JSON object".into(),
+    })?;
+    let method = object
+        .get("method")
+        .and_then(|method| method.as_str())
+        .ok_or_else(|| RpcError { code: -32600, message: "missing `method`".into() })?
+        .to_string();
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
+    match object.get("id").and_then(|id| id.as_u64()) {
+        Some(id) => Ok(ClientMessage::Request(Request { id, method, params })),
+        None => Ok(ClientMessage::Notification(Notification { method, params })),
+    }
+}

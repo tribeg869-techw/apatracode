@@ -1,5 +1,6 @@
 mod engine;
 mod engine_helpers;
+mod server;
 
 use std::io::Write;
 use std::path::PathBuf;

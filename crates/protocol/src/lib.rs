@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod rpc;
+
 pub type SessionId = String;
 pub type TurnId = String;
 
