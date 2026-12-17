@@ -1,0 +1,399 @@
+//! Headless state for the desktop client: no egui types, fully unit-tested.
+
+use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
+use serde_json::Value;
+
+// ---------- Sidebar ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionEntry {
+    pub id: String,
+    pub cwd: String,
+    pub updated_at: u64,
+    pub preview: String,
+}
+
+#[derive(Debug, Default)]
+pub struct SidebarState {
+    pub sessions: Vec<SessionEntry>,
+    pub active_id: Option<String>,
+    pub filter: String,
+}
+
+impl SidebarState {
+    pub fn apply_sessions(&mut self, result: &Value) {
+        let mut sessions = Vec::new();
+        if let Some(array) = result["sessions"].as_array() {
+            for item in array {
+                let Some(id) = item["session_id"].as_str() else {
+                    continue;
+                };
+                sessions.push(SessionEntry {
+                    id: id.to_string(),
+                    cwd: item["cwd"].as_str().unwrap_or_default().to_string(),
+                    updated_at: item["updated_at"].as_u64().unwrap_or(0),
+                    preview: item["preview"].as_str().unwrap_or_default().to_string(),
+                });
+            }
+        }
+        self.sessions = sessions;
+    }
+
+    pub fn set_active(&mut self, id: Option<String>) {
+        self.active_id = id;
+    }
+
+    pub fn visible(&self) -> Vec<&SessionEntry> {
+        let needle = self.filter.trim().to_lowercase();
+        self.sessions
+            .iter()
+            .filter(|session| {
+                needle.is_empty()
+                    || session.preview.to_lowercase().contains(&needle)
+                    || session.cwd.to_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+}
+
+// ---------- Timeline ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Card {
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+        steps: u32,
+        elapsed_ms: Option<u64>,
+    },
+    Tool {
+        call_id: String,
+        tool: String,
+        preview: String,
+        ok: Option<bool>,
+        output: Option<String>,
+    },
+    Notice {
+        text: String,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct TimelineState {
+    pub cards: Vec<Card>,
+    pub running_since_ms: Option<u64>,
+}
+
+fn first_line(text: &str, max: usize) -> String {
+    text.lines().next().unwrap_or("").chars().take(max).collect()
+}
+
+fn tool_preview(tool: &str, arguments: &Value) -> String {
+    match tool {
+        "run_command" => arguments["command"].as_str().unwrap_or("").to_string(),
+        _ => arguments["path"].as_str().unwrap_or("").to_string(),
+    }
+}
+
+impl TimelineState {
+    pub fn push_user(&mut self, text: impl Into<String>) {
+        self.cards.push(Card::User { text: text.into() });
+    }
+
+    pub fn start_running(&mut self, now_ms: u64) {
+        self.running_since_ms = Some(now_ms);
+    }
+
+    pub fn elapsed_ms(&self, now_ms: u64) -> Option<u64> {
+        self.running_since_ms.map(|start| now_ms.saturating_sub(start))
+    }
+
+    pub fn apply_event(&mut self, event: &TurnEvent, now_ms: u64) {
+        match event {
+            TurnEvent::TextDelta { text } => {
+                if let Some(Card::Assistant { text: current, .. }) = self.cards.last_mut() {
+                    current.push_str(text);
+                } else {
+                    self.cards.push(Card::Assistant {
+                        text: text.clone(),
+                        steps: 0,
+                        elapsed_ms: None,
+                    });
+                }
+            }
+            TurnEvent::ToolCall {
+                call_id,
+                tool,
+                arguments,
+            } => {
+                if let Some(Card::Assistant { steps, .. }) = self
+                    .cards
+                    .iter_mut()
+                    .rev()
+                    .find(|card| matches!(card, Card::Assistant { .. }))
+                {
+                    *steps += 1;
+                }
+                self.cards.push(Card::Tool {
+                    call_id: call_id.clone(),
+                    tool: tool.clone(),
+                    preview: tool_preview(tool, arguments),
+                    ok: None,
+                    output: None,
+                });
+            }
+            TurnEvent::ToolResult {
+                call_id,
+                ok,
+                content,
+            } => {
+                if let Some(Card::Tool {
+                    ok: slot,
+                    output,
+                    ..
+                }) = self.cards.iter_mut().rev().find(|card| {
+                    matches!(card, Card::Tool { call_id: id, ok: None, .. } if id == call_id)
+                }) {
+                    *slot = Some(*ok);
+                    *output = Some(first_line(content, 160));
+                }
+            }
+            TurnEvent::FileChanged { .. } => {}
+            TurnEvent::TurnFinished { reason } => {
+                let label = match reason {
+                    TurnEnd::Completed => "Turn finished: Completed",
+                    TurnEnd::Cancelled => "Turn finished: Cancelled",
+                    TurnEnd::Error => "Turn finished: Error",
+                };
+                let elapsed = self
+                    .running_since_ms
+                    .map(|start| now_ms.saturating_sub(start));
+                if let Some(start) = elapsed
+                    && let Some(Card::Assistant { elapsed_ms, .. }) = self
+                        .cards
+                        .iter_mut()
+                        .rev()
+                        .find(|card| matches!(card, Card::Assistant { .. }))
+                {
+                    *elapsed_ms = Some(start);
+                }
+                self.running_since_ms = None;
+                self.cards.push(Card::Notice {
+                    text: label.to_string(),
+                });
+            }
+        }
+    }
+}
+
+// ---------- Changes ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileChange {
+    pub path: String,
+    pub diff: String,
+    pub added: u32,
+    pub removed: u32,
+    pub expanded: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct ChangesState {
+    pub files: Vec<FileChange>,
+    pub focused: Option<String>,
+}
+
+impl ChangesState {
+    pub fn apply_event(&mut self, event: &TurnEvent) {
+        if let TurnEvent::FileChanged {
+            path,
+            diff,
+            added,
+            removed,
+        } = event
+        {
+            if let Some(existing) = self.files.iter_mut().find(|file| &file.path == path) {
+                existing.diff = diff.clone();
+                existing.added = *added;
+                existing.removed = *removed;
+            } else {
+                self.files.push(FileChange {
+                    path: path.clone(),
+                    diff: diff.clone(),
+                    added: *added,
+                    removed: *removed,
+                    expanded: true,
+                });
+            }
+        }
+    }
+
+    pub fn totals(&self) -> (u32, u32) {
+        self.files
+            .iter()
+            .fold((0, 0), |(added, removed), file| {
+                (added + file.added, removed + file.removed)
+            })
+    }
+
+    pub fn toggle(&mut self, path: &str) {
+        if let Some(file) = self.files.iter_mut().find(|file| file.path == path) {
+            file.expanded = !file.expanded;
+        }
+    }
+
+    pub fn focus(&mut self, path: String) {
+        if let Some(file) = self.files.iter_mut().find(|file| file.path == path) {
+            file.expanded = true;
+        }
+        self.focused = Some(path);
+    }
+}
+
+// ---------- Terminal ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalEntry {
+    pub call_id: String,
+    pub command: String,
+    pub ok: Option<bool>,
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct TerminalState {
+    pub entries: Vec<TerminalEntry>,
+}
+
+impl TerminalState {
+    pub fn apply_event(&mut self, event: &TurnEvent) {
+        match event {
+            TurnEvent::ToolCall {
+                call_id,
+                tool,
+                arguments,
+            } if tool == "run_command" => {
+                self.entries.push(TerminalEntry {
+                    call_id: call_id.clone(),
+                    command: arguments["command"].as_str().unwrap_or("").to_string(),
+                    ok: None,
+                    output: None,
+                });
+            }
+            TurnEvent::ToolResult {
+                call_id,
+                ok,
+                content,
+            } => {
+                if let Some(entry) = self.entries.iter_mut().find(|entry| &entry.call_id == call_id) {
+                    entry.ok = Some(*ok);
+                    entry.output = Some(content.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------- Files / Find ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilePreview {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Default)]
+pub struct FilesState {
+    pub entries: Vec<String>,
+    pub preview: Option<FilePreview>,
+}
+
+impl FilesState {
+    pub fn set_listing(&mut self, content: &str) {
+        self.entries = content
+            .lines()
+            .filter(|line| !line.starts_with("… truncated"))
+            .map(str::to_string)
+            .collect();
+    }
+
+    pub fn set_preview(&mut self, path: &str, content: &str) {
+        self.preview = Some(FilePreview {
+            path: path.to_string(),
+            content: content.to_string(),
+        });
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FindHit {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Default)]
+pub struct FindState {
+    pub query: String,
+    pub hits: Vec<FindHit>,
+    pub preview: Option<FilePreview>,
+}
+
+impl FindState {
+    pub fn set_results(&mut self, content: &str) {
+        let mut hits = Vec::new();
+        for line in content.lines() {
+            if line.starts_with("… truncated") {
+                continue;
+            }
+            let mut parts = line.splitn(3, ':');
+            let (Some(path), Some(number), Some(text)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(line_number) = number.trim().parse::<usize>() else {
+                continue;
+            };
+            hits.push(FindHit {
+                path: path.to_string(),
+                line: line_number,
+                text: text.trim_start().to_string(),
+            });
+        }
+        self.hits = hits;
+    }
+
+    pub fn set_preview(&mut self, path: &str, content: &str) {
+        self.preview = Some(FilePreview {
+            path: path.to_string(),
+            content: content.to_string(),
+        });
+    }
+}
+
+// ---------- Approval ----------
+
+#[derive(Debug, Default)]
+pub struct ApprovalState {
+    pub pending: Option<ApprovalRequest>,
+}
+
+impl ApprovalState {
+    pub fn request(&mut self, request: ApprovalRequest) {
+        self.pending = Some(request);
+    }
+
+    pub fn answer_key(&mut self, key: char) -> Option<(String, ApprovalDecision)> {
+        let decision = match key {
+            'y' => ApprovalDecision::AllowOnce,
+            'a' => ApprovalDecision::AllowSession,
+            'n' => ApprovalDecision::Deny,
+            _ => return None,
+        };
+        let request = self.pending.take()?;
+        Some((request.approval_id, decision))
+    }
+}

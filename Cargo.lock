@@ -68,6 +68,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "apatracode-desktop-state"
+version = "0.1.0"
+dependencies = [
+ "apatracode-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "apatracode-protocol"
 version = "0.1.0"
 dependencies = [
