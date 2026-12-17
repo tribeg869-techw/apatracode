@@ -23,3 +23,20 @@ fn turn_event_round_trips_with_kind_tag() {
         assert_eq!(back, event);
     }
 }
+
+#[test]
+fn rpc_line_parsing_distinguishes_requests_notifications_and_bad_ids() {
+    use apatracode_protocol::rpc::{ClientMessage, parse_line};
+
+    let request = parse_line(r#"{"id":7,"method":"session/new","params":{"cwd":"/tmp"}}"#).unwrap();
+    assert!(matches!(request, ClientMessage::Request(request) if request.id == 7));
+
+    let notification = parse_line(r#"{"method":"turn/event","params":{}}"#).unwrap();
+    assert!(matches!(notification, ClientMessage::Notification(_)));
+
+    let string_id = parse_line(r#"{"id":"abc","method":"session/new"}"#).unwrap_err();
+    assert_eq!(string_id.code, -32600);
+
+    let garbage = parse_line("not json").unwrap_err();
+    assert_eq!(garbage.code, -32700);
+}

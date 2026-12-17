@@ -62,7 +62,7 @@ impl Tool for ReadFile {
         let lines: Vec<&str> = content.lines().collect();
         let total = lines.len();
         let from = (start_line - 1).min(total);
-        let to = (from + limit).min(total);
+        let to = from.saturating_add(limit).min(total);
         let slice = &lines[from..to];
         let mut out = slice.join("\n");
         if to < total {

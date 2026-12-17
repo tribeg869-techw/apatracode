@@ -88,3 +88,24 @@ async fn truncated_stream_reports_an_error() {
     assert_eq!(events, vec![ProviderEvent::TextDelta("partial".into())]);
     assert!(saw_error, "stream ended without [DONE] must report an error");
 }
+
+#[tokio::test]
+async fn invalid_tool_argument_json_still_emits_a_tool_call() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"not json\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let base = serve_once(body).await;
+    let provider = OpenAiCompat::new(base, None, "test-model".into());
+    let mut stream = provider.stream(request());
+    let mut events = Vec::new();
+    while let Some(item) = stream.next().await {
+        events.push(item.expect("stream item"));
+    }
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProviderEvent::ToolCall { id, name, arguments }
+            if id == "c1" && name == "read_file" && arguments.is_null()
+    )), "got: {events:?}");
+}

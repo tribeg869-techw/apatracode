@@ -70,6 +70,13 @@ impl SessionStore {
         self.dir.join(format!("{session_id}.jsonl"))
     }
 
+    fn valid_id(session_id: &str) -> bool {
+        !session_id.is_empty()
+            && session_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }
+
     pub fn create(&self, cwd: &Path) -> Result<Session, StoreError> {
         fs::create_dir_all(&self.dir)?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -91,6 +98,9 @@ impl SessionStore {
     }
 
     pub fn append(&self, session_id: &str, record: Record) -> Result<(), StoreError> {
+        if !Self::valid_id(session_id) {
+            return Err(StoreError::Corrupt(format!("invalid session id `{session_id}`")));
+        }
         fs::create_dir_all(&self.dir)?;
         let mut file = OpenOptions::new()
             .create(true)
@@ -103,6 +113,9 @@ impl SessionStore {
     }
 
     pub fn load(&self, session_id: &str) -> Result<Session, StoreError> {
+        if !Self::valid_id(session_id) {
+            return Err(StoreError::Missing(session_id.to_string()));
+        }
         let path = self.path(session_id);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,

@@ -125,16 +125,17 @@ async fn run(
     }
 
     let mut acc = ToolAccumulator::default();
-    let mut buffer = String::new();
+    let mut buffer: Vec<u8> = Vec::new();
     let mut saw_end = false;
     let mut stream = response.bytes_stream();
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| ProviderError::Http(e.to_string()))?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
+        buffer.extend_from_slice(&chunk);
 
-        while let Some(pos) = buffer.find('\n') {
-            let line: String = buffer.drain(..=pos).collect();
+        while let Some(pos) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
             let line = line.trim();
             if !line.starts_with("data:") {
                 continue;
@@ -159,7 +160,7 @@ async fn run(
                 }
             }
             if let Some(reason) = choice["finish_reason"].as_str() {
-                flush_tools(&mut acc, tx)?;
+                flush_tools(&mut acc, tx);
                 let stop = match reason {
                     "tool_calls" | "function_call" => StopReason::ToolCalls,
                     "length" => StopReason::MaxTokens,
@@ -170,7 +171,7 @@ async fn run(
             }
         }
         if saw_end {
-            flush_tools(&mut acc, tx)?;
+            flush_tools(&mut acc, tx);
             let _ = tx.send(Ok(ProviderEvent::Finished { stop: StopReason::EndTurn }));
             return Ok(());
         }
@@ -182,14 +183,12 @@ async fn run(
 fn flush_tools(
     acc: &mut ToolAccumulator,
     tx: &tokio::sync::mpsc::UnboundedSender<Result<ProviderEvent, ProviderError>>,
-) -> Result<(), ProviderError> {
+) {
     for call in acc.take() {
         let arguments = if call.arguments.trim().is_empty() {
             serde_json::json!({})
         } else {
-            serde_json::from_str(&call.arguments).map_err(|e| {
-                ProviderError::Invalid(format!("tool arguments for {} are not JSON: {e}", call.name))
-            })?
+            serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null)
         };
         let _ = tx.send(Ok(ProviderEvent::ToolCall {
             id: call.id,
@@ -197,7 +196,6 @@ fn flush_tools(
             arguments,
         }));
     }
-    Ok(())
 }
 
 #[derive(Default)]
@@ -225,8 +223,8 @@ impl ToolAccumulator {
             }
         }
         if let Some(name) = function["name"].as_str() {
-            if !name.is_empty() {
-                call.name.push_str(name);
+            if !name.is_empty() && call.name.is_empty() {
+                call.name = name.to_string();
             }
         }
         if let Some(args) = function["arguments"].as_str() {

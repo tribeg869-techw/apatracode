@@ -60,6 +60,10 @@ impl Engine {
         Ok(id)
     }
 
+    pub fn has_session(&self, id: &str) -> bool {
+        self.sessions.contains_key(id)
+    }
+
     pub fn resume_session(&mut self, id: &str) -> Result<Session, EngineError> {
         let session = self.store.load(id)?;
         self.sessions.insert(id.to_string(), session.clone());
@@ -132,6 +136,10 @@ impl Engine {
         }
 
         for _ in 0..MAX_STEPS {
+            if cancel.is_cancelled() {
+                return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
+            }
+
             let request = ProviderRequest {
                 model: self.model.clone(),
                 messages: session.messages.clone(),

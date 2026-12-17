@@ -53,7 +53,7 @@ where
         }
         match rpc::parse_line(line.trim()) {
             Ok(ClientMessage::Request(request)) => {
-                handle_request(request, &engine, &writer, &cancels).await?;
+                dispatch(request, &engine, &writer, &cancels).await?;
             }
             Ok(ClientMessage::Notification(_)) => {}
             Err(error) => {
@@ -63,7 +63,43 @@ where
     }
 }
 
-async fn handle_request<W: AsyncWrite + Unpin + Send + 'static>(
+/// Requests that touch the engine run in their own task so the read loop keeps
+/// reading: `turn/cancel` must be answerable while a turn holds the engine lock.
+async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
+    request: Request,
+    engine: &Arc<Mutex<Engine>>,
+    writer: &SharedWriter<W>,
+    cancels: &CancelMap,
+) -> Result<(), ServeError> {
+    match request.method.as_str() {
+        rpc::TURN_CANCEL => {
+            if let Some(turn_id) = request.params["turn_id"].as_str() {
+                if let Some(token) = cancels.lock().await.get(turn_id) {
+                    token.cancel();
+                }
+            }
+            write_line(writer, &Response::ok(request.id, json!({}))).await?;
+        }
+        rpc::SESSION_NEW | rpc::SESSION_RESUME | rpc::TURN_START => {
+            let engine = engine.clone();
+            let writer = writer.clone();
+            let cancels = cancels.clone();
+            tokio::spawn(async move {
+                let _ = handle_engine_request(request, &engine, &writer, &cancels).await;
+            });
+        }
+        other => {
+            write_line(
+                writer,
+                &Response::error(Some(request.id), -32601, format!("unknown method `{other}`")),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
     request: Request,
     engine: &Arc<Mutex<Engine>>,
     writer: &SharedWriter<W>,
@@ -115,6 +151,14 @@ async fn handle_request<W: AsyncWrite + Unpin + Send + 'static>(
                 )
                 .await;
             };
+            let known = engine.lock().await.has_session(&session_id);
+            if !known {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, format!("unknown session `{session_id}`")),
+                )
+                .await;
+            }
             let turn_id = uuid::Uuid::new_v4().to_string();
             let token = CancellationToken::new();
             cancels.lock().await.insert(turn_id.clone(), token.clone());
@@ -151,14 +195,6 @@ async fn handle_request<W: AsyncWrite + Unpin + Send + 'static>(
                 cancels.lock().await.remove(&turn_id_for_task);
             });
         }
-        rpc::TURN_CANCEL => {
-            if let Some(turn_id) = request.params["turn_id"].as_str() {
-                if let Some(token) = cancels.lock().await.get(turn_id) {
-                    token.cancel();
-                }
-            }
-            write_line(writer, &Response::ok(id, json!({}))).await?;
-        }
         other => {
             write_line(
                 writer,
@@ -169,4 +205,3 @@ async fn handle_request<W: AsyncWrite + Unpin + Send + 'static>(
     }
     Ok(())
 }
-

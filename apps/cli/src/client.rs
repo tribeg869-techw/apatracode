@@ -121,6 +121,8 @@ pub fn spawn_engine() -> Result<EngineClient, ClientError> {
                 }
             }
         }
+        // The engine went away: fail any request still waiting on a reply.
+        pending_reader.lock().unwrap().clear();
     });
 
     Ok(EngineClient {

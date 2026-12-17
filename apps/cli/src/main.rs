@@ -88,7 +88,8 @@ fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn run_tui() -> Result<(), Box<dyn std::error::Error>> {
-    let model = std::env::var("APATRACODE_MODEL").unwrap_or_else(|_| "unknown".to_string());
+    let model = std::env::var("APATRACODE_MODEL")
+        .map_err(|_| "APATRACODE_MODEL is required (set it before running apatracode)")?;
     let mut engine = client::spawn_engine()?;
     let cwd = std::env::current_dir()?;
     let session = engine.request(rpc::SESSION_NEW, json!({"cwd": cwd})).await?;
@@ -148,30 +149,30 @@ async fn tui_loop<B: ratatui::backend::Backend>(
                         }
                     }
                     KeyCode::Enter => {
-                        if let Some(prompt) = app.submit() {
-                            if app.running {
-                                app.transcript.push(Block::Notice("a turn is already running".to_string()));
-                            } else {
-                                match engine
-                                    .request(
-                                        rpc::TURN_START,
-                                        json!({"session_id": session_id, "prompt": prompt}),
-                                    )
-                                    .await
-                                {
-                                    Ok(result) => {
-                                        app.running = true;
-                                        app.turn_id = result["turn_id"].as_str().map(str::to_string);
-                                        app.transcript.push(Block::User(prompt));
-                                    }
-                                    Err(err) => {
-                                        app.transcript.push(Block::Notice(format!("error: {err}")));
-                                    }
+                        if app.running {
+                            app.transcript.push(Block::Notice("a turn is already running".to_string()));
+                        } else if let Some(prompt) = app.submit() {
+                            match engine
+                                .request(
+                                    rpc::TURN_START,
+                                    json!({"session_id": session_id, "prompt": prompt}),
+                                )
+                                .await
+                            {
+                                Ok(result) => {
+                                    app.running = true;
+                                    app.turn_id = result["turn_id"].as_str().map(str::to_string);
+                                    app.transcript.push(Block::User(prompt));
+                                }
+                                Err(err) => {
+                                    app.transcript.push(Block::Notice(format!("error: {err}")));
                                 }
                             }
                         }
                     }
-                    KeyCode::Char(c) => app.input.push(c),
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.input.push(c)
+                    }
                     KeyCode::Backspace => {
                         app.input.pop();
                     }

@@ -75,8 +75,14 @@ pub fn parse_line(line: &str) -> Result<ClientMessage, RpcError> {
         .ok_or_else(|| RpcError { code: -32600, message: "missing `method`".into() })?
         .to_string();
     let params = object.get("params").cloned().unwrap_or(Value::Null);
-    match object.get("id").and_then(|id| id.as_u64()) {
-        Some(id) => Ok(ClientMessage::Request(Request { id, method, params })),
+    match object.get("id") {
         None => Ok(ClientMessage::Notification(Notification { method, params })),
+        Some(id) => match id.as_u64() {
+            Some(id) => Ok(ClientMessage::Request(Request { id, method, params })),
+            None => Err(RpcError {
+                code: -32600,
+                message: "`id` must be a non-negative integer".into(),
+            }),
+        },
     }
 }

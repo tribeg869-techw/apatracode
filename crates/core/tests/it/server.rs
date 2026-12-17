@@ -220,3 +220,52 @@ async fn session_resume_returns_earlier_messages() {
     assert_eq!(messages[1]["content"], "hi");
 }
 
+#[tokio::test]
+async fn cancel_works_while_another_request_waits_for_the_engine() {
+    let provider: Arc<dyn Provider> = Arc::new(InfiniteProvider);
+    let (engine, _store, cwd) = setup(provider, "rpc-cancel-blocked");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "turn/start", "params": {"session_id": session_id, "prompt": "go"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let turn_id = response["result"]["turn_id"].as_str().unwrap().to_string();
+    let first_note = read_value(&mut r).await;
+    assert_eq!(first_note["params"]["event"]["kind"], "text_delta");
+
+    // This request needs the engine lock held by the running turn.
+    send(&mut w, json!({"id": 4, "method": "session/new", "params": {"cwd": cwd}})).await;
+    send(
+        &mut w,
+        json!({"id": 3, "method": "turn/cancel", "params": {"session_id": session_id, "turn_id": turn_id}}),
+    )
+    .await;
+
+    let mut saw_cancel_response = false;
+    let mut saw_finished = false;
+    let mut saw_new_session = false;
+    for _ in 0..8 {
+        let value = read_value(&mut r).await;
+        if value["id"] == 3 {
+            saw_cancel_response = true;
+        } else if value["id"] == 4 {
+            saw_new_session = value["result"]["session_id"].as_str().is_some();
+        } else if value["method"] == "turn/event"
+            && value["params"]["event"]["kind"] == "turn_finished"
+        {
+            assert_eq!(value["params"]["event"]["reason"], "cancelled");
+            saw_finished = true;
+        }
+        if saw_cancel_response && saw_finished && saw_new_session {
+            break;
+        }
+    }
+    assert!(saw_cancel_response, "turn/cancel was not answered while another request waited");
+    assert!(saw_finished, "the cancelled turn never finished");
+    assert!(saw_new_session, "the waiting session/new never completed");
+}
+
