@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use apatracode_cli::app::{App, Block};
 use apatracode_cli::client::{self, EngineClient};
@@ -9,9 +9,9 @@ use apatracode_protocol::{ApprovalRequest, TurnEvent};
 use apatracode_providers::{OpenAiCompat, Provider};
 use apatracode_tools::{EditFile, ReadFile, Registry, RunCommand, WriteFile};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Direction, Layout};
-use ratatui::style::Color;
-use ratatui::text::{Line, Text};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block as WidgetBlock, Paragraph, Wrap};
 use serde_json::json;
 use tachyonfx::{EffectManager, Interpolation, fx};
@@ -35,16 +35,106 @@ ENVIRONMENT:
     APATRACODE_API_KEY      API key for the provider
     APATRACODE_DATA_DIR     Where sessions are stored";
 
+const GLYPH_A: [&str; 5] = ["████ ", "█  █ ", "████ ", "█  █ ", "█  █ "];
+const GLYPH_P: [&str; 5] = ["████ ", "█  █ ", "████ ", "█    ", "█    "];
+const GLYPH_T: [&str; 5] = ["█████", "  █  ", "  █  ", "  █  ", "  █  "];
+const GLYPH_R: [&str; 5] = ["████ ", "█  █ ", "████ ", "█ █  ", "█  █ "];
+
+fn banner_rows() -> Vec<String> {
+    let glyphs = [GLYPH_A, GLYPH_P, GLYPH_A, GLYPH_T, GLYPH_R, GLYPH_A];
+    (0..5)
+        .map(|row| {
+            glyphs
+                .iter()
+                .map(|glyph| glyph[row])
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+fn lerp_color(from: (u8, u8, u8), to: (u8, u8, u8), t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
+    Color::Rgb(mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
+}
+
+/// Smooth triangle wave in 0..=1 for a pulsing colour.
+fn pulse(tick: u64, period: u64) -> f32 {
+    let phase = (tick % period) as f32 / period as f32;
+    if phase < 0.5 {
+        phase * 2.0
+    } else {
+        (1.0 - phase) * 2.0
+    }
+}
+
+fn banner_color(row: usize, tick: u64) -> Color {
+    let phase = ((tick as usize + row * 3) % 24) as f32 / 24.0;
+    let t = if phase < 0.5 {
+        phase * 2.0
+    } else {
+        (1.0 - phase) * 2.0
+    };
+    lerp_color((255, 90, 0), (255, 230, 90), t)
+}
+
+fn pulse_color(tick: u64) -> Color {
+    lerp_color((0, 140, 255), (0, 220, 200), pulse(tick, 20))
+}
+
+/// Rough context fill estimate: transcript characters / 4 tokens of a 128k window.
+fn context_stats(app: &App) -> (String, u32) {
+    let chars: usize = app
+        .transcript
+        .iter()
+        .map(|block| match block {
+            Block::User(text)
+            | Block::Assistant(text)
+            | Block::Notice(text)
+            | Block::ToolResult { content: text, .. } => text.chars().count(),
+            Block::ToolCall { tool } => tool.chars().count(),
+        })
+        .sum();
+    let tokens = chars / 4;
+    let ratio = (tokens as f32 / 128_000.0).clamp(0.0, 1.0);
+    let filled = (ratio * 10.0).round() as usize;
+    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(10 - filled));
+    let pct = (ratio * 100.0).round() as u32;
+    let pct = if tokens > 0 { pct.max(1) } else { pct };
+    (bar, pct)
+}
+
 enum Resume {
     New,
     Latest,
     Session(String),
 }
 
-#[derive(Default)]
-struct Animations {
+struct ScreenCtx<'a> {
+    model: &'a str,
+    session_id: &'a str,
+    cwd: &'a str,
+}
+
+struct AnimState {
     header: EffectManager<u8>,
+    main: EffectManager<u8>,
     approval: EffectManager<u8>,
+    tick: u64,
+    delta: Duration,
+}
+
+impl AnimState {
+    fn new() -> Self {
+        Self {
+            header: EffectManager::default(),
+            main: EffectManager::default(),
+            approval: EffectManager::default(),
+            tick: 0,
+            delta: Duration::ZERO,
+        }
+    }
 }
 
 fn main() {
@@ -157,6 +247,7 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
         }
         None => std::env::current_dir()?,
     };
+    let cwd_text = cwd.display().to_string();
 
     let mut app = App::new();
     let session_id = match resume {
@@ -204,7 +295,15 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
     };
 
     let mut terminal = ratatui::init();
-    let result = tui_loop(&mut terminal, &mut app, &mut engine, &session_id, &model).await;
+    let result = tui_loop(
+        &mut terminal,
+        &mut app,
+        &mut engine,
+        &session_id,
+        &model,
+        &cwd_text,
+    )
+    .await;
     ratatui::restore();
     result
 }
@@ -215,6 +314,7 @@ async fn tui_loop(
     engine: &mut EngineClient,
     session_id: &str,
     model: &str,
+    cwd: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     std::thread::spawn(move || {
@@ -225,16 +325,26 @@ async fn tui_loop(
         }
     });
 
+    let screen = ScreenCtx {
+        model,
+        session_id,
+        cwd,
+    };
+    let mut state = AnimState::new();
+    state.main.add_effect(fx::coalesce((450, Interpolation::QuadOut)));
+    state.main.add_effect(fx::fade_from_fg(
+        Color::Rgb(0, 200, 255),
+        (450, Interpolation::QuadOut),
+    ));
+
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut tick_count: u64 = 0;
-    let mut last_frame = std::time::Instant::now();
-    let mut anim = Animations::default();
+    let mut last_frame = Instant::now();
 
     loop {
-        let delta = last_frame.elapsed();
-        last_frame = std::time::Instant::now();
-        terminal.draw(|frame| draw(frame, app, model, tick_count, delta, &mut anim))?;
+        state.delta = last_frame.elapsed();
+        last_frame = Instant::now();
+        terminal.draw(|frame| draw(frame, app, &screen, &mut state))?;
         tokio::select! {
             maybe_event = event_rx.recv() => {
                 let Some(event) = maybe_event else { break; };
@@ -273,7 +383,7 @@ async fn tui_loop(
                             Ok(_) => {
                                 app.mode = next.to_string();
                                 app.transcript.push(Block::Notice(format!("mode: {next}")));
-                                anim.header.add_effect(fx::fade_from_fg(
+                                state.header.add_effect(fx::fade_from_fg(
                                     Color::Rgb(255, 200, 0),
                                     (300, Interpolation::QuadOut),
                                 ));
@@ -307,9 +417,20 @@ async fn tui_loop(
                                 .await
                             {
                                 Ok(result) => {
+                                    let was_empty = app.transcript.is_empty();
                                     app.running = true;
                                     app.turn_id = result["turn_id"].as_str().map(str::to_string);
                                     app.transcript.push(Block::User(prompt));
+                                    if was_empty {
+                                        state.main.add_effect(fx::coalesce((
+                                            320,
+                                            Interpolation::QuadOut,
+                                        )));
+                                    }
+                                    state.main.add_effect(fx::fade_from_fg(
+                                        Color::Rgb(90, 140, 255),
+                                        (220, Interpolation::QuadOut),
+                                    ));
                                 }
                                 Err(err) => {
                                     app.transcript.push(Block::Notice(format!("error: {err}")));
@@ -330,17 +451,24 @@ async fn tui_loop(
                 match maybe_note {
                     Some(note) if note.method == rpc::TURN_EVENT => {
                         if let Ok(event) = serde_json::from_value::<TurnEvent>(note.params["event"].clone()) {
+                            let animate = !matches!(event, TurnEvent::TextDelta { .. });
                             app.apply(&event);
+                            if animate {
+                                state.main.add_effect(fx::fade_from_fg(
+                                    Color::Rgb(140, 140, 200),
+                                    (180, Interpolation::QuadOut),
+                                ));
+                            }
                         }
                     }
                     Some(note) if note.method == rpc::APPROVAL_REQUEST => {
                         if let Ok(request) = serde_json::from_value::<ApprovalRequest>(note.params) {
                             app.set_pending_approval(request);
-                            anim.approval.add_effect(fx::coalesce((
+                            state.approval.add_effect(fx::coalesce((
                                 320,
                                 Interpolation::QuadOut,
                             )));
-                            anim.approval.add_effect(fx::fade_from_fg(
+                            state.approval.add_effect(fx::fade_from_fg(
                                 Color::Rgb(0, 200, 255),
                                 (260, Interpolation::QuadOut),
                             ));
@@ -351,21 +479,14 @@ async fn tui_loop(
                 }
             }
             _ = tick.tick() => {
-                tick_count = tick_count.wrapping_add(1);
+                state.tick = state.tick.wrapping_add(1);
             }
         }
     }
     Ok(())
 }
 
-fn draw(
-    frame: &mut ratatui::Frame,
-    app: &App,
-    model: &str,
-    tick: u64,
-    delta: Duration,
-    anim: &mut Animations,
-) {
+fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &mut AnimState) {
     let bottom_height = if app.pending_approval.is_some() { 14 } else { 3 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -373,35 +494,39 @@ fn draw(
             Constraint::Length(1),
             Constraint::Min(1),
             Constraint::Length(bottom_height),
+            Constraint::Length(1),
         ])
         .split(frame.area());
 
-    let header = Paragraph::new(Line::from(format!(
-        "Apatracode {} · {} · {}",
-        env!("CARGO_PKG_VERSION"),
-        model,
-        app.mode
-    )));
+    let header = Paragraph::new(Line::from(vec![
+        Span::styled(
+            " Apatracode ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Rgb(255, 170, 0))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!(
+            " {} · {} · {}",
+            env!("CARGO_PKG_VERSION"),
+            screen.model,
+            app.mode
+        )),
+    ]));
     frame.render_widget(header, chunks[0]);
-    anim.header.process_effects(delta.into(), frame.buffer_mut(), chunks[0]);
+    let delta = state.delta;
+    state
+        .header
+        .process_effects(delta.into(), frame.buffer_mut(), chunks[0]);
 
-    let mut lines: Vec<Line> = Vec::new();
-    for block in &app.transcript {
-        match block {
-            Block::User(text) => lines.push(Line::from(format!("you> {text}"))),
-            Block::Assistant(text) => lines.push(Line::from(format!("ai> {text}"))),
-            Block::ToolCall { tool } => lines.push(Line::from(format!("tool> {tool}"))),
-            Block::ToolResult { ok, content } => {
-                let first = content.lines().next().unwrap_or("");
-                lines.push(Line::from(format!("{}> {}", if *ok { "ok" } else { "err" }, first)));
-            }
-            Block::Notice(text) => lines.push(Line::from(format!("· {text}"))),
-        }
+    if app.transcript.is_empty() {
+        draw_welcome(frame, app, screen, state, chunks[1]);
+    } else {
+        draw_transcript(frame, app, chunks[1]);
     }
-    let transcript = Paragraph::new(Text::from(lines))
-        .wrap(Wrap { trim: false })
-        .block(WidgetBlock::bordered().title("transcript"));
-    frame.render_widget(transcript, chunks[1]);
+    state
+        .main
+        .process_effects(delta.into(), frame.buffer_mut(), chunks[1]);
 
     if let Some(request) = &app.pending_approval {
         let mut approval_lines: Vec<Line> =
@@ -411,20 +536,163 @@ fn draw(
             approval_lines.push(Line::from(line.to_string()));
         }
         approval_lines.push(Line::from("y allow once · a allow session · n deny"));
-        let paragraph = Paragraph::new(Text::from(approval_lines))
-            .block(WidgetBlock::bordered().title("approval needed"));
+        let paragraph = Paragraph::new(Text::from(approval_lines)).block(
+            WidgetBlock::bordered()
+                .title("approval needed")
+                .border_style(Style::default().fg(pulse_color(state.tick))),
+        );
         frame.render_widget(paragraph, chunks[2]);
-        anim.approval.process_effects(delta.into(), frame.buffer_mut(), chunks[2]);
+        state
+            .approval
+            .process_effects(delta.into(), frame.buffer_mut(), chunks[2]);
     } else {
-        let status = if app.running {
-            format!("{} running", spinner(tick))
+        let cursor = if state.tick % 10 < 5 { "▌" } else { " " };
+        let border = if app.running {
+            Style::default().fg(pulse_color(state.tick))
         } else {
-            "idle".to_string()
+            Style::default()
         };
-        let input = Paragraph::new(format!("{status}  |  {}", app.input))
-            .block(WidgetBlock::bordered().title("input (Enter send · Tab mode · Ctrl+Q quit)"));
+        let input = Paragraph::new(format!("{}{cursor}", app.input)).block(
+            WidgetBlock::bordered()
+                .title("input (Enter send · Tab mode · Esc cancel · Ctrl+Q quit)")
+                .border_style(border),
+        );
         frame.render_widget(input, chunks[2]);
     }
+
+    draw_statusline(frame, app, screen, state, chunks[3]);
+}
+
+fn draw_welcome(
+    frame: &mut ratatui::Frame,
+    app: &App,
+    screen: &ScreenCtx<'_>,
+    state: &AnimState,
+    area: Rect,
+) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(6), Constraint::Min(1)])
+        .split(area);
+
+    let banner: Vec<Line> = banner_rows()
+        .into_iter()
+        .enumerate()
+        .map(|(row, text)| {
+            Line::from(Span::styled(
+                text,
+                Style::default()
+                    .fg(banner_color(row, state.tick))
+                    .add_modifier(Modifier::BOLD),
+            ))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(Text::from(banner)), rows[0]);
+
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(rows[1]);
+
+    let tool_lines = vec![
+        Line::from(vec![
+            Span::styled("read  ", Style::default().fg(Color::Green)),
+            Span::raw("read_file"),
+        ]),
+        Line::from(vec![
+            Span::styled("write ", Style::default().fg(Color::Yellow)),
+            Span::raw("write_file, edit_file"),
+        ]),
+        Line::from(vec![
+            Span::styled("shell ", Style::default().fg(Color::Red)),
+            Span::raw("run_command"),
+        ]),
+        Line::from(""),
+        Line::from("Tab switches plan/build; plan hides the write tools."),
+    ];
+    frame.render_widget(
+        Paragraph::new(Text::from(tool_lines))
+            .wrap(Wrap { trim: false })
+            .block(WidgetBlock::bordered().title("tools")),
+        columns[0],
+    );
+
+    let short_session: String = screen.session_id.chars().take(8).collect();
+    let info_lines = vec![
+        Line::from(vec![
+            Span::styled("model   ", Style::default().fg(Color::DarkGray)),
+            Span::raw(screen.model.to_string()),
+        ]),
+        Line::from(vec![
+            Span::styled("mode    ", Style::default().fg(Color::DarkGray)),
+            Span::raw(app.mode.clone()),
+        ]),
+        Line::from(vec![
+            Span::styled("session ", Style::default().fg(Color::DarkGray)),
+            Span::raw(short_session),
+        ]),
+        Line::from(vec![
+            Span::styled("cwd     ", Style::default().fg(Color::DarkGray)),
+            Span::raw(screen.cwd.to_string()),
+        ]),
+        Line::from(""),
+        Line::from("Type a prompt below and press Enter."),
+    ];
+    frame.render_widget(
+        Paragraph::new(Text::from(info_lines))
+            .wrap(Wrap { trim: false })
+            .block(WidgetBlock::bordered().title("session")),
+        columns[1],
+    );
+}
+
+fn draw_transcript(frame: &mut ratatui::Frame, app: &App, area: Rect) {
+    let mut lines: Vec<Line> = Vec::new();
+    for block in &app.transcript {
+        match block {
+            Block::User(text) => lines.push(Line::from(format!("you> {text}"))),
+            Block::Assistant(text) => lines.push(Line::from(format!("ai> {text}"))),
+            Block::ToolCall { tool } => lines.push(Line::from(format!("tool> {tool}"))),
+            Block::ToolResult { ok, content } => {
+                let first = content.lines().next().unwrap_or("");
+                lines.push(Line::from(format!(
+                    "{}> {}",
+                    if *ok { "ok" } else { "err" },
+                    first
+                )));
+            }
+            Block::Notice(text) => lines.push(Line::from(format!("· {text}"))),
+        }
+    }
+    let transcript = Paragraph::new(Text::from(lines))
+        .wrap(Wrap { trim: false })
+        .block(WidgetBlock::bordered().title("transcript"));
+    frame.render_widget(transcript, area);
+}
+
+fn draw_statusline(
+    frame: &mut ratatui::Frame,
+    app: &App,
+    screen: &ScreenCtx<'_>,
+    state: &AnimState,
+    area: Rect,
+) {
+    let (bar, pct) = context_stats(app);
+    let activity = if app.running {
+        format!("{} running", spinner(state.tick))
+    } else {
+        "idle".to_string()
+    };
+    let short_session: String = screen.session_id.chars().take(8).collect();
+    let line = Line::from(vec![
+        Span::styled("# ", Style::default().fg(Color::DarkGray)),
+        Span::styled(screen.model.to_string(), Style::default().fg(Color::Cyan)),
+        Span::raw(format!(
+            " · {} · ctx [{bar}] {pct}% · {activity} · {short_session}",
+            app.mode
+        )),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn spinner(tick: u64) -> &'static str {
