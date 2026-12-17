@@ -10,9 +10,11 @@ use apatracode_providers::{OpenAiCompat, Provider};
 use apatracode_tools::{EditFile, ReadFile, Registry, RunCommand, WriteFile};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::style::Color;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block as WidgetBlock, Paragraph, Wrap};
 use serde_json::json;
+use tachyonfx::{EffectManager, Interpolation, fx};
 
 const USAGE: &str = "\
 apatra — a coding agent for the terminal
@@ -37,6 +39,12 @@ enum Resume {
     New,
     Latest,
     Session(String),
+}
+
+#[derive(Default)]
+struct Animations {
+    header: EffectManager<u8>,
+    approval: EffectManager<u8>,
 }
 
 fn main() {
@@ -201,8 +209,8 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
     result
 }
 
-async fn tui_loop<B: ratatui::backend::Backend>(
-    terminal: &mut ratatui::Terminal<B>,
+async fn tui_loop(
+    terminal: &mut ratatui::DefaultTerminal,
     app: &mut App,
     engine: &mut EngineClient,
     session_id: &str,
@@ -217,12 +225,16 @@ async fn tui_loop<B: ratatui::backend::Backend>(
         }
     });
 
-    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut tick_count: u64 = 0;
+    let mut last_frame = std::time::Instant::now();
+    let mut anim = Animations::default();
 
     loop {
-        terminal.draw(|frame| draw(frame, app, model, tick_count))?;
+        let delta = last_frame.elapsed();
+        last_frame = std::time::Instant::now();
+        terminal.draw(|frame| draw(frame, app, model, tick_count, delta, &mut anim))?;
         tokio::select! {
             maybe_event = event_rx.recv() => {
                 let Some(event) = maybe_event else { break; };
@@ -261,6 +273,10 @@ async fn tui_loop<B: ratatui::backend::Backend>(
                             Ok(_) => {
                                 app.mode = next.to_string();
                                 app.transcript.push(Block::Notice(format!("mode: {next}")));
+                                anim.header.add_effect(fx::fade_from_fg(
+                                    Color::Rgb(255, 200, 0),
+                                    (300, Interpolation::QuadOut),
+                                ));
                             }
                             Err(err) => {
                                 app.transcript.push(Block::Notice(format!("error: {err}")));
@@ -320,6 +336,14 @@ async fn tui_loop<B: ratatui::backend::Backend>(
                     Some(note) if note.method == rpc::APPROVAL_REQUEST => {
                         if let Ok(request) = serde_json::from_value::<ApprovalRequest>(note.params) {
                             app.set_pending_approval(request);
+                            anim.approval.add_effect(fx::coalesce((
+                                320,
+                                Interpolation::QuadOut,
+                            )));
+                            anim.approval.add_effect(fx::fade_from_fg(
+                                Color::Rgb(0, 200, 255),
+                                (260, Interpolation::QuadOut),
+                            ));
                         }
                     }
                     Some(_) => {}
@@ -334,7 +358,14 @@ async fn tui_loop<B: ratatui::backend::Backend>(
     Ok(())
 }
 
-fn draw(frame: &mut ratatui::Frame, app: &App, model: &str, tick: u64) {
+fn draw(
+    frame: &mut ratatui::Frame,
+    app: &App,
+    model: &str,
+    tick: u64,
+    delta: Duration,
+    anim: &mut Animations,
+) {
     let bottom_height = if app.pending_approval.is_some() { 14 } else { 3 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -352,6 +383,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App, model: &str, tick: u64) {
         app.mode
     )));
     frame.render_widget(header, chunks[0]);
+    anim.header.process_effects(delta.into(), frame.buffer_mut(), chunks[0]);
 
     let mut lines: Vec<Line> = Vec::new();
     for block in &app.transcript {
@@ -382,6 +414,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App, model: &str, tick: u64) {
         let paragraph = Paragraph::new(Text::from(approval_lines))
             .block(WidgetBlock::bordered().title("approval needed"));
         frame.render_widget(paragraph, chunks[2]);
+        anim.approval.process_effects(delta.into(), frame.buffer_mut(), chunks[2]);
     } else {
         let status = if app.running {
             format!("{} running", spinner(tick))

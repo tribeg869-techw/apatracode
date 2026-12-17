@@ -38,6 +38,8 @@ Shell used by the agent: `sh -c` on Linux and macOS, `powershell -NoProfile -Com
 - Tab switches between build and plan mode (plan mode hides the file-writing tools; shell commands
   stay available and still ask for approval).
 - On an approval prompt: `y` allows once, `a` allows that tool for the session, `n` denies.
+- The approval box animates in (a coalesce and a blue flash) and the header flashes when the mode
+  changes; both use `tachyonfx` effects over the ratatui buffer.
 
 Sessions are stored as append-only JSONL under the platform data directory
 (`%APPDATA%\Apatracode` on Windows, `$XDG_DATA_HOME/apatracode` otherwise), overridable with

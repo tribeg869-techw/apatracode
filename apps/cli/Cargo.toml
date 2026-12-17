@@ -21,8 +21,9 @@ apatracode-protocol = { path = "../../crates/protocol" }
 apatracode-providers = { path = "../../crates/providers" }
 apatracode-tools = { path = "../../crates/tools" }
 crossterm = "0.28"
-ratatui = "0.29"
+ratatui = "0.30"
 serde_json = "1"
+tachyonfx = { version = "0.25", default-features = false, features = ["std"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "io-std", "sync", "time", "fs", "net"] }
 
