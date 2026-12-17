@@ -18,7 +18,8 @@ const USAGE: &str = "\
 apatra — a coding agent for the terminal
 
 USAGE:
-    apatra              Open the terminal UI
+    apatra              Open the terminal UI in the current directory
+    apatra <path>       Open the terminal UI in <path>
     apatra --version    Print the version
 
 ENVIRONMENT:
@@ -42,23 +43,26 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        None => {
-            let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-                Ok(runtime) => runtime,
-                Err(err) => {
-                    eprintln!("apatra: {err}");
-                    std::process::exit(1);
-                }
-            };
-            if let Err(err) = runtime.block_on(run_tui()) {
-                eprintln!("apatra: {err}");
-                std::process::exit(1);
-            }
-        }
+        None => launch_tui(None),
+        Some(arg) if !arg.starts_with('-') && args.len() == 1 => launch_tui(Some(arg.to_string())),
         Some(other) => {
             eprintln!("apatra: unknown argument `{other}`\n\n{USAGE}");
             std::process::exit(2);
         }
+    }
+}
+
+fn launch_tui(dir: Option<String>) {
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("apatra: {err}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(err) = runtime.block_on(run_tui(dir)) {
+        eprintln!("apatra: {err}");
+        std::process::exit(1);
     }
 }
 
@@ -84,11 +88,23 @@ fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_tui() -> Result<(), Box<dyn std::error::Error>> {
+async fn run_tui(dir: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
     let model = std::env::var("APATRACODE_MODEL")
         .map_err(|_| "APATRACODE_MODEL is required (set it before running apatra)")?;
     let mut engine = client::spawn_engine()?;
-    let cwd = std::env::current_dir()?;
+    let cwd = match dir {
+        Some(dir) => {
+            let path = std::path::PathBuf::from(&dir);
+            let path = path
+                .canonicalize()
+                .map_err(|err| format!("cannot open `{dir}`: {err}"))?;
+            if !path.is_dir() {
+                return Err(format!("`{dir}` is not a directory").into());
+            }
+            path
+        }
+        None => std::env::current_dir()?,
+    };
     let session = engine.request(rpc::SESSION_NEW, json!({"cwd": cwd})).await?;
     let session_id = session["session_id"]
         .as_str()

@@ -21,9 +21,11 @@ export APATRACODE_MODEL=my-model                 # required
 export APATRACODE_BASE_URL=https://api.openai.com/v1   # default; any OpenAI-compatible endpoint
 export APATRACODE_API_KEY=...                    # optional for local servers
 apatra                                           # opens the terminal UI
+apatra ~/code/my-project                         # opens it in another directory
 ```
 
-There are no subcommands: `apatra` opens the TUI. `apatra --version` prints the version.
+There are no subcommands: `apatra` opens the TUI, optionally in the directory you pass.
+`apatra --version` prints the version.
 
 Sessions are stored as append-only JSONL under the platform data directory
 (`%APPDATA%\Apatracode` on Windows, `$XDG_DATA_HOME/apatracode` otherwise), overridable with
