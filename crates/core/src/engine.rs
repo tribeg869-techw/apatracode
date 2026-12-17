@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
-use crate::session::{Record, Session, SessionStore, StoreError};
+use crate::session::{Record, Session, SessionStore, SessionSummary, StoreError};
 
 pub const MAX_STEPS: usize = 25;
 
@@ -153,6 +153,32 @@ impl Engine {
             .is_some_and(|allowed| allowed.contains(tool))
     }
 
+    pub fn list_sessions(&self, cwd: &Path) -> Vec<SessionSummary> {
+        self.store.list_for_cwd(cwd)
+    }
+
+    /// Runs a read-only tool on demand for a client panel (Files, Find).
+    pub async fn call_read_tool(
+        &self,
+        session_id: &str,
+        tool_id: &str,
+        arguments: serde_json::Value,
+    ) -> Result<Result<String, String>, EngineError> {
+        let Some(session) = self.sessions.get(session_id) else {
+            return Err(EngineError::UnknownSession(session_id.to_string()));
+        };
+        let Some(tool) = self.tools.get(tool_id) else {
+            return Ok(Err(format!("unknown tool `{tool_id}`")));
+        };
+        if tool.spec().risk != Risk::Read {
+            return Ok(Err("not allowed via tool/call".to_string()));
+        }
+        match tool.execute(arguments, &session.cwd).await {
+            Ok(output) => Ok(Ok(output.content)),
+            Err(err) => Ok(Err(err.to_string())),
+        }
+    }
+
     fn persist(&self, session_id: &str, message: &Message) -> Result<(), EngineError> {
         self.store.append(
             session_id,
@@ -205,9 +231,9 @@ impl Engine {
         call: &ToolCall,
         ctx: &CallContext<'_>,
         events: &UnboundedSender<TurnEvent>,
-    ) -> Result<Option<(bool, String)>, EngineError> {
+    ) -> Result<Option<(bool, String, Option<TurnEvent>)>, EngineError> {
         let Some(tool) = self.tools.get(&call.name) else {
-            return Ok(Some((false, format!("unknown tool `{}`", call.name))));
+            return Ok(Some((false, format!("unknown tool `{}`", call.name), None)));
         };
         let spec = tool.spec();
 
@@ -215,6 +241,7 @@ impl Engine {
             return Ok(Some((
                 false,
                 format!("`{}` is not available in plan mode", spec.id),
+                None,
             )));
         }
 
@@ -242,7 +269,7 @@ impl Engine {
             };
             match decision {
                 ApprovalDecision::Deny => {
-                    return Ok(Some((false, "Denied by the user.".to_string())));
+                    return Ok(Some((false, "Denied by the user.".to_string(), None)));
                 }
                 ApprovalDecision::AllowSession => {
                     self.allowlists
@@ -254,11 +281,25 @@ impl Engine {
             }
         }
 
+        let preview_before_write = if spec.risk == Risk::Write {
+            tool.preview(&call.arguments, ctx.cwd)
+        } else {
+            None
+        };
         let outcome = match tool.execute(call.arguments.clone(), ctx.cwd).await {
             Ok(output) => (true, output.content),
             Err(err) => (false, err.to_string()),
         };
-        Ok(Some(outcome))
+        let change = if outcome.0 {
+            preview_before_write.and_then(|diff| {
+                let path = call.arguments["path"].as_str()?.to_string();
+                let (added, removed) = diff_counts(&diff);
+                Some(TurnEvent::FileChanged { path, diff, added, removed })
+            })
+        } else {
+            None
+        };
+        Ok(Some((outcome.0, outcome.1, change)))
     }
 
     async fn run_on(
@@ -373,7 +414,7 @@ impl Engine {
                     turn_id: &turn_id,
                 };
                 let outcome = self.call_tool(call, &ctx, events).await?;
-                let Some((ok, content)) = outcome else {
+                let Some((ok, content, change)) = outcome else {
                     return Ok(());
                 };
                 let _ = events.send(TurnEvent::ToolResult {
@@ -384,9 +425,25 @@ impl Engine {
                 let result = Message::tool(call.id.clone(), content);
                 session.messages.push(result.clone());
                 self.persist(&session_id, &result)?;
+                if let Some(change) = change {
+                    let _ = events.send(change);
+                }
             }
         }
 
         self.end_turn(&session_id, &turn_id, TurnEnd::Error, events)
     }
+}
+
+fn diff_counts(diff: &str) -> (u32, u32) {
+    let mut added = 0;
+    let mut removed = 0;
+    for line in diff.lines() {
+        if line.starts_with('+') && !line.starts_with("+++ ") {
+            added += 1;
+        } else if line.starts_with('-') && !line.starts_with("--- ") {
+            removed += 1;
+        }
+    }
+    (added, removed)
 }

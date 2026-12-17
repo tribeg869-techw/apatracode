@@ -5,11 +5,13 @@ use serde_json::Value;
 
 pub const SESSION_NEW: &str = "session/new";
 pub const SESSION_RESUME: &str = "session/resume";
+pub const SESSION_LIST: &str = "session/list";
 pub const SESSION_SET_MODE: &str = "session/set_mode";
 pub const SESSION_LATEST: &str = "session/latest";
 pub const TURN_START: &str = "turn/start";
 pub const TURN_CANCEL: &str = "turn/cancel";
 pub const TURN_EVENT: &str = "turn/event";
+pub const TOOL_CALL: &str = "tool/call";
 pub const APPROVAL_REQUEST: &str = "approval/request";
 pub const APPROVAL_RESPOND: &str = "approval/respond";
 

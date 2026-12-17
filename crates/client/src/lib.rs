@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use apatracode_core::{Engine, SessionStore};
 use apatracode_protocol::rpc::Notification;
 use apatracode_providers::{OpenAiCompat, Provider};
-use apatracode_tools::{EditFile, ReadFile, Registry, RunCommand, WriteFile};
+use apatracode_tools::{EditFile, Grep, ListFiles, ReadFile, Registry, RunCommand, WriteFile};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -193,5 +193,7 @@ pub fn engine_from_env() -> Result<Engine, ClientError> {
     registry.register(Arc::new(WriteFile));
     registry.register(Arc::new(EditFile));
     registry.register(Arc::new(RunCommand));
+    registry.register(Arc::new(ListFiles));
+    registry.register(Arc::new(Grep));
     Ok(Engine::new(provider, Arc::new(registry), store, model))
 }

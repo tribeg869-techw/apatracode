@@ -348,3 +348,40 @@ async fn cancel_while_waiting_for_approval_ends_the_turn() {
     );
     assert!(!cwd.join("never.txt").exists());
 }
+
+#[tokio::test]
+async fn file_changed_event_follows_an_allowed_write_and_not_a_denied_one() {
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "write_file",
+            serde_json::json!({"path": "new.txt", "content": "hello\n"}),
+        ),
+        text_reply("done"),
+    ]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::AllowOnce]);
+    let (mut engine, _store) = make_engine_approver(provider, "file-changed", approver);
+    let cwd = cwd_with_file("file-changed-cwd", "a.txt", "x");
+    let session_id = engine.new_session(&cwd).unwrap();
+    let events = run_turn_text(&mut engine, &session_id, "write").await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        TurnEvent::FileChanged { path, diff, added: 1, removed: 0 }
+            if path == "new.txt" && diff.contains("+hello")
+    )), "{events:?}");
+
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "write_file",
+            serde_json::json!({"path": "denied.txt", "content": "no"}),
+        ),
+        text_reply("done"),
+    ]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::Deny]);
+    let (mut engine, _store) = make_engine_approver(provider, "file-changed-deny", approver);
+    let cwd = cwd_with_file("file-changed-deny-cwd", "a.txt", "x");
+    let session_id = engine.new_session(&cwd).unwrap();
+    let events = run_turn_text(&mut engine, &session_id, "write").await;
+    assert!(!events.iter().any(|event| matches!(event, TurnEvent::FileChanged { .. })));
+}

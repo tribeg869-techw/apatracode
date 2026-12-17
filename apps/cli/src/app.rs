@@ -52,6 +52,7 @@ impl App {
             TurnEvent::ToolResult { ok, content, .. } => {
                 self.transcript.push(Block::ToolResult { ok: *ok, content: content.clone() });
             }
+            TurnEvent::FileChanged { .. } => {}
             TurnEvent::TurnFinished { reason } => {
                 self.running = false;
                 self.turn_id = None;

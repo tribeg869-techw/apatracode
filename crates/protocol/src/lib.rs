@@ -30,6 +30,12 @@ pub enum TurnEvent {
         content: String,
     },
     TurnFinished { reason: TurnEnd },
+    FileChanged {
+        path: String,
+        diff: String,
+        added: u32,
+        removed: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

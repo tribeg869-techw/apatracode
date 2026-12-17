@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use apatracode_tools::{EditFile, ReadFile, Registry, Risk, RunCommand, Tool, WriteFile};
+use apatracode_tools::{EditFile, Grep, ListFiles, ReadFile, Registry, Risk, RunCommand, Tool, WriteFile};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -280,4 +280,33 @@ async fn run_command_runs_in_cwd() {
         .await
         .unwrap();
     assert!(dir.join("marker.txt").exists());
+}
+
+#[tokio::test]
+async fn list_files_returns_sorted_paths_and_skips_noise() {
+    let dir = temp_dir("list-files");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::create_dir_all(dir.join("target")).unwrap();
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    std::fs::write(dir.join("sub/b.txt"), "b").unwrap();
+    std::fs::write(dir.join(".git/config"), "c").unwrap();
+    std::fs::write(dir.join("target/out"), "d").unwrap();
+    let out = ListFiles
+        .execute(serde_json::json!({}), &dir)
+        .await
+        .unwrap();
+    assert_eq!(out.content, "a.txt\nsub/b.txt");
+}
+
+#[tokio::test]
+async fn grep_finds_case_insensitive_matches_with_lines() {
+    let dir = temp_dir("grep-find");
+    std::fs::write(dir.join("a.txt"), "Hello World\nsecond line\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "nothing here\n").unwrap();
+    let out = Grep
+        .execute(serde_json::json!({"query": "hello"}), &dir)
+        .await
+        .unwrap();
+    assert_eq!(out.content, "a.txt:1: Hello World");
 }

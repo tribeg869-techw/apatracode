@@ -152,6 +152,8 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::SESSION_RESUME
         | rpc::SESSION_SET_MODE
         | rpc::SESSION_LATEST
+        | rpc::SESSION_LIST
+        | rpc::TOOL_CALL
         | rpc::TURN_START => {
             let engine = engine.clone();
             let writer = writer.clone();
@@ -315,6 +317,58 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 let _ = forward.await;
                 cancels.lock().await.remove(&turn_id_for_task);
             });
+        }
+        rpc::TOOL_CALL => {
+            let (Some(session_id), Some(tool)) = (
+                request.params["session_id"].as_str().map(str::to_string),
+                request.params["tool"].as_str().map(str::to_string),
+            ) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "tool/call needs `session_id` and `tool`"),
+                )
+                .await;
+            };
+            let arguments = request.params["arguments"].clone();
+            let arguments = if arguments.is_null() { json!({}) } else { arguments };
+            let result = engine
+                .lock()
+                .await
+                .call_read_tool(&session_id, &tool, arguments)
+                .await;
+            match result {
+                Ok(Ok(content)) => {
+                    write_line(writer, &Response::ok(id, json!({ "ok": true, "content": content }))).await?;
+                }
+                Ok(Err(error)) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "ok": false, "content": "", "error": error })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_LIST => {
+            let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`")).await;
+            };
+            let sessions = engine.lock().await.list_sessions(Path::new(&cwd));
+            let entries: Vec<Value> = sessions
+                .into_iter()
+                .map(|session| {
+                    json!({
+                        "session_id": session.session_id,
+                        "cwd": session.cwd,
+                        "updated_at": session.updated_at,
+                        "preview": session.preview,
+                    })
+                })
+                .collect();
+            write_line(writer, &Response::ok(id, json!({ "sessions": entries }))).await?;
         }
         other => {
             write_line(

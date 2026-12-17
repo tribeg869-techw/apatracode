@@ -8,7 +8,7 @@ use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEvent};
 use apatracode_providers::{
     Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream, StopReason,
 };
-use apatracode_tools::{EditFile, ReadFile, Registry, RunCommand, WriteFile};
+use apatracode_tools::{EditFile, Grep, ListFiles, ReadFile, Registry, RunCommand, WriteFile};
 use futures_util::stream;
 use tokio_util::sync::CancellationToken;
 
@@ -54,6 +54,8 @@ pub fn registry() -> Arc<Registry> {
     registry.register(Arc::new(WriteFile));
     registry.register(Arc::new(EditFile));
     registry.register(Arc::new(RunCommand));
+    registry.register(Arc::new(ListFiles));
+    registry.register(Arc::new(Grep));
     Arc::new(registry)
 }
 

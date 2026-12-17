@@ -468,3 +468,60 @@ async fn session_latest_returns_the_newest_session_for_the_directory() {
     let empty = read_value(&mut r3).await;
     assert!(empty["result"]["session"].is_null(), "{empty}");
 }
+
+#[tokio::test]
+async fn tool_call_allows_read_only_tools_and_refuses_writes() {
+    let provider = Scripted::new(vec![]);
+    let (engine, _store, cwd) = setup(provider, "rpc-tool-call");
+    std::fs::write(cwd.join("a.txt"), "file text").unwrap();
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 20, "method": "tool/call", "params": {"session_id": session_id, "tool": "read_file", "arguments": {"path": "a.txt"}}}),
+    )
+    .await;
+    let read = read_value(&mut r).await;
+    assert_eq!(read["result"]["ok"], true, "{read}");
+    assert!(read["result"]["content"].as_str().unwrap_or_default().contains("file text"));
+
+    send(
+        &mut w,
+        json!({"id": 21, "method": "tool/call", "params": {"session_id": session_id, "tool": "write_file", "arguments": {"path": "x.txt", "content": "no"}}}),
+    )
+    .await;
+    let write = read_value(&mut r).await;
+    assert_eq!(write["result"]["ok"], false, "{write}");
+    assert!(write["result"]["error"].as_str().unwrap_or_default().contains("not allowed"));
+    assert!(!cwd.join("x.txt").exists());
+}
+
+#[tokio::test]
+async fn session_list_returns_entries_with_preview() {
+    let provider = Scripted::new(vec![text_reply("hi")]);
+    let (engine, _store, cwd) = setup(provider, "rpc-session-list");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "turn/start", "params": {"session_id": session_id, "prompt": "hello"}}),
+    )
+    .await;
+    let _ = read_value(&mut r).await;
+    loop {
+        let note = read_value(&mut r).await;
+        if note["method"] == "turn/event" && note["params"]["event"]["kind"] == "turn_finished" {
+            break;
+        }
+    }
+
+    send(&mut w, json!({"id": 30, "method": "session/list", "params": {"cwd": cwd}})).await;
+    let response = read_value(&mut r).await;
+    let sessions = response["result"]["sessions"].as_array().expect("sessions");
+    assert!(!sessions.is_empty());
+    assert_eq!(sessions[0]["session_id"], session_id);
+    assert_eq!(sessions[0]["preview"], "hello");
+    assert!(sessions[0]["updated_at"].as_u64().is_some());
+}

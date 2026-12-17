@@ -43,6 +43,14 @@ pub struct Session {
 }
 
 #[derive(Debug, Clone)]
+pub struct SessionSummary {
+    pub session_id: String,
+    pub cwd: PathBuf,
+    pub updated_at: u64,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct SessionStore {
     dir: PathBuf,
 }
@@ -138,6 +146,49 @@ impl SessionStore {
             }
         }
         best.map(|(_, session)| session)
+    }
+
+    pub fn list_for_cwd(&self, cwd: &Path) -> Vec<SessionSummary> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Ok(session) = self.load(stem) else {
+                continue;
+            };
+            if session.cwd != cwd {
+                continue;
+            }
+            let updated_at = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            let preview = session
+                .messages
+                .iter()
+                .find(|message| matches!(message.role, Role::User))
+                .map(|message| message.content.chars().take(120).collect())
+                .unwrap_or_default();
+            out.push(SessionSummary {
+                session_id: session.id,
+                cwd: session.cwd,
+                updated_at,
+                preview,
+            });
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
     }
 
     pub fn load(&self, session_id: &str) -> Result<Session, StoreError> {
