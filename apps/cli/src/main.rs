@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,7 +70,7 @@ fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = std::env::var("APATRACODE_API_KEY").ok().filter(|key| !key.is_empty());
     let model = std::env::var("APATRACODE_MODEL")
         .map_err(|_| "APATRACODE_MODEL is required to run the engine")?;
-    let store = SessionStore::new(PathBuf::from(client::data_dir()).join("sessions"));
+    let store = SessionStore::new(client::data_dir().join("sessions"));
     let provider: Arc<dyn Provider> = Arc::new(OpenAiCompat::new(base_url, api_key, model.clone()));
     let mut registry = Registry::new();
     registry.register(Arc::new(ReadFile));
