@@ -1,0 +1,46 @@
+//! Shared event and message types for the Apatracode engine protocol.
+
+use serde::{Deserialize, Serialize};
+
+pub type SessionId = String;
+pub type TurnId = String;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEnd {
+    Completed,
+    Cancelled,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TurnEvent {
+    TextDelta { text: String },
+    ToolCall {
+        call_id: String,
+        tool: String,
+        arguments: serde_json::Value,
+    },
+    ToolResult {
+        call_id: String,
+        ok: bool,
+        content: String,
+    },
+    TurnFinished { reason: TurnEnd },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
