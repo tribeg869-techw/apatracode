@@ -128,10 +128,11 @@ impl Engine {
     }
 
     pub fn resume_latest(&mut self, cwd: &Path) -> Result<Option<Session>, EngineError> {
-        Ok(self.store.latest_for_cwd(cwd).map(|session| {
+        let latest = self.store.latest_for_cwd(cwd);
+        if let Some(session) = &latest {
             self.sessions.insert(session.id.clone(), session.clone());
-            session
-        }))
+        }
+        Ok(latest)
     }
 
     pub fn set_mode(&mut self, session_id: &str, mode: Mode) -> Result<(), EngineError> {

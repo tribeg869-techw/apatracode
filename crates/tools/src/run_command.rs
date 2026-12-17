@@ -60,12 +60,34 @@ fn shell_command(command: &str) -> Command {
         cmd.args(["-NoProfile", "-Command", command]);
         cmd
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
+        use std::os::unix::process::CommandExt;
         let mut cmd = Command::new("sh");
         cmd.args(["-c", command]);
+        cmd.process_group(0);
         cmd
     }
+}
+
+#[cfg(unix)]
+fn kill_tree(pid: u32) {
+    let _ = Command::new("sh")
+        .args(["-c", &format!("kill -KILL -- -{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn run_blocking(command: &str, cwd: &Path, timeout_secs: u64) -> Result<ToolOutput, ToolError> {
@@ -90,6 +112,7 @@ fn run_blocking(command: &str, cwd: &Path, timeout_secs: u64) -> Result<ToolOutp
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
+                    kill_tree(child.id());
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;
