@@ -35,10 +35,10 @@ ENVIRONMENT:
     APATRACODE_API_KEY      API key for the provider
     APATRACODE_DATA_DIR     Where sessions are stored";
 
-const GLYPH_A: [&str; 5] = ["████ ", "█  █ ", "████ ", "█  █ ", "█  █ "];
-const GLYPH_P: [&str; 5] = ["████ ", "█  █ ", "████ ", "█    ", "█    "];
-const GLYPH_T: [&str; 5] = ["█████", "  █  ", "  █  ", "  █  ", "  █  "];
-const GLYPH_R: [&str; 5] = ["████ ", "█  █ ", "████ ", "█ █  ", "█  █ "];
+const GLYPH_A: [&str; 5] = [" ████ ", "██  ██", "██████", "██  ██", "██  ██"];
+const GLYPH_P: [&str; 5] = ["██████", "██  ██", "██████", "██    ", "██    "];
+const GLYPH_T: [&str; 5] = ["██████", "  ██  ", "  ██  ", "  ██  ", "  ██  "];
+const GLYPH_R: [&str; 5] = ["██████", "██  ██", "██████", "██ ██ ", "██  ██"];
 
 fn banner_rows() -> Vec<String> {
     let glyphs = [GLYPH_A, GLYPH_P, GLYPH_A, GLYPH_T, GLYPH_R, GLYPH_A];
