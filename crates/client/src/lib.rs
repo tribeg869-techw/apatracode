@@ -81,10 +81,10 @@ impl EngineClient {
                             if let Some(tx) = waiter {
                                 let _ = tx.send(value);
                             }
-                        } else if value.get("method").is_some() {
-                            if let Ok(notification) = serde_json::from_value::<Notification>(value) {
-                                let _ = notif_tx.send(notification);
-                            }
+                        } else if value.get("method").is_some()
+                            && let Ok(notification) = serde_json::from_value::<Notification>(value)
+                        {
+                            let _ = notif_tx.send(notification);
                         }
                     }
                 }
