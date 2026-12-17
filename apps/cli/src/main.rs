@@ -15,16 +15,14 @@ use ratatui::widgets::{Block as WidgetBlock, Paragraph, Wrap};
 use serde_json::json;
 
 const USAGE: &str = "\
-apatracode — a coding agent for the terminal
+apatra — a coding agent for the terminal
 
 USAGE:
-    apatracode              Open the terminal UI
-    apatracode engine       Run the engine JSON-RPC server on stdio
-    apatracode --version    Print the version
-    apatracode --help       Print this help
+    apatra              Open the terminal UI
+    apatra --version    Print the version
 
 ENVIRONMENT:
-    APATRACODE_MODEL        Model name (required by the engine)
+    APATRACODE_MODEL        Model name (required)
     APATRACODE_BASE_URL     OpenAI-compatible base URL (default https://api.openai.com/v1)
     APATRACODE_API_KEY      API key for the provider
     APATRACODE_DATA_DIR     Where sessions are stored";
@@ -33,14 +31,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--version") => {
-            println!("apatracode {}", env!("CARGO_PKG_VERSION"));
+            println!("apatra {}", env!("CARGO_PKG_VERSION"));
         }
         Some("--help") | Some("-h") => {
             println!("{USAGE}");
         }
-        Some("engine") => {
+        Some("--engine-stdio") => {
             if let Err(err) = run_engine() {
-                eprintln!("apatracode: {err}");
+                eprintln!("apatra: {err}");
                 std::process::exit(1);
             }
         }
@@ -48,17 +46,17 @@ fn main() {
             let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
                 Ok(runtime) => runtime,
                 Err(err) => {
-                    eprintln!("apatracode: {err}");
+                    eprintln!("apatra: {err}");
                     std::process::exit(1);
                 }
             };
             if let Err(err) = runtime.block_on(run_tui()) {
-                eprintln!("apatracode: {err}");
+                eprintln!("apatra: {err}");
                 std::process::exit(1);
             }
         }
         Some(other) => {
-            eprintln!("apatracode: unknown command `{other}`\n\n{USAGE}");
+            eprintln!("apatra: unknown argument `{other}`\n\n{USAGE}");
             std::process::exit(2);
         }
     }
@@ -88,7 +86,7 @@ fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn run_tui() -> Result<(), Box<dyn std::error::Error>> {
     let model = std::env::var("APATRACODE_MODEL")
-        .map_err(|_| "APATRACODE_MODEL is required (set it before running apatracode)")?;
+        .map_err(|_| "APATRACODE_MODEL is required (set it before running apatra)")?;
     let mut engine = client::spawn_engine()?;
     let cwd = std::env::current_dir()?;
     let session = engine.request(rpc::SESSION_NEW, json!({"cwd": cwd})).await?;

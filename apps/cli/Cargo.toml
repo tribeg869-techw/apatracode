@@ -12,7 +12,7 @@ name = "apatracode_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "apatracode"
+name = "apatra"
 path = "src/main.rs"
 
 [dependencies]

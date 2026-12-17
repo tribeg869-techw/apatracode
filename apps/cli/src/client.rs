@@ -66,8 +66,7 @@ impl EngineClient {
 pub fn spawn_engine() -> Result<EngineClient, ClientError> {
     let exe = std::env::current_exe()?;
     let mut child = tokio::process::Command::new(exe)
-        .arg("engine")
-        .arg("--stdio")
+        .arg("--engine-stdio")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

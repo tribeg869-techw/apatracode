@@ -1,9 +1,10 @@
 # Apatracode
 
-A coding agent for the terminal, written in pure Rust. One engine, thin frontends.
+A coding agent for the terminal, written in pure Rust. One engine, a single terminal UI binary:
+run `apatra` and the TUI opens.
 
-Status: **M1 walking skeleton**. The engine streams a model reply, executes `read_file`,
-cancels a running turn, and resumes a session. The terminal client is deliberately minimal.
+Status: **M1 walking skeleton**. The engine streams a model reply, executes `read_file`, cancels
+a running turn, and resumes a session. The terminal UI is deliberately minimal.
 
 ## Build from source
 
@@ -11,7 +12,7 @@ cancels a running turn, and resumes a session. The terminal client is deliberate
 cargo build --release -p apatracode-cli
 ```
 
-The binary is `target/release/apatracode` (`.exe` on Windows).
+The binary is `target/release/apatra` (`.exe` on Windows).
 
 ## Run
 
@@ -19,11 +20,10 @@ The binary is `target/release/apatracode` (`.exe` on Windows).
 export APATRACODE_MODEL=my-model                 # required
 export APATRACODE_BASE_URL=https://api.openai.com/v1   # default; any OpenAI-compatible endpoint
 export APATRACODE_API_KEY=...                    # optional for local servers
-apatracode                                       # terminal UI
+apatra                                           # opens the terminal UI
 ```
 
-- `apatracode engine --stdio` runs the JSON-RPC engine on stdio; the terminal UI spawns it for you.
-- `apatracode --version`, `apatracode --help`.
+There are no subcommands: `apatra` opens the TUI. `apatra --version` prints the version.
 
 Sessions are stored as append-only JSONL under the platform data directory
 (`%APPDATA%\Apatracode` on Windows, `$XDG_DATA_HOME/apatracode` otherwise), overridable with
