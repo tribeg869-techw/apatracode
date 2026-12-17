@@ -73,7 +73,10 @@ fn shell_command(command: &str) -> Command {
 #[cfg(unix)]
 fn kill_tree(pid: u32) {
     let _ = Command::new("sh")
-        .args(["-c", &format!("kill -KILL -- -{pid}")])
+        .args([
+            "-c",
+            &format!("kill -KILL -- -{pid} 2>/dev/null || kill -KILL -{pid}"),
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -101,8 +104,14 @@ fn run_blocking(command: &str, cwd: &Path, timeout_secs: u64) -> Result<ToolOutp
 
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
-    let stdout_reader = std::thread::spawn(move || read_pipe(&mut stdout_pipe));
-    let stderr_reader = std::thread::spawn(move || read_pipe(&mut stderr_pipe));
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = stdout_tx.send(read_pipe(&mut stdout_pipe));
+    });
+    std::thread::spawn(move || {
+        let _ = stderr_tx.send(read_pipe(&mut stderr_pipe));
+    });
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let mut timed_out = false;
@@ -123,8 +132,12 @@ fn run_blocking(command: &str, cwd: &Path, timeout_secs: u64) -> Result<ToolOutp
         }
     };
 
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader.join().unwrap_or_default();
+    let stdout = stdout_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
+    let stderr = stderr_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
     let mut body = String::new();
     if !stdout.is_empty() {
         body.push_str(&stdout);
