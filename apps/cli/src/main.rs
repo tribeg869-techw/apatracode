@@ -1,13 +1,10 @@
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use apatracode_cli::app::{App, Block};
-use apatracode_cli::client::{self, EngineClient};
-use apatracode_core::{Engine, SessionStore, serve};
+use apatracode_client::{EngineClient, engine_from_env};
+use apatracode_core::serve;
 use apatracode_protocol::rpc;
 use apatracode_protocol::{ApprovalRequest, TurnEvent};
-use apatracode_providers::{OpenAiCompat, Provider};
-use apatracode_tools::{EditFile, ReadFile, Registry, RunCommand, WriteFile};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -206,20 +203,7 @@ fn launch_tui(dir: Option<String>, resume: Resume) {
 }
 
 fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
-    let base_url = std::env::var("APATRACODE_BASE_URL")
-        .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
-    let api_key = std::env::var("APATRACODE_API_KEY").ok().filter(|key| !key.is_empty());
-    let model = std::env::var("APATRACODE_MODEL")
-        .map_err(|_| "APATRACODE_MODEL is required to run the engine")?;
-    let store = SessionStore::new(client::data_dir().join("sessions"));
-    let provider: Arc<dyn Provider> = Arc::new(OpenAiCompat::new(base_url, api_key, model.clone()));
-    let mut registry = Registry::new();
-    registry.register(Arc::new(ReadFile));
-    registry.register(Arc::new(WriteFile));
-    registry.register(Arc::new(EditFile));
-    registry.register(Arc::new(RunCommand));
-    let engine = Engine::new(provider, Arc::new(registry), store, model);
-
+    let engine = engine_from_env()?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async move {
         let stdin = tokio::io::BufReader::new(tokio::io::stdin());
@@ -233,7 +217,7 @@ fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
 async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std::error::Error>> {
     let model = std::env::var("APATRACODE_MODEL")
         .map_err(|_| "APATRACODE_MODEL is required (set it before running apatra)")?;
-    let mut engine = client::spawn_engine()?;
+    let mut engine = EngineClient::spawn_engine()?;
     let cwd = match dir {
         Some(dir) => {
             let path = std::path::PathBuf::from(&dir);
