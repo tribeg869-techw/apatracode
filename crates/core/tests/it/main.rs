@@ -92,3 +92,18 @@ fn loading_a_missing_session_is_an_error() {
     let store = store("missing");
     assert!(store.load("no-such-session").is_err());
 }
+
+#[test]
+fn latest_for_cwd_picks_the_newest_session_for_that_directory() {
+    let store = store("latest");
+    let dir_a = temp_dir("latest-a");
+    let dir_b = temp_dir("latest-b");
+    let older = store.create(&dir_a).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let newer = store.create(&dir_a).unwrap();
+    let _ = store.create(&dir_b).unwrap();
+    let latest = store.latest_for_cwd(&dir_a).expect("latest session");
+    assert_eq!(latest.id, newer.id);
+    assert_ne!(latest.id, older.id);
+    assert!(store.latest_for_cwd(&temp_dir("latest-none")).is_none());
+}

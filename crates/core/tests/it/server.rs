@@ -269,3 +269,202 @@ async fn cancel_works_while_another_request_waits_for_the_engine() {
     assert!(saw_new_session, "the waiting session/new never completed");
 }
 
+
+async fn drive_turn(
+    w: &mut ClientWrite,
+    r: &mut ClientReader,
+    session_id: &str,
+    decision: &str,
+) -> (Vec<Value>, Vec<Value>) {
+    send(
+        w,
+        json!({"id": 2, "method": "turn/start", "params": {"session_id": session_id, "prompt": "go"}}),
+    )
+    .await;
+    let response = read_value(r).await;
+    assert_eq!(response["id"], 2, "{response}");
+    let turn_id = response["result"]["turn_id"].as_str().expect("turn_id").to_string();
+
+    let mut events = Vec::new();
+    let mut requests = Vec::new();
+    let mut next_respond_id: u64 = 100;
+    for _ in 0..24 {
+        let value = read_value(r).await;
+        if value["method"] == "approval/request" {
+            requests.push(value["params"].clone());
+            let approval_id = value["params"]["approval_id"].as_str().unwrap().to_string();
+            next_respond_id += 1;
+            send(
+                w,
+                json!({
+                    "id": next_respond_id,
+                    "method": "approval/respond",
+                    "params": {"approval_id": approval_id, "decision": decision}
+                }),
+            )
+            .await;
+        } else if value.get("id").and_then(Value::as_u64).is_some_and(|id| id >= 100) {
+            assert!(value["error"].is_null(), "approval/respond failed: {value}");
+        } else if value["method"] == "turn/event" {
+            assert_eq!(value["params"]["turn_id"], turn_id);
+            let event = value["params"]["event"].clone();
+            let finished = event["kind"] == "turn_finished";
+            if finished {
+                assert_eq!(event["reason"], "completed");
+            }
+            events.push(event);
+            if finished {
+                return (events, requests);
+            }
+        }
+    }
+    panic!("turn did not finish; events: {events:?}");
+}
+
+#[tokio::test]
+async fn approval_deny_reports_tool_failure_and_leaves_the_file_absent() {
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "write_file",
+            json!({"path": "new.txt", "content": "hello"}),
+        ),
+        text_reply("done"),
+    ]);
+    let (engine, _store, cwd) = setup(provider, "rpc-approval-deny");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    let (events, requests) = drive_turn(&mut w, &mut r, &session_id, "deny").await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["tool"], "write_file");
+    assert!(requests[0]["summary"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(requests[0]["diff"].as_str().unwrap_or_default().contains("+hello"));
+    assert!(events.iter().any(|event| {
+        event["kind"] == "tool_result"
+            && event["ok"] == false
+            && event["content"] == "Denied by the user."
+    }));
+    assert!(!cwd.join("new.txt").exists());
+}
+
+#[tokio::test]
+async fn approval_allow_once_runs_the_tool() {
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "write_file",
+            json!({"path": "made.txt", "content": "hello"}),
+        ),
+        text_reply("done"),
+    ]);
+    let (engine, _store, cwd) = setup(provider, "rpc-approval-allow");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    let (events, requests) = drive_turn(&mut w, &mut r, &session_id, "allow_once").await;
+    assert_eq!(requests.len(), 1);
+    assert!(events.iter().any(|event| event["kind"] == "tool_result" && event["ok"] == true));
+    assert_eq!(std::fs::read_to_string(cwd.join("made.txt")).unwrap(), "hello");
+}
+
+#[tokio::test]
+async fn unknown_approval_id_answers_with_an_error_and_keeps_the_connection() {
+    let provider = Scripted::new(vec![]);
+    let (engine, _store, cwd) = setup(provider, "rpc-approval-unknown");
+    let (mut w, mut r) = start(engine).await;
+
+    send(
+        &mut w,
+        json!({"id": 9, "method": "approval/respond", "params": {"approval_id": "nope", "decision": "deny"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["id"], 9);
+    assert!(response["error"]["message"].as_str().is_some());
+
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+    assert!(!session_id.is_empty());
+}
+
+#[tokio::test]
+async fn plan_mode_blocks_writes_without_asking_for_approval() {
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "write_file",
+            json!({"path": "x.txt", "content": "no"}),
+        ),
+        text_reply("done"),
+    ]);
+    let (engine, _store, cwd) = setup(provider.clone(), "rpc-plan-mode");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "session/set_mode", "params": {"session_id": session_id, "mode": "plan"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["id"], 5, "{response}");
+    assert!(response["error"].is_null(), "{response}");
+
+    let (events, requests) = drive_turn(&mut w, &mut r, &session_id, "deny").await;
+    assert!(requests.is_empty(), "plan mode must not ask approval for writes");
+    assert!(events.iter().any(|event| {
+        event["kind"] == "tool_result"
+            && event["ok"] == false
+            && event["content"].as_str().unwrap_or_default().contains("plan mode")
+    }));
+    assert!(!cwd.join("x.txt").exists());
+
+    let calls = provider.calls();
+    let names: Vec<&str> = calls[0].tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert!(!names.contains(&"write_file"), "{names:?}");
+    assert!(names.contains(&"read_file"), "{names:?}");
+}
+
+#[tokio::test]
+async fn session_latest_returns_the_newest_session_for_the_directory() {
+    let provider = Scripted::new(vec![text_reply("hi")]);
+    let (engine, store, cwd) = setup(provider, "rpc-latest");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "turn/start", "params": {"session_id": session_id, "prompt": "hello"}}),
+    )
+    .await;
+    let _ = read_value(&mut r).await;
+    loop {
+        let note = read_value(&mut r).await;
+        if note["method"] == "turn/event" && note["params"]["event"]["kind"] == "turn_finished" {
+            break;
+        }
+    }
+
+    let second = Engine::new(Scripted::new(vec![]), registry(), store, "test-model".into());
+    let (mut w2, mut r2) = start(second).await;
+    send(&mut w2, json!({"id": 3, "method": "session/latest", "params": {"cwd": cwd}})).await;
+    let response = read_value(&mut r2).await;
+    let session = &response["result"]["session"];
+    assert_eq!(session["session_id"], session_id);
+    let messages = session["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["content"], "hello");
+    assert_eq!(messages[1]["content"], "hi");
+
+    let empty_dir = temp_dir("rpc-latest-empty");
+    let third = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        apatracode_core::SessionStore::new(temp_dir("rpc-latest-empty-store")),
+        "test-model".into(),
+    );
+    let (mut w3, mut r3) = start(third).await;
+    send(&mut w3, json!({"id": 4, "method": "session/latest", "params": {"cwd": empty_dir}})).await;
+    let empty = read_value(&mut r3).await;
+    assert!(empty["result"]["session"].is_null(), "{empty}");
+}

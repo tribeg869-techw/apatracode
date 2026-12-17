@@ -4,14 +4,15 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use apatracode_protocol::TurnEvent;
 use apatracode_protocol::rpc::{self, ClientMessage, Notification, Request, Response};
-use serde_json::json;
+use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEvent};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::Engine;
+use crate::engine::{Approver, Engine, Mode};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -23,6 +24,7 @@ pub enum ServeError {
 
 type SharedWriter<W> = Arc<Mutex<W>>;
 type CancelMap = Arc<Mutex<HashMap<String, CancellationToken>>>;
+type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>;
 
 async fn write_line<W: AsyncWrite + Unpin>(
     writer: &SharedWriter<W>,
@@ -36,13 +38,43 @@ async fn write_line<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
+/// Approver that turns each request into an `approval/request` notification for
+/// the connected client and waits for `approval/respond`.
+struct RpcApprover<W> {
+    writer: SharedWriter<W>,
+    pending: ApprovalMap,
+}
+
+#[async_trait::async_trait]
+impl<W: AsyncWrite + Unpin + Send + 'static> Approver for RpcApprover<W> {
+    async fn approve(&self, request: ApprovalRequest) -> ApprovalDecision {
+        let approval_id = request.approval_id.clone();
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(approval_id.clone(), tx);
+        let notification = Notification {
+            method: rpc::APPROVAL_REQUEST.to_string(),
+            params: serde_json::to_value(&request).unwrap_or(Value::Null),
+        };
+        if write_line(&self.writer, &notification).await.is_err() {
+            self.pending.lock().await.remove(&approval_id);
+            return ApprovalDecision::Deny;
+        }
+        rx.await.unwrap_or(ApprovalDecision::Deny)
+    }
+}
+
 pub async fn serve<R, W>(engine: Engine, mut input: R, output: W) -> Result<(), ServeError>
 where
     R: AsyncBufRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let engine = Arc::new(Mutex::new(engine));
     let writer: SharedWriter<W> = Arc::new(Mutex::new(output));
+    let approvals: ApprovalMap = Arc::new(Mutex::new(HashMap::new()));
+    let approver = Arc::new(RpcApprover {
+        writer: writer.clone(),
+        pending: approvals.clone(),
+    });
+    let engine = Arc::new(Mutex::new(engine.with_approver(approver)));
     let cancels: CancelMap = Arc::new(Mutex::new(HashMap::new()));
     let mut line = String::new();
 
@@ -53,7 +85,7 @@ where
         }
         match rpc::parse_line(line.trim()) {
             Ok(ClientMessage::Request(request)) => {
-                dispatch(request, &engine, &writer, &cancels).await?;
+                dispatch(request, &engine, &writer, &cancels, &approvals).await?;
             }
             Ok(ClientMessage::Notification(_)) => {}
             Err(error) => {
@@ -64,12 +96,14 @@ where
 }
 
 /// Requests that touch the engine run in their own task so the read loop keeps
-/// reading: `turn/cancel` must be answerable while a turn holds the engine lock.
+/// reading: `turn/cancel` and `approval/respond` must be answerable while a turn
+/// holds the engine lock.
 async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
     request: Request,
     engine: &Arc<Mutex<Engine>>,
     writer: &SharedWriter<W>,
     cancels: &CancelMap,
+    approvals: &ApprovalMap,
 ) -> Result<(), ServeError> {
     match request.method.as_str() {
         rpc::TURN_CANCEL => {
@@ -80,7 +114,45 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
             }
             write_line(writer, &Response::ok(request.id, json!({}))).await?;
         }
-        rpc::SESSION_NEW | rpc::SESSION_RESUME | rpc::TURN_START => {
+        rpc::APPROVAL_RESPOND => {
+            let approval_id = request.params["approval_id"].as_str().map(str::to_string);
+            let decision = serde_json::from_value::<ApprovalDecision>(request.params["decision"].clone()).ok();
+            let (Some(approval_id), Some(decision)) = (approval_id, decision) else {
+                write_line(
+                    writer,
+                    &Response::error(
+                        Some(request.id),
+                        -32602,
+                        "approval/respond needs `approval_id` and a valid `decision`",
+                    ),
+                )
+                .await?;
+                return Ok(());
+            };
+            let sender = approvals.lock().await.remove(&approval_id);
+            match sender {
+                Some(sender) => {
+                    let _ = sender.send(decision);
+                    write_line(writer, &Response::ok(request.id, json!({}))).await?;
+                }
+                None => {
+                    write_line(
+                        writer,
+                        &Response::error(
+                            Some(request.id),
+                            -32000,
+                            format!("unknown approval `{approval_id}`"),
+                        ),
+                    )
+                    .await?;
+                }
+            }
+        }
+        rpc::SESSION_NEW
+        | rpc::SESSION_RESUME
+        | rpc::SESSION_SET_MODE
+        | rpc::SESSION_LATEST
+        | rpc::TURN_START => {
             let engine = engine.clone();
             let writer = writer.clone();
             let cancels = cancels.clone();
@@ -134,6 +206,55 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         "messages": session.messages,
                     });
                     write_line(writer, &Response::ok(id, payload)).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_LATEST => {
+            let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`")).await;
+            };
+            match engine.lock().await.resume_latest(Path::new(&cwd)) {
+                Ok(Some(session)) => {
+                    let payload = json!({
+                        "session": {
+                            "session_id": session.id,
+                            "cwd": session.cwd,
+                            "messages": session.messages,
+                        }
+                    });
+                    write_line(writer, &Response::ok(id, payload)).await?;
+                }
+                Ok(None) => {
+                    write_line(writer, &Response::ok(id, json!({ "session": null }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_SET_MODE => {
+            let session_id = request.params["session_id"].as_str().map(str::to_string);
+            let mode_value = request.params["mode"].as_str();
+            let (Some(session_id), Some(mode_value)) = (session_id, mode_value) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "session/set_mode needs `session_id` and `mode`"),
+                )
+                .await;
+            };
+            let Some(mode) = Mode::parse(mode_value) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "`mode` must be `build` or `plan`"),
+                )
+                .await;
+            };
+            match engine.lock().await.set_mode(&session_id, mode) {
+                Ok(()) => {
+                    write_line(writer, &Response::ok(id, json!({}))).await?;
                 }
                 Err(err) => {
                     write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
