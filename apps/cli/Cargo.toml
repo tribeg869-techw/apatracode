@@ -7,6 +7,24 @@ license.workspace = true
 [lints]
 workspace = true
 
+[lib]
+name = "apatracode_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "apatracode"
 path = "src/main.rs"
+
+[dependencies]
+apatracode-core = { path = "../../crates/core" }
+apatracode-protocol = { path = "../../crates/protocol" }
+apatracode-providers = { path = "../../crates/providers" }
+apatracode-tools = { path = "../../crates/tools" }
+crossterm = "0.28"
+ratatui = "0.29"
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "io-std", "sync", "time", "fs", "net"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
