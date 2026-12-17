@@ -73,10 +73,10 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
 ) -> Result<(), ServeError> {
     match request.method.as_str() {
         rpc::TURN_CANCEL => {
-            if let Some(turn_id) = request.params["turn_id"].as_str() {
-                if let Some(token) = cancels.lock().await.get(turn_id) {
-                    token.cancel();
-                }
+            if let Some(turn_id) = request.params["turn_id"].as_str()
+                && let Some(token) = cancels.lock().await.get(turn_id)
+            {
+                token.cancel();
             }
             write_line(writer, &Response::ok(request.id, json!({}))).await?;
         }
