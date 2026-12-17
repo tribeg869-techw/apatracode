@@ -3,8 +3,9 @@
 A coding agent for the terminal, written in pure Rust. One engine, a single terminal UI binary:
 run `apatra` and the TUI opens.
 
-Status: **M1 walking skeleton**. The engine streams a model reply, executes `read_file`, cancels
-a running turn, and resumes a session. The terminal UI is deliberately minimal.
+Status: **M2**. The agent reads, writes and edits files and runs shell commands; every write and
+command asks for approval; plan mode explores without editing; sessions can be continued.
+Commands run with your own permissions — there is no OS sandbox.
 
 ## Build from source
 
@@ -22,10 +23,21 @@ export APATRACODE_BASE_URL=https://api.openai.com/v1   # default; any OpenAI-com
 export APATRACODE_API_KEY=...                    # optional for local servers
 apatra                                           # opens the terminal UI
 apatra ~/code/my-project                         # opens it in another directory
+apatra --continue                                # continues the latest session in that directory
+apatra --session <id>                            # continues a specific session
 ```
 
-There are no subcommands: `apatra` opens the TUI, optionally in the directory you pass.
 `apatra --version` prints the version.
+
+Shell used by the agent: `sh -c` on Linux and macOS, `powershell -NoProfile -Command` on Windows.
+
+## Keys
+
+- Enter sends the prompt; Ctrl+Q quits.
+- Esc cancels the running turn.
+- Tab switches between build and plan mode (plan mode hides the file-writing tools; shell commands
+  stay available and still ask for approval).
+- On an approval prompt: `y` allows once, `a` allows that tool for the session, `n` denies.
 
 Sessions are stored as append-only JSONL under the platform data directory
 (`%APPDATA%\Apatracode` on Windows, `$XDG_DATA_HOME/apatracode` otherwise), overridable with
@@ -34,7 +46,7 @@ Sessions are stored as append-only JSONL under the platform data directory
 ## Terminal notes
 
 - **Windows:** use Windows Terminal. The legacy console does not render the interface properly.
-- Keys: Enter sends, Esc cancels a running turn, Ctrl+Q quits.
+- Truecolor terminals give the best result.
 
 ## License
 

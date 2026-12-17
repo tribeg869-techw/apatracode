@@ -5,9 +5,9 @@ use apatracode_cli::app::{App, Block};
 use apatracode_cli::client::{self, EngineClient};
 use apatracode_core::{Engine, SessionStore, serve};
 use apatracode_protocol::rpc;
-use apatracode_protocol::TurnEvent;
+use apatracode_protocol::{ApprovalRequest, TurnEvent};
 use apatracode_providers::{OpenAiCompat, Provider};
-use apatracode_tools::{ReadFile, Registry};
+use apatracode_tools::{EditFile, ReadFile, Registry, RunCommand, WriteFile};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::text::{Line, Text};
@@ -18,9 +18,14 @@ const USAGE: &str = "\
 apatra — a coding agent for the terminal
 
 USAGE:
-    apatra              Open the terminal UI in the current directory
-    apatra <path>       Open the terminal UI in <path>
-    apatra --version    Print the version
+    apatra                        Open the terminal UI in the current directory
+    apatra <path>                 Open the terminal UI in <path>
+    apatra --continue             Continue the latest session in this directory
+    apatra --session <id>         Continue a specific session
+    apatra --version              Print the version
+
+KEYS:
+    Enter send · Esc cancel · Tab plan/build · y/a/n answer an approval · Ctrl+Q quit
 
 ENVIRONMENT:
     APATRACODE_MODEL        Model name (required)
@@ -28,31 +33,67 @@ ENVIRONMENT:
     APATRACODE_API_KEY      API key for the provider
     APATRACODE_DATA_DIR     Where sessions are stored";
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("--version") => {
-            println!("apatra {}", env!("CARGO_PKG_VERSION"));
-        }
-        Some("--help") | Some("-h") => {
-            println!("{USAGE}");
-        }
-        Some("--engine-stdio") => {
-            if let Err(err) = run_engine() {
-                eprintln!("apatra: {err}");
-                std::process::exit(1);
-            }
-        }
-        None => launch_tui(None),
-        Some(arg) if !arg.starts_with('-') && args.len() == 1 => launch_tui(Some(arg.to_string())),
-        Some(other) => {
-            eprintln!("apatra: unknown argument `{other}`\n\n{USAGE}");
-            std::process::exit(2);
-        }
-    }
+enum Resume {
+    New,
+    Latest,
+    Session(String),
 }
 
-fn launch_tui(dir: Option<String>) {
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut dir: Option<String> = None;
+    let mut continue_flag = false;
+    let mut session: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--version" => {
+                println!("apatra {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return;
+            }
+            "--engine-stdio" => {
+                if let Err(err) = run_engine() {
+                    eprintln!("apatra: {err}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "--continue" | "-c" => continue_flag = true,
+            "--session" => {
+                index += 1;
+                match args.get(index) {
+                    Some(id) => session = Some(id.clone()),
+                    None => {
+                        eprintln!("apatra: --session needs a session id\n\n{USAGE}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            arg if !arg.starts_with('-') && dir.is_none() => dir = Some(arg.to_string()),
+            other => {
+                eprintln!("apatra: unknown argument `{other}`\n\n{USAGE}");
+                std::process::exit(2);
+            }
+        }
+        index += 1;
+    }
+    if continue_flag && session.is_some() {
+        eprintln!("apatra: use either --continue or --session, not both\n\n{USAGE}");
+        std::process::exit(2);
+    }
+    let resume = match session {
+        Some(id) => Resume::Session(id),
+        None if continue_flag => Resume::Latest,
+        None => Resume::New,
+    };
+    launch_tui(dir, resume);
+}
+
+fn launch_tui(dir: Option<String>, resume: Resume) {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(err) => {
@@ -60,7 +101,7 @@ fn launch_tui(dir: Option<String>) {
             std::process::exit(1);
         }
     };
-    if let Err(err) = runtime.block_on(run_tui(dir)) {
+    if let Err(err) = runtime.block_on(run_tui(dir, resume)) {
         eprintln!("apatra: {err}");
         std::process::exit(1);
     }
@@ -76,6 +117,9 @@ fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
     let provider: Arc<dyn Provider> = Arc::new(OpenAiCompat::new(base_url, api_key, model.clone()));
     let mut registry = Registry::new();
     registry.register(Arc::new(ReadFile));
+    registry.register(Arc::new(WriteFile));
+    registry.register(Arc::new(EditFile));
+    registry.register(Arc::new(RunCommand));
     let engine = Engine::new(provider, Arc::new(registry), store, model);
 
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -88,7 +132,7 @@ fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_tui(dir: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std::error::Error>> {
     let model = std::env::var("APATRACODE_MODEL")
         .map_err(|_| "APATRACODE_MODEL is required (set it before running apatra)")?;
     let mut engine = client::spawn_engine()?;
@@ -105,13 +149,52 @@ async fn run_tui(dir: Option<String>) -> Result<(), Box<dyn std::error::Error>> 
         }
         None => std::env::current_dir()?,
     };
-    let session = engine.request(rpc::SESSION_NEW, json!({"cwd": cwd})).await?;
-    let session_id = session["session_id"]
-        .as_str()
-        .ok_or("session/new returned no session_id")?
-        .to_string();
 
     let mut app = App::new();
+    let session_id = match resume {
+        Resume::New => {
+            let session = engine.request(rpc::SESSION_NEW, json!({"cwd": cwd})).await?;
+            session["session_id"]
+                .as_str()
+                .ok_or("session/new returned no session_id")?
+                .to_string()
+        }
+        Resume::Latest => {
+            let latest = engine.request(rpc::SESSION_LATEST, json!({"cwd": cwd})).await?;
+            if latest["session"].is_null() {
+                let session = engine.request(rpc::SESSION_NEW, json!({"cwd": cwd})).await?;
+                session["session_id"]
+                    .as_str()
+                    .ok_or("session/new returned no session_id")?
+                    .to_string()
+            } else {
+                app.load_history(
+                    latest["session"]["messages"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                );
+                latest["session"]["session_id"]
+                    .as_str()
+                    .ok_or("session/latest returned no session_id")?
+                    .to_string()
+            }
+        }
+        Resume::Session(id) => {
+            let session = engine.request(rpc::SESSION_RESUME, json!({"session_id": id})).await?;
+            app.load_history(
+                session["messages"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            );
+            session["session_id"]
+                .as_str()
+                .ok_or("session/resume returned no session_id")?
+                .to_string()
+        }
+    };
+
     let mut terminal = ratatui::init();
     let result = tui_loop(&mut terminal, &mut app, &mut engine, &session_id, &model).await;
     ratatui::restore();
@@ -149,6 +232,41 @@ async fn tui_loop<B: ratatui::backend::Backend>(
                 }
                 match key.code {
                     KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                    _ if app.pending_approval.is_some() => {
+                        let choice = match key.code {
+                            KeyCode::Char('y') => Some('y'),
+                            KeyCode::Char('a') => Some('a'),
+                            KeyCode::Char('n') => Some('n'),
+                            KeyCode::Esc => Some('n'),
+                            _ => None,
+                        };
+                        if let Some(choice) = choice
+                            && let Some((approval_id, decision)) = app.approval_key(choice)
+                        {
+                            let params = json!({"approval_id": approval_id, "decision": decision});
+                            if let Err(err) = engine.request(rpc::APPROVAL_RESPOND, params).await {
+                                app.transcript.push(Block::Notice(format!("error: {err}")));
+                            }
+                        }
+                    }
+                    KeyCode::Tab if !app.running => {
+                        let next = if app.mode == "plan" { "build" } else { "plan" };
+                        match engine
+                            .request(
+                                rpc::SESSION_SET_MODE,
+                                json!({"session_id": session_id, "mode": next}),
+                            )
+                            .await
+                        {
+                            Ok(_) => {
+                                app.mode = next.to_string();
+                                app.transcript.push(Block::Notice(format!("mode: {next}")));
+                            }
+                            Err(err) => {
+                                app.transcript.push(Block::Notice(format!("error: {err}")));
+                            }
+                        }
+                    }
                     KeyCode::Esc => {
                         if app.running
                             && let Some(turn_id) = app.turn_id.clone()
@@ -199,6 +317,11 @@ async fn tui_loop<B: ratatui::backend::Backend>(
                             app.apply(&event);
                         }
                     }
+                    Some(note) if note.method == rpc::APPROVAL_REQUEST => {
+                        if let Ok(request) = serde_json::from_value::<ApprovalRequest>(note.params) {
+                            app.set_pending_approval(request);
+                        }
+                    }
                     Some(_) => {}
                     None => break,
                 }
@@ -212,19 +335,21 @@ async fn tui_loop<B: ratatui::backend::Backend>(
 }
 
 fn draw(frame: &mut ratatui::Frame, app: &App, model: &str, tick: u64) {
+    let bottom_height = if app.pending_approval.is_some() { 14 } else { 3 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Min(1),
-            Constraint::Length(3),
+            Constraint::Length(bottom_height),
         ])
         .split(frame.area());
 
     let header = Paragraph::new(Line::from(format!(
-        "Apatracode {} · {}",
+        "Apatracode {} · {} · {}",
         env!("CARGO_PKG_VERSION"),
-        model
+        model,
+        app.mode
     )));
     frame.render_widget(header, chunks[0]);
 
@@ -246,14 +371,27 @@ fn draw(frame: &mut ratatui::Frame, app: &App, model: &str, tick: u64) {
         .block(WidgetBlock::bordered().title("transcript"));
     frame.render_widget(transcript, chunks[1]);
 
-    let status = if app.running {
-        format!("{} running", spinner(tick))
+    if let Some(request) = &app.pending_approval {
+        let mut approval_lines: Vec<Line> =
+            vec![Line::from(format!("{} · {}", request.tool, request.summary))];
+        let diff = request.diff.as_deref().unwrap_or("(no diff preview)");
+        for line in diff.lines().take(10) {
+            approval_lines.push(Line::from(line.to_string()));
+        }
+        approval_lines.push(Line::from("y allow once · a allow session · n deny"));
+        let paragraph = Paragraph::new(Text::from(approval_lines))
+            .block(WidgetBlock::bordered().title("approval needed"));
+        frame.render_widget(paragraph, chunks[2]);
     } else {
-        "idle".to_string()
-    };
-    let input = Paragraph::new(format!("{status}  |  {}", app.input))
-        .block(WidgetBlock::bordered().title("input (Enter send · Esc cancel · Ctrl+Q quit)"));
-    frame.render_widget(input, chunks[2]);
+        let status = if app.running {
+            format!("{} running", spinner(tick))
+        } else {
+            "idle".to_string()
+        };
+        let input = Paragraph::new(format!("{status}  |  {}", app.input))
+            .block(WidgetBlock::bordered().title("input (Enter send · Tab mode · Ctrl+Q quit)"));
+        frame.render_widget(input, chunks[2]);
+    }
 }
 
 fn spinner(tick: u64) -> &'static str {

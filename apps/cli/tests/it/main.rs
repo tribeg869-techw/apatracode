@@ -1,5 +1,5 @@
 use apatracode_cli::app::{App, Block};
-use apatracode_protocol::{TurnEnd, TurnEvent};
+use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
 
 #[test]
 fn text_deltas_accumulate_into_one_assistant_block() {
@@ -54,4 +54,58 @@ fn submit_takes_non_empty_input_and_clears_it() {
     assert_eq!(app.submit(), None);
     app.input = "   ".into();
     assert_eq!(app.submit(), None);
+}
+
+fn sample_request() -> ApprovalRequest {
+    ApprovalRequest {
+        approval_id: "a1".into(),
+        session_id: "s1".into(),
+        tool: "write_file".into(),
+        risk: "write".into(),
+        summary: "write a.txt".into(),
+        diff: Some("--- a/a.txt\n+++ b/a.txt\n+hi\n".into()),
+    }
+}
+
+#[test]
+fn approval_request_is_answered_with_each_key() {
+    for (key, expected) in [
+        ('y', ApprovalDecision::AllowOnce),
+        ('a', ApprovalDecision::AllowSession),
+        ('n', ApprovalDecision::Deny),
+    ] {
+        let mut app = App::new();
+        app.set_pending_approval(sample_request());
+        let (id, decision) = app.approval_key(key).expect("decision");
+        assert_eq!(id, "a1");
+        assert_eq!(decision, expected);
+        assert!(app.pending_approval.is_none());
+    }
+}
+
+#[test]
+fn other_keys_leave_the_approval_pending() {
+    let mut app = App::new();
+    app.set_pending_approval(sample_request());
+    assert!(app.approval_key('x').is_none());
+    assert!(app.pending_approval.is_some());
+}
+
+#[test]
+fn load_history_maps_messages_in_order() {
+    let mut app = App::new();
+    app.load_history(&[
+        serde_json::json!({"role": "user", "content": "hello", "tool_calls": [], "tool_call_id": null}),
+        serde_json::json!({"role": "assistant", "content": "hi", "tool_calls": [], "tool_call_id": null}),
+        serde_json::json!({"role": "tool", "content": "file text", "tool_calls": [], "tool_call_id": "c1"}),
+        serde_json::json!({"role": "assistant", "content": "", "tool_calls": [], "tool_call_id": null}),
+    ]);
+    assert_eq!(
+        app.transcript,
+        vec![
+            Block::User("hello".into()),
+            Block::Assistant("hi".into()),
+            Block::ToolResult { ok: true, content: "file text".into() },
+        ]
+    );
 }
