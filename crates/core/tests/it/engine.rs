@@ -1,8 +1,32 @@
-use apatracode_core::MAX_STEPS;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use apatracode_core::{Engine, MAX_STEPS};
 use apatracode_protocol::{TurnEnd, TurnEvent};
-use apatracode_providers::ProviderError;
+use apatracode_providers::{Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream};
+use futures_util::stream::{self, StreamExt};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 use super::engine_helpers::*;
+
+struct HangingProvider {
+    calls: Mutex<usize>,
+    started: Arc<Notify>,
+}
+
+impl Provider for HangingProvider {
+    fn stream(&self, _request: ProviderRequest) -> ProviderStream {
+        *self.calls.lock().unwrap() += 1;
+        let started = self.started.clone();
+        let first = stream::once(async move {
+            started.notify_one();
+            Ok(ProviderEvent::TextDelta("part".into()))
+        });
+        let rest = stream::pending::<Result<ProviderEvent, ProviderError>>();
+        Box::pin(first.chain(rest))
+    }
+}
 
 #[tokio::test]
 async fn text_reply_streams_and_persists_messages() {
@@ -100,4 +124,61 @@ async fn provider_error_ends_the_turn_and_the_session_still_loads() {
     let loaded = store.load(&session_id).unwrap();
     assert_eq!(loaded.messages.len(), 1);
     assert_eq!(loaded.messages[0].content, "hello");
+}
+
+#[tokio::test]
+async fn cancel_stops_a_running_turn_and_keeps_partial_text() {
+    let provider = Arc::new(HangingProvider {
+        calls: Mutex::new(0),
+        started: Arc::new(Notify::new()),
+    });
+    let store = apatracode_core::SessionStore::new(temp_dir("cancel").join("sessions"));
+    let mut engine = Engine::new(provider.clone(), registry(), store.clone(), "m".into());
+    let cwd = cwd_with_file("cancel-cwd", "a.txt", "x");
+    let session_id = engine.new_session(&cwd).unwrap();
+
+    let token = CancellationToken::new();
+    let token_clone = token.clone();
+    let started = provider.started.clone();
+    tokio::spawn(async move {
+        started.notified().await;
+        token_clone.cancel();
+    });
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        engine.run_turn(&session_id, "hello".into(), tx, token),
+    )
+    .await;
+    assert!(result.is_ok(), "turn did not finish after cancel");
+    result.unwrap().unwrap();
+
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(events.last(), Some(&TurnEvent::TurnFinished { reason: TurnEnd::Cancelled }));
+
+    let loaded = store.load(&session_id).unwrap();
+    let last = loaded.messages.last().expect("assistant partial");
+    assert!(last.content.contains("part"), "partial text lost: {:?}", last.content);
+}
+
+#[tokio::test]
+async fn cancel_before_start_skips_the_provider() {
+    let provider = Arc::new(HangingProvider {
+        calls: Mutex::new(0),
+        started: Arc::new(Notify::new()),
+    });
+    let store = apatracode_core::SessionStore::new(temp_dir("cancel-early").join("sessions"));
+    let mut engine = Engine::new(provider.clone(), registry(), store, "m".into());
+    let cwd = cwd_with_file("cancel-early-cwd", "a.txt", "x");
+    let session_id = engine.new_session(&cwd).unwrap();
+
+    let token = CancellationToken::new();
+    token.cancel();
+    let events = run_turn_with(&mut engine, &session_id, "hello", token).await;
+    assert_eq!(events, vec![TurnEvent::TurnFinished { reason: TurnEnd::Cancelled }]);
+    assert_eq!(*provider.calls.lock().unwrap(), 0);
 }
