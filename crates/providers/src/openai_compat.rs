@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::{
     Message, Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream, Role,
-    StopReason, ToolCall,
+    StopReason,
 };
 
 #[derive(Clone)]
