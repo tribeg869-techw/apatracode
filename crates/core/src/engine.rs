@@ -74,6 +74,14 @@ pub struct Engine {
     allowlists: HashMap<String, HashSet<String>>,
 }
 
+struct CallContext<'a> {
+    session_id: &'a str,
+    cwd: &'a Path,
+    mode: Mode,
+    cancel: &'a CancellationToken,
+    turn_id: &'a str,
+}
+
 impl Engine {
     pub fn new(
         provider: Arc<dyn Provider>,
@@ -193,12 +201,8 @@ impl Engine {
 
     async fn call_tool(
         &mut self,
-        session_id: &str,
-        cwd: &Path,
         call: &ToolCall,
-        mode: Mode,
-        cancel: &CancellationToken,
-        turn_id: &str,
+        ctx: &CallContext<'_>,
         events: &UnboundedSender<TurnEvent>,
     ) -> Result<Option<(bool, String)>, EngineError> {
         let Some(tool) = self.tools.get(&call.name) else {
@@ -206,17 +210,17 @@ impl Engine {
         };
         let spec = tool.spec();
 
-        if mode == Mode::Plan && spec.risk == Risk::Write {
+        if ctx.mode == Mode::Plan && spec.risk == Risk::Write {
             return Ok(Some((
                 false,
                 format!("`{}` is not available in plan mode", spec.id),
             )));
         }
 
-        if spec.risk != Risk::Read && !self.is_allowed(session_id, spec.id) {
+        if spec.risk != Risk::Read && !self.is_allowed(ctx.session_id, spec.id) {
             let request = ApprovalRequest {
                 approval_id: uuid::Uuid::new_v4().to_string(),
-                session_id: session_id.to_string(),
+                session_id: ctx.session_id.to_string(),
                 tool: spec.id.to_string(),
                 risk: match spec.risk {
                     Risk::Read => "read",
@@ -225,13 +229,13 @@ impl Engine {
                 }
                 .to_string(),
                 summary: tool.summary(&call.arguments),
-                diff: tool.preview(&call.arguments, cwd),
+                diff: tool.preview(&call.arguments, ctx.cwd),
             };
             let approver = self.approver.clone();
             let decision = tokio::select! {
                 decision = approver.approve(request) => decision,
-                _ = cancel.cancelled() => {
-                    self.end_turn(session_id, turn_id, TurnEnd::Cancelled, events)?;
+                _ = ctx.cancel.cancelled() => {
+                    self.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)?;
                     return Ok(None);
                 }
             };
@@ -241,7 +245,7 @@ impl Engine {
                 }
                 ApprovalDecision::AllowSession => {
                     self.allowlists
-                        .entry(session_id.to_string())
+                        .entry(ctx.session_id.to_string())
                         .or_default()
                         .insert(spec.id.to_string());
                 }
@@ -249,7 +253,7 @@ impl Engine {
             }
         }
 
-        let outcome = match tool.execute(call.arguments.clone(), cwd).await {
+        let outcome = match tool.execute(call.arguments.clone(), ctx.cwd).await {
             Ok(output) => (true, output.content),
             Err(err) => (false, err.to_string()),
         };
@@ -360,9 +364,14 @@ impl Engine {
             self.persist(&session_id, &assistant)?;
 
             for call in &tool_calls {
-                let outcome = self
-                    .call_tool(&session_id, &session.cwd, call, mode, cancel, &turn_id, events)
-                    .await?;
+                let ctx = CallContext {
+                    session_id: &session_id,
+                    cwd: &session.cwd,
+                    mode,
+                    cancel,
+                    turn_id: &turn_id,
+                };
+                let outcome = self.call_tool(call, &ctx, events).await?;
                 let Some((ok, content)) = outcome else {
                     return Ok(());
                 };
