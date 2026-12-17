@@ -1,0 +1,149 @@
+//! `run_command`: runs a shell command in the session working directory.
+//!
+//! There is no OS sandbox. The child runs with the user's own permissions; the
+//! engine asks for approval before this tool is called.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
+
+const MAX_OUTPUT_CHARS: usize = 8000;
+
+pub struct RunCommand;
+
+#[async_trait::async_trait]
+impl Tool for RunCommand {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            id: "run_command",
+            description: "Run a shell command in the session working directory and return its output.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 600}
+                },
+                "required": ["command"]
+            }),
+            risk: Risk::Execute,
+        }
+    }
+
+    fn summary(&self, args: &Value) -> String {
+        format!("run {}", args["command"].as_str().unwrap_or("?"))
+    }
+
+    async fn execute(&self, args: Value, cwd: &Path) -> Result<ToolOutput, ToolError> {
+        let command = args["command"]
+            .as_str()
+            .ok_or_else(|| ToolError("run_command needs a string `command`".into()))?
+            .to_string();
+        let timeout_secs = args["timeout_secs"]
+            .as_u64()
+            .map_or(60, |secs| secs.clamp(1, 600));
+        let cwd = cwd.to_path_buf();
+        tokio::task::spawn_blocking(move || run_blocking(&command, &cwd, timeout_secs))
+            .await
+            .map_err(|e| ToolError(format!("command task failed: {e}")))?
+    }
+}
+
+fn shell_command(command: &str) -> Command {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", command]);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", command]);
+        cmd
+    }
+}
+
+fn run_blocking(command: &str, cwd: &Path, timeout_secs: u64) -> Result<ToolOutput, ToolError> {
+    let mut child = shell_command(command)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| ToolError(format!("cannot start command: {e}")))?;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || read_pipe(&mut stdout_pipe));
+    let stderr_reader = std::thread::spawn(move || read_pipe(&mut stderr_pipe));
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    let mut body = String::new();
+    if !stdout.is_empty() {
+        body.push_str(&stdout);
+    }
+    if !stderr.is_empty() {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&stderr);
+    }
+    let body = truncate_tail(&body);
+
+    let first = if timed_out {
+        format!("timed out after {timeout_secs}s")
+    } else {
+        let code = status
+            .and_then(|status| status.code())
+            .map_or_else(|| "none".to_string(), |code| code.to_string());
+        format!("exit code: {code}")
+    };
+    let content = if body.is_empty() {
+        first
+    } else {
+        format!("{first}\n{body}")
+    };
+    Ok(ToolOutput { content })
+}
+
+fn read_pipe(pipe: &mut Option<impl Read>) -> String {
+    let Some(pipe) = pipe else {
+        return String::new();
+    };
+    let mut bytes = Vec::new();
+    let _ = pipe.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn truncate_tail(text: &str) -> String {
+    let count = text.chars().count();
+    if count <= MAX_OUTPUT_CHARS {
+        return text.to_string();
+    }
+    let tail: String = text.chars().skip(count - MAX_OUTPUT_CHARS).collect();
+    format!("[output truncated, showing last {MAX_OUTPUT_CHARS} characters]\n{tail}")
+}

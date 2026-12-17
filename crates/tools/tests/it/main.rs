@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use apatracode_tools::{ReadFile, Registry, Risk, Tool};
+use apatracode_tools::{EditFile, ReadFile, Registry, Risk, RunCommand, Tool, WriteFile};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -127,4 +127,157 @@ fn adjacent_changes_share_one_hunk() {
     new[4] = "changed five".into();
     let diff = apatracode_tools::diff::unified_diff("f.txt", &old.join("\n"), &new.join("\n"));
     assert_eq!(diff.matches("@@ ").count(), 1, "{diff}");
+}
+
+#[tokio::test]
+async fn write_file_creates_a_new_file() {
+    let dir = temp_dir("write-new");
+    let out = WriteFile
+        .execute(serde_json::json!({"path": "new.txt", "content": "hello"}), &dir)
+        .await
+        .unwrap();
+    assert_eq!(out.content, "wrote 5 bytes to new.txt");
+    assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "hello");
+}
+
+#[tokio::test]
+async fn write_file_rejects_escape_paths() {
+    let parent = temp_dir("write-escape-parent");
+    let cwd = parent.join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let result = WriteFile
+        .execute(
+            serde_json::json!({"path": "../escape.txt", "content": "no"}),
+            &cwd,
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(!parent.join("escape.txt").exists());
+}
+
+#[tokio::test]
+async fn write_file_overwrites_and_previews_the_change() {
+    let dir = temp_dir("write-preview");
+    std::fs::write(dir.join("a.txt"), "old\n").unwrap();
+    let preview = WriteFile
+        .preview(&serde_json::json!({"path": "a.txt", "content": "new\n"}), &dir)
+        .expect("diff preview");
+    assert!(preview.contains("-old"), "{preview}");
+    assert!(preview.contains("+new"), "{preview}");
+    WriteFile
+        .execute(serde_json::json!({"path": "a.txt", "content": "new\n"}), &dir)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "new\n");
+
+    let brand_new = WriteFile
+        .preview(&serde_json::json!({"path": "brand.txt", "content": "x\n"}), &dir)
+        .expect("preview");
+    assert!(brand_new.starts_with("--- a/brand.txt"), "{brand_new}");
+}
+
+#[tokio::test]
+async fn edit_file_replaces_one_occurrence() {
+    let dir = temp_dir("edit-one");
+    std::fs::write(dir.join("a.txt"), "a\nb\nc\n").unwrap();
+    let out = EditFile
+        .execute(
+            serde_json::json!({"path": "a.txt", "old_string": "b", "new_string": "B"}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.content, "edited a.txt");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a\nB\nc\n");
+}
+
+#[tokio::test]
+async fn edit_file_handles_ambiguous_and_missing_matches() {
+    let dir = temp_dir("edit-ambiguous");
+    std::fs::write(dir.join("a.txt"), "x x").unwrap();
+    let err = EditFile
+        .execute(
+            serde_json::json!({"path": "a.txt", "old_string": "x", "new_string": "y"}),
+            &dir,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("matches 2"), "{err}");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "x x");
+
+    EditFile
+        .execute(
+            serde_json::json!({"path": "a.txt", "old_string": "x", "new_string": "y", "replace_all": true}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "y y");
+
+    assert!(EditFile
+        .execute(
+            serde_json::json!({"path": "a.txt", "old_string": "nope", "new_string": "y"}),
+            &dir,
+        )
+        .await
+        .is_err());
+    assert!(EditFile
+        .execute(
+            serde_json::json!({"path": "missing.txt", "old_string": "a", "new_string": "b"}),
+            &dir,
+        )
+        .await
+        .is_err());
+}
+
+#[cfg(windows)]
+const SLEEP_COMMAND: &str = "Start-Sleep -Seconds 5";
+#[cfg(not(windows))]
+const SLEEP_COMMAND: &str = "sleep 5";
+
+#[cfg(windows)]
+const MARKER_COMMAND: &str = "New-Item marker.txt -ItemType File | Out-Null";
+#[cfg(not(windows))]
+const MARKER_COMMAND: &str = "touch marker.txt";
+
+#[tokio::test]
+async fn run_command_captures_output_and_status() {
+    let dir = temp_dir("run-echo");
+    let out = RunCommand
+        .execute(serde_json::json!({"command": "echo hello"}), &dir)
+        .await
+        .unwrap();
+    assert!(out.content.contains("exit code: 0"), "{}", out.content);
+    assert!(out.content.contains("hello"), "{}", out.content);
+
+    let failed = RunCommand
+        .execute(serde_json::json!({"command": "exit 3"}), &dir)
+        .await
+        .unwrap();
+    assert!(failed.content.contains("exit code: 3"), "{}", failed.content);
+}
+
+#[tokio::test]
+async fn run_command_times_out_and_kills_the_child() {
+    let dir = temp_dir("run-timeout");
+    let started = std::time::Instant::now();
+    let out = RunCommand
+        .execute(
+            serde_json::json!({"command": SLEEP_COMMAND, "timeout_secs": 1}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert!(out.content.starts_with("timed out after 1s"), "{}", out.content);
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+}
+
+#[tokio::test]
+async fn run_command_runs_in_cwd() {
+    let dir = temp_dir("run-cwd");
+    RunCommand
+        .execute(serde_json::json!({"command": MARKER_COMMAND}), &dir)
+        .await
+        .unwrap();
+    assert!(dir.join("marker.txt").exists());
 }

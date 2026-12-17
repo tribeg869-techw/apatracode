@@ -29,6 +29,10 @@ impl Tool for ReadFile {
         }
     }
 
+    fn summary(&self, args: &Value) -> String {
+        format!("read {}", args["path"].as_str().unwrap_or("?"))
+    }
+
     async fn execute(&self, args: Value, cwd: &Path) -> Result<ToolOutput, ToolError> {
         let path = args["path"]
             .as_str()

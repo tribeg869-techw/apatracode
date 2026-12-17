@@ -1,15 +1,21 @@
 //! Tool registry and built-in tools.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 pub mod diff;
+pub mod edit_file;
 pub mod read_file;
+pub mod run_command;
+pub mod write_file;
 
+pub use edit_file::EditFile;
 pub use read_file::ReadFile;
+pub use run_command::RunCommand;
+pub use write_file::WriteFile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,9 +42,36 @@ pub struct ToolOutput {
 #[error("{0}")]
 pub struct ToolError(pub String);
 
+/// Joins `path` under `cwd`, refusing absolute paths and `..` components. The
+/// target may not exist yet, so no canonicalisation happens here.
+pub fn resolve_in_cwd(cwd: &Path, path: &str) -> Result<PathBuf, ToolError> {
+    let candidate = Path::new(path);
+    if candidate.is_absolute() {
+        return Err(ToolError(format!(
+            "path `{path}` must be relative to the workspace"
+        )));
+    }
+    if candidate
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return Err(ToolError(format!("path `{path}` is outside the workspace")));
+    }
+    Ok(cwd.join(candidate))
+}
+
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
+
+    fn summary(&self, _args: &serde_json::Value) -> String {
+        self.spec().id.to_string()
+    }
+
+    fn preview(&self, _args: &serde_json::Value, _cwd: &Path) -> Option<String> {
+        None
+    }
+
     async fn execute(
         &self,
         args: serde_json::Value,
