@@ -113,10 +113,10 @@ pub fn spawn_engine() -> Result<EngineClient, ClientError> {
                         if let Some(tx) = waiter {
                             let _ = tx.send(value);
                         }
-                    } else if value.get("method").is_some() {
-                        if let Ok(notification) = serde_json::from_value::<Notification>(value) {
-                            let _ = notif_tx.send(notification);
-                        }
+                    } else if value.get("method").is_some()
+                        && let Ok(notification) = serde_json::from_value::<Notification>(value)
+                    {
+                        let _ = notif_tx.send(notification);
                     }
                 }
             }
@@ -136,10 +136,10 @@ pub fn spawn_engine() -> Result<EngineClient, ClientError> {
 
 /// Where sessions live. `APATRACODE_DATA_DIR` overrides the platform default.
 pub fn data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("APATRACODE_DATA_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+    if let Ok(dir) = std::env::var("APATRACODE_DATA_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
     }
     #[cfg(windows)]
     {
@@ -147,10 +147,10 @@ pub fn data_dir() -> PathBuf {
             return PathBuf::from(appdata).join("Apatracode");
         }
     }
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("apatracode");
-        }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("apatracode");
     }
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home).join(".local/share/apatracode");

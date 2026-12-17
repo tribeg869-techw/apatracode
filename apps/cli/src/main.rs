@@ -137,15 +137,15 @@ async fn tui_loop<B: ratatui::backend::Backend>(
                 match key.code {
                     KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
                     KeyCode::Esc => {
-                        if app.running {
-                            if let Some(turn_id) = app.turn_id.clone() {
-                                let _ = engine
-                                    .request(
-                                        rpc::TURN_CANCEL,
-                                        json!({"session_id": session_id, "turn_id": turn_id}),
-                                    )
-                                    .await;
-                            }
+                        if app.running
+                            && let Some(turn_id) = app.turn_id.clone()
+                        {
+                            let _ = engine
+                                .request(
+                                    rpc::TURN_CANCEL,
+                                    json!({"session_id": session_id, "turn_id": turn_id}),
+                                )
+                                .await;
                         }
                     }
                     KeyCode::Enter => {
