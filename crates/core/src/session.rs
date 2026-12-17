@@ -1,0 +1,150 @@
+//! Append-only JSONL session store.
+//!
+//! One file per session, `<session_id>.jsonl`, in the directory the caller
+//! passes. A crash can only truncate the last line, so `load` ignores a
+//! broken final line and fails on a broken line anywhere else.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use apatracode_protocol::TurnEnd;
+use apatracode_providers::{Message, Role, ToolCall};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Record {
+    Session {
+        id: String,
+        cwd: PathBuf,
+        created_at: String,
+    },
+    Message {
+        role: Role,
+        content: String,
+        #[serde(default)]
+        tool_calls: Vec<ToolCall>,
+        #[serde(default)]
+        tool_call_id: Option<String>,
+    },
+    TurnEnd {
+        turn_id: String,
+        reason: TurnEnd,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub id: String,
+    pub cwd: PathBuf,
+    pub messages: Vec<Message>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionStore {
+    dir: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("session store I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("session data is corrupt: {0}")]
+    Corrupt(String),
+    #[error("session `{0}` was not found")]
+    Missing(String),
+}
+
+impl SessionStore {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn path(&self, session_id: &str) -> PathBuf {
+        self.dir.join(format!("{session_id}.jsonl"))
+    }
+
+    pub fn create(&self, cwd: &Path) -> Result<Session, StoreError> {
+        fs::create_dir_all(&self.dir)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let created_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs().to_string())
+            .unwrap_or_default();
+        let record = Record::Session {
+            id: id.clone(),
+            cwd: cwd.to_path_buf(),
+            created_at,
+        };
+        self.append(&id, record)?;
+        Ok(Session {
+            id,
+            cwd: cwd.to_path_buf(),
+            messages: Vec::new(),
+        })
+    }
+
+    pub fn append(&self, session_id: &str, record: Record) -> Result<(), StoreError> {
+        fs::create_dir_all(&self.dir)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.path(session_id))?;
+        let line = serde_json::to_string(&record)
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        writeln!(file, "{line}")?;
+        Ok(())
+    }
+
+    pub fn load(&self, session_id: &str) -> Result<Session, StoreError> {
+        let path = self.path(session_id);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(StoreError::Missing(session_id.to_string()));
+            }
+            Err(err) => return Err(StoreError::Io(err)),
+        };
+
+        let lines: Vec<&str> = text.lines().collect();
+        let last_index = lines.len().saturating_sub(1);
+        let mut header: Option<(String, PathBuf)> = None;
+        let mut messages = Vec::new();
+
+        for (index, line) in lines.iter().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let record: Record = match serde_json::from_str(line) {
+                Ok(record) => record,
+                Err(_) if index == last_index => break,
+                Err(err) => return Err(StoreError::Corrupt(format!("line {}: {err}", index + 1))),
+            };
+            match record {
+                Record::Session { id, cwd, .. } => header = Some((id, cwd)),
+                Record::Message {
+                    role,
+                    content,
+                    tool_calls,
+                    tool_call_id,
+                } => messages.push(Message {
+                    role,
+                    content,
+                    tool_calls,
+                    tool_call_id,
+                }),
+                Record::TurnEnd { .. } => {}
+            }
+        }
+
+        let (id, cwd) = header
+            .ok_or_else(|| StoreError::Corrupt("session file has no Session header".into()))?;
+        Ok(Session { id, cwd, messages })
+    }
+}
