@@ -34,7 +34,7 @@ jobs:
         run: |
           $out = cargo run -q -p apatracode-cli -- --version
           Write-Host $out
-          if ($out -notmatch 'apatracode') { throw "unexpected --version output: $out" }
+          if ($out -notmatch 'apatra') { throw "unexpected --version output: $out" }
 
   linux-aarch64-build:
     runs-on: ubuntu-latest
