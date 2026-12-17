@@ -149,10 +149,10 @@ async fn run(
                 .map_err(|e| ProviderError::Invalid(format!("bad SSE chunk: {e}")))?;
             let choice = json["choices"].get(0).cloned().unwrap_or(Value::Null);
             let delta = &choice["delta"];
-            if let Some(text) = delta["content"].as_str() {
-                if !text.is_empty() {
-                    let _ = tx.send(Ok(ProviderEvent::TextDelta(text.to_string())));
-                }
+            if let Some(text) = delta["content"].as_str()
+                && !text.is_empty()
+            {
+                let _ = tx.send(Ok(ProviderEvent::TextDelta(text.to_string())));
             }
             if let Some(calls) = delta["tool_calls"].as_array() {
                 for call in calls {
@@ -217,15 +217,16 @@ impl ToolAccumulator {
         }
         let call = &mut self.calls[index];
         let function = &fragment["function"];
-        if let Some(id) = fragment["id"].as_str() {
-            if !id.is_empty() {
-                call.id = id.to_string();
-            }
+        if let Some(id) = fragment["id"].as_str()
+            && !id.is_empty()
+        {
+            call.id = id.to_string();
         }
-        if let Some(name) = function["name"].as_str() {
-            if !name.is_empty() && call.name.is_empty() {
-                call.name = name.to_string();
-            }
+        if let Some(name) = function["name"].as_str()
+            && !name.is_empty()
+            && call.name.is_empty()
+        {
+            call.name = name.to_string();
         }
         if let Some(args) = function["arguments"].as_str() {
             call.arguments.push_str(args);
