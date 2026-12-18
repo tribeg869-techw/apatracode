@@ -4,6 +4,7 @@ mod engine_helpers;
 mod permissions;
 mod phase2;
 mod phase3;
+mod phase4;
 mod server;
 mod skills;
 

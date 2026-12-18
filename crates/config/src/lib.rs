@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub mod jsonc;
+pub mod merge;
 
 pub const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
 
@@ -43,7 +44,7 @@ impl ProviderService {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelConfig {
     pub id: String,
     #[serde(default)]
@@ -61,7 +62,7 @@ pub struct ModelConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderConfig {
     pub name: String,
     pub service: ProviderService,
@@ -268,10 +269,86 @@ pub struct SkillsConfig {
     pub auto_load: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct PermissionSettings {
+    #[serde(default)]
+    pub read: Option<PermissionEffect>,
+    #[serde(default)]
+    pub edit: Option<PermissionEffect>,
+    #[serde(default)]
+    pub delete: Option<PermissionEffect>,
+    #[serde(default)]
+    pub shell: Option<PermissionEffect>,
+    #[serde(default)]
+    pub network: Option<PermissionEffect>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReferenceConfig {
+    pub path: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ToolFilter {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentConfig {
+    pub description: String,
+    pub instructions: String,
+    pub tools: ToolFilter,
+    pub model: Option<String>,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MemoryConfig {
+    pub enabled: bool,
+    pub max_core_lines: usize,
+    pub max_core_chars: usize,
+    pub max_topic_chars: usize,
+    pub max_entries_per_folder: usize,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_core_lines: 200,
+            max_core_chars: 4000,
+            max_topic_chars: 4000,
+            max_entries_per_folder: 100,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SteeringMode {
+    #[default]
+    Steer,
+    AfterTask,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Config {
     pub default_model: Option<String>,
+    pub default_agent: Option<String>,
+    pub agents: HashMap<String, AgentConfig>,
+    pub instructions: Vec<String>,
+    pub references: Vec<ReferenceConfig>,
+    pub permissions: PermissionSettings,
+    pub memory: MemoryConfig,
+    pub steering: SteeringMode,
     pub permission: PermissionPreset,
     pub permission_rules: Vec<PermissionRule>,
     pub language: Language,
@@ -346,6 +423,13 @@ impl Default for Config {
         );
         Self {
             default_model: None,
+            default_agent: None,
+            agents: HashMap::new(),
+            instructions: Vec::new(),
+            references: Vec::new(),
+            permissions: PermissionSettings::default(),
+            memory: MemoryConfig::default(),
+            steering: SteeringMode::default(),
             permission: PermissionPreset::Forge,
             permission_rules: Vec::new(),
             language: Language::En,
@@ -454,6 +538,60 @@ impl Config {
                 return Err("webSearch providers need name and url".into());
             }
         }
+        if let Some(default_agent) = &self.default_agent
+            && !self.agents.contains_key(default_agent)
+        {
+            return Err(format!(
+                "defaultAgent `{default_agent}` is not defined in agents"
+            ));
+        }
+        for (name, agent) in &self.agents {
+            if name.trim().is_empty() {
+                return Err("agent names must not be empty".into());
+            }
+            if let Some(model) = &agent.model
+                && !model.contains(':')
+            {
+                return Err(format!("agent `{name}` model must be `provider:model`"));
+            }
+            if agent
+                .tools
+                .allow
+                .iter()
+                .chain(agent.tools.deny.iter())
+                .any(|p| p.trim().is_empty())
+            {
+                return Err(format!("agent `{name}` has an empty tool pattern"));
+            }
+        }
+        for pattern in &self.instructions {
+            let trimmed = pattern.trim_start_matches('!').trim();
+            if trimmed.is_empty() {
+                return Err("instruction patterns must not be empty".into());
+            }
+            if trimmed.starts_with('/') || trimmed.split('/').any(|part| part == "..") {
+                return Err(format!(
+                    "instruction pattern `{pattern}` must stay inside the workspace"
+                ));
+            }
+        }
+        for reference in &self.references {
+            let path = reference.path.trim();
+            if path.is_empty() || path.starts_with('/') || path.split('/').any(|part| part == "..")
+            {
+                return Err(format!(
+                    "reference `{}` must be a workspace-relative path",
+                    reference.path
+                ));
+            }
+        }
+        if self.memory.max_core_lines == 0
+            || self.memory.max_core_chars == 0
+            || self.memory.max_topic_chars == 0
+            || self.memory.max_entries_per_folder == 0
+        {
+            return Err("memory limits must be positive".into());
+        }
         for provider in self.providers.values() {
             for model in &provider.models {
                 if let Some(level) = &model.thinking {
@@ -521,6 +659,34 @@ pub fn load(data_dir: &Path) -> Result<Loaded, ConfigError> {
         config,
         credentials,
         config_path: config_file,
+        credentials_path: credentials_file,
+    })
+}
+
+/// Layered load: global config -> workspace `.apatracode/config.jsonc` ->
+/// `APATRACODE_CONFIG` -> `APATRACODE_CONFIG_CONTENT`. Objects merge recursively,
+/// arrays concatenate, scalars replace and `null` clears an inherited value.
+pub fn load_layered_with_env(
+    data_dir: &Path,
+    workspace: Option<&Path>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Loaded, ConfigError> {
+    let layers = merge::layer_values(data_dir, workspace, &env)?;
+    let merged = merge::merge_layers(&layers);
+    let config: Config =
+        serde_json::from_value(merged).map_err(|error| ConfigError::Parse(error.to_string()))?;
+    config.validate().map_err(ConfigError::Parse)?;
+    let credentials_file = credentials_path(data_dir);
+    let credentials = if credentials_file.exists() {
+        let text = fs::read_to_string(&credentials_file)?;
+        serde_json::from_str(&text).map_err(|err| ConfigError::Parse(err.to_string()))?
+    } else {
+        Credentials::default()
+    };
+    Ok(Loaded {
+        config,
+        credentials,
+        config_path: config_path(data_dir),
         credentials_path: credentials_file,
     })
 }

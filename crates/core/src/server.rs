@@ -225,6 +225,11 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::SESSION_SET_AUTOCOMPACT
         | rpc::SESSION_COST
         | rpc::SESSION_TODOS
+        | rpc::SESSION_PIN
+        | rpc::SESSION_FORK
+        | rpc::QUEUE_ADD
+        | rpc::QUEUE_LIST
+        | rpc::QUEUE_REMOVE
         | rpc::WORKSPACE_INIT_AGENTS
         | rpc::DOCTOR_RUN
         | rpc::LOG_GET
@@ -1220,6 +1225,118 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 }
             }
         }
+        rpc::SESSION_PIN => {
+            let session_id = request.params["session_id"].as_str().map(str::to_string);
+            let pinned = request.params["pinned"].as_bool();
+            let (Some(session_id), Some(pinned)) = (session_id, pinned) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id` or `pinned`"),
+                )
+                .await;
+            };
+            match engine.lock().await.set_pinned(&session_id, pinned) {
+                Ok(()) => {
+                    write_line(writer, &Response::ok(id, json!({ "pinned": pinned }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_FORK => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let up_to = request.params["up_to"].as_u64().map(|value| value as usize);
+            match engine.lock().await.fork_session(&session_id, up_to) {
+                Ok(session) => {
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            id,
+                            json!({
+                                "session_id": session.id,
+                                "cwd": session.cwd,
+                                "messages": session.messages,
+                                "pinned": session.pinned,
+                            }),
+                        ),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::QUEUE_ADD => {
+            let session_id = request.params["session_id"].as_str().map(str::to_string);
+            let content = request.params["content"].as_str().map(str::to_string);
+            let (Some(session_id), Some(content)) = (session_id, content) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id` or `content`"),
+                )
+                .await;
+            };
+            match engine.lock().await.enqueue(&session_id, &content) {
+                Ok(item) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "id": item.id, "content": item.content })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::QUEUE_LIST => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            match engine.lock().await.queued(&session_id) {
+                Ok(items) => {
+                    let items: Vec<Value> = items
+                        .into_iter()
+                        .map(|item| json!({ "id": item.id, "content": item.content }))
+                        .collect();
+                    write_line(writer, &Response::ok(id, json!({ "queue": items }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::QUEUE_REMOVE => {
+            let session_id = request.params["session_id"].as_str().map(str::to_string);
+            let item_id = request.params["id"].as_str().map(str::to_string);
+            let (Some(session_id), Some(item_id)) = (session_id, item_id) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id` or `id`"),
+                )
+                .await;
+            };
+            match engine.lock().await.remove_queued(&session_id, &item_id) {
+                Ok(removed) => {
+                    write_line(writer, &Response::ok(id, json!({ "removed": removed }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
         rpc::SESSION_LIST => {
             let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
                 return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
@@ -1234,6 +1351,7 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         "cwd": session.cwd,
                         "updated_at": session.updated_at,
                         "preview": session.preview,
+                        "pinned": session.pinned,
                     })
                 })
                 .collect();

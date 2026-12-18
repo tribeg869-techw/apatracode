@@ -958,3 +958,180 @@ async fn todo_write_tool_updates_snapshot() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn reference_catalog_and_read_tool() {
+    use apatracode_config::ReferenceConfig;
+    use apatracode_tools::ReferenceReadTool;
+    let dir = temp_dir("references");
+    std::fs::create_dir_all(dir.join("docs")).unwrap();
+    std::fs::write(dir.join("docs/guide.md"), "Guide line one\nline two\n").unwrap();
+    std::fs::write(dir.join("README.md"), "Read me").unwrap();
+    let tool = ReferenceReadTool {
+        references: vec![
+            ReferenceConfig {
+                path: "docs/*.md".into(),
+                description: "Docs".into(),
+            },
+            ReferenceConfig {
+                path: "README.md".into(),
+                description: "Root".into(),
+            },
+        ],
+    };
+    let list = tool.execute(serde_json::json!({}), &dir).await.unwrap();
+    assert!(
+        list.content.contains("1. docs/guide.md — Docs"),
+        "{}",
+        list.content
+    );
+    assert!(
+        list.content.contains("2. README.md — Root"),
+        "{}",
+        list.content
+    );
+    let one = tool
+        .execute(
+            serde_json::json!({"index": 1, "offset": 6, "limit": 4}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert!(one.content.contains("Reference 1: docs/guide.md"));
+    assert!(one.content.contains("line"), "{}", one.content);
+    let by_path = tool
+        .execute(serde_json::json!({"path": "README.md"}), &dir)
+        .await
+        .unwrap();
+    assert!(by_path.content.contains("Read me"));
+    assert!(
+        tool.execute(serde_json::json!({"path": "secret.txt"}), &dir)
+            .await
+            .is_err()
+    );
+    assert!(
+        tool.execute(serde_json::json!({"index": 9}), &dir)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn memory_tools_remember_recall_trigger_limits_and_forget() {
+    use apatracode_config::MemoryConfig;
+    use apatracode_tools::memory::{core_memory, remember};
+    use apatracode_tools::{ForgetTool, RecallTool, RememberTool};
+    let dir = temp_dir("memory");
+    let config = MemoryConfig::default();
+    let remember_tool = RememberTool {
+        config: config.clone(),
+    };
+    let recall_tool = RecallTool {
+        config: config.clone(),
+    };
+    let forget_tool = ForgetTool {
+        config: config.clone(),
+    };
+
+    remember_tool
+        .execute(
+            serde_json::json!({"content": "Use tabs in Rust files", "folder": "style", "keywords": ["formatting", "rust"]}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    remember_tool
+        .execute(
+            serde_json::json!({"content": "Deploy uses staging cluster", "folder": "ops", "keywords": ["deploy"], "trigger_only": true}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    remember_tool
+        .execute(
+            serde_json::json!({"content": "Project uses Rust", "folder": "core"}),
+            &dir,
+        )
+        .await
+        .unwrap();
+
+    // Persisted on disk and core injection returns core memory.
+    assert!(dir.join(".apatracode/memory/style.md").exists());
+    assert!(dir.join(".apatracode/memory.md").exists());
+    assert!(
+        core_memory(&dir, &config)
+            .unwrap()
+            .contains("Project uses Rust")
+    );
+    assert!(
+        core_memory(
+            &dir,
+            &MemoryConfig {
+                enabled: false,
+                ..Default::default()
+            }
+        )
+        .is_none()
+    );
+
+    let content = recall_tool
+        .execute(serde_json::json!({"query": "tabs"}), &dir)
+        .await
+        .unwrap();
+    assert!(
+        content.content.contains("Use tabs in Rust files"),
+        "{}",
+        content.content
+    );
+    // Trigger-only entry is hidden without its keyword.
+    let hidden = recall_tool
+        .execute(serde_json::json!({"query": "cluster"}), &dir)
+        .await
+        .unwrap();
+    assert_eq!(hidden.content, "No memories found.");
+    let triggered = recall_tool
+        .execute(serde_json::json!({"query": "how to deploy"}), &dir)
+        .await
+        .unwrap();
+    assert!(
+        triggered.content.contains("staging cluster"),
+        "{}",
+        triggered.content
+    );
+
+    // Folder limits and disabled memory.
+    let tight = MemoryConfig {
+        max_core_lines: 1,
+        max_core_chars: 10,
+        max_entries_per_folder: 1,
+        ..config.clone()
+    };
+    assert!(remember(&dir, &tight, "another entry", Some("style"), &[], false).is_err());
+    assert!(
+        remember(
+            &dir,
+            &MemoryConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            "x",
+            None,
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert!(remember(&dir, &config, "x", Some("../escape"), &[], false).is_err());
+    assert!(remember(&dir, &config, "x", None, &["a,b".into()], false).is_err());
+
+    let forgot = forget_tool
+        .execute(serde_json::json!({"match_text": "tabs"}), &dir)
+        .await
+        .unwrap();
+    assert!(forgot.content.contains("forgot 1"));
+    let after = recall_tool
+        .execute(serde_json::json!({"query": "tabs"}), &dir)
+        .await
+        .unwrap();
+    assert_eq!(after.content, "No memories found.");
+}

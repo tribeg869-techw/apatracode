@@ -109,6 +109,7 @@ pub struct ProviderRequest {
     pub model: String,
     pub messages: Vec<Message>,
     pub tools: Vec<ToolSchema>,
+    pub system: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use apatracode_config::{PermissionEffect, PermissionPreset};
+use apatracode_config::{PermissionEffect, PermissionPreset, SteeringMode};
 use apatracode_mcp::McpManager;
 use apatracode_protocol::{
     ApprovalDecision, ApprovalRequest, QuestionRequest, TurnEnd, TurnEvent, VerificationEntry,
@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config_state::ConfigState;
 use crate::session::{
-    Record, Session, SessionStore, SessionSummary, StoreError, compaction_message,
+    QueuedMessage, Record, Session, SessionStore, SessionSummary, StoreError, compaction_message,
 };
 
 pub const MAX_STEPS: usize = 25;
@@ -33,6 +33,8 @@ pub enum EngineError {
     Store(#[from] StoreError),
     #[error("compaction failed: {0}")]
     Compaction(String),
+    #[error("config error: {0}")]
+    Config(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -110,6 +112,7 @@ struct AttemptInput<'a> {
     tools: &'a [ToolSchema],
     events: &'a UnboundedSender<TurnEvent>,
     cancel: &'a CancellationToken,
+    system: &'a Option<String>,
 }
 
 struct ProviderLog<'a> {
@@ -215,6 +218,110 @@ impl Engine {
     pub fn with_asker(mut self, asker: Arc<dyn Asker>) -> Self {
         self.asker = asker;
         self
+    }
+
+    pub fn set_pinned(&mut self, session_id: &str, pinned: bool) -> Result<(), EngineError> {
+        if !self.sessions.contains_key(session_id) {
+            return Err(EngineError::UnknownSession(session_id.to_string()));
+        }
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.pinned = pinned;
+        }
+        self.store.append(session_id, Record::Pin { pinned })?;
+        Ok(())
+    }
+
+    pub fn fork_session(
+        &mut self,
+        session_id: &str,
+        up_to: Option<usize>,
+    ) -> Result<Session, EngineError> {
+        let source = self
+            .sessions
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        let mut fork = self.store.create(&source.cwd)?;
+        let count = up_to
+            .unwrap_or(source.messages.len())
+            .min(source.messages.len());
+        for message in source.messages.iter().take(count) {
+            self.store.append(
+                &fork.id,
+                Record::Message {
+                    role: message.role.clone(),
+                    content: message.content.clone(),
+                    tool_calls: message.tool_calls.clone(),
+                    tool_call_id: message.tool_call_id.clone(),
+                },
+            )?;
+            fork.messages.push(message.clone());
+        }
+        self.sessions.insert(fork.id.clone(), fork.clone());
+        Ok(fork)
+    }
+
+    pub fn enqueue(
+        &mut self,
+        session_id: &str,
+        content: &str,
+    ) -> Result<QueuedMessage, EngineError> {
+        let content = content.trim().to_string();
+        if content.is_empty() {
+            return Err(EngineError::Config(
+                "queued message must not be empty".into(),
+            ));
+        }
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        let item = QueuedMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            content,
+        };
+        session.queue.push(item.clone());
+        self.store.append(
+            session_id,
+            Record::QueueAdd {
+                id: item.id.clone(),
+                content: item.content.clone(),
+            },
+        )?;
+        Ok(item)
+    }
+
+    pub fn queued(&self, session_id: &str) -> Result<Vec<QueuedMessage>, EngineError> {
+        self.sessions
+            .get(session_id)
+            .map(|session| session.queue.clone())
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))
+    }
+
+    pub fn remove_queued(&mut self, session_id: &str, id: &str) -> Result<bool, EngineError> {
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        let before = session.queue.len();
+        session.queue.retain(|item| item.id != id);
+        let removed = session.queue.len() != before;
+        if removed {
+            self.store
+                .append(session_id, Record::QueueRemove { id: id.to_string() })?;
+        }
+        Ok(removed)
+    }
+
+    fn pop_queued(&self, session: &mut Session) -> Result<QueuedMessage, EngineError> {
+        let item = session.queue.remove(0);
+        self.store.append(
+            &session.id,
+            Record::QueueRemove {
+                id: item.id.clone(),
+            },
+        )?;
+        Ok(item)
     }
 
     pub fn session_cwd(&self, session_id: &str) -> Option<std::path::PathBuf> {
@@ -379,6 +486,14 @@ impl Engine {
         events: UnboundedSender<TurnEvent>,
         cancel: CancellationToken,
     ) -> Result<(), EngineError> {
+        let cwd = self
+            .sessions
+            .get(session_id)
+            .map(|session| session.cwd.clone())
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        self.config
+            .reload_workspace_config(&cwd)
+            .map_err(|error| EngineError::Config(error.to_string()))?;
         let mut session = self
             .sessions
             .remove(session_id)
@@ -543,6 +658,7 @@ impl Engine {
             model: self.model.clone(),
             messages: vec![Message::user(prompt)],
             tools: Vec::new(),
+            system: None,
         };
         let mut stream = self.provider.stream(request);
         let mut summary = String::new();
@@ -561,6 +677,56 @@ impl Engine {
         })
     }
 
+    fn active_agent(&self) -> Option<(&str, &apatracode_config::AgentConfig)> {
+        let name = self.config.config.default_agent.as_deref()?;
+        self.config
+            .config
+            .agents
+            .get(name)
+            .map(|agent| (name, agent))
+    }
+
+    fn tool_allowed_by_agent(&self, spec: &apatracode_tools::ToolSpec) -> bool {
+        let Some((_, agent)) = self.active_agent() else {
+            return true;
+        };
+        if agent.read_only && spec.risk != Risk::Read {
+            return false;
+        }
+        if agent
+            .tools
+            .deny
+            .iter()
+            .any(|pattern| tool_pattern_matches(spec, pattern))
+        {
+            return false;
+        }
+        agent.tools.allow.is_empty()
+            || agent
+                .tools
+                .allow
+                .iter()
+                .any(|pattern| tool_pattern_matches(spec, pattern))
+    }
+
+    fn permission_setting(&self, risk: Risk, tool_name: &str) -> Option<PermissionEffect> {
+        let permissions = &self.config.config.permissions;
+        match risk {
+            Risk::Read => permissions.read,
+            Risk::Write if tool_name == "delete_file" => permissions.delete,
+            Risk::Write => permissions.edit,
+            Risk::Execute
+                if matches!(
+                    tool_name,
+                    "web_search" | "web_fetch" | "http_request" | "git_push" | "git_pull"
+                ) =>
+            {
+                permissions.network
+            }
+            Risk::Execute => permissions.shell,
+        }
+    }
+
     fn candidate_targets(&self) -> Vec<AttemptTarget> {
         let primary_id = self
             .config
@@ -570,20 +736,49 @@ impl Engine {
             .and_then(|value| value.split_once(':'))
             .map(|(provider, _)| provider.to_string())
             .unwrap_or_else(|| "primary".to_string());
-        let mut targets = vec![AttemptTarget {
-            provider_id: primary_id,
+        let base_primary = AttemptTarget {
+            provider_id: primary_id.clone(),
             model: self.model.clone(),
             provider: self.provider.clone(),
-        }];
+        };
+        let mut targets: Vec<AttemptTarget> = Vec::new();
+        if let Some((_, agent)) = self.active_agent()
+            && let Some(model_spec) = &agent.model
+            && let Some((provider_id, model)) = model_spec.split_once(':')
+        {
+            if provider_id == primary_id {
+                targets.push(AttemptTarget {
+                    provider_id: provider_id.to_string(),
+                    model: model.to_string(),
+                    provider: self.provider.clone(),
+                });
+            } else if let Some(resolved) = self.config.resolved_for(provider_id, model)
+                && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
+            {
+                targets.push(AttemptTarget {
+                    provider_id: provider_id.to_string(),
+                    model: model.to_string(),
+                    provider,
+                });
+            }
+        }
+        if targets.is_empty() {
+            targets.push(base_primary);
+        }
         for target in &self.config.config.fallback {
             if let Some(resolved) = self.config.resolved_for(&target.provider, &target.model)
                 && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
             {
-                targets.push(AttemptTarget {
-                    provider_id: target.provider.clone(),
-                    model: target.model.clone(),
-                    provider,
+                let duplicate = targets.iter().any(|existing| {
+                    existing.provider_id == target.provider && existing.model == target.model
                 });
+                if !duplicate {
+                    targets.push(AttemptTarget {
+                        provider_id: target.provider.clone(),
+                        model: target.model.clone(),
+                        provider,
+                    });
+                }
             }
         }
         targets
@@ -598,6 +793,7 @@ impl Engine {
             model: target.model.clone(),
             messages: input.messages.to_vec(),
             tools: input.tools.to_vec(),
+            system: input.system.clone(),
         };
         let events = input.events;
         let cancel = input.cancel;
@@ -725,6 +921,13 @@ impl Engine {
             return Ok(Some((false, format!("unknown tool `{}`", call.name), None)));
         };
         let spec = tool.spec();
+        if !self.tool_allowed_by_agent(&spec) {
+            return Ok(Some((
+                false,
+                format!("tool `{}` is not allowed for this agent", spec.id),
+                None,
+            )));
+        }
 
         if ctx.mode == Mode::Spark && spec.risk == Risk::Write {
             return Ok(Some((
@@ -750,7 +953,17 @@ impl Engine {
         let ask = match rule {
             Some(PermissionEffect::Allow) => false,
             Some(PermissionEffect::Ask) => true,
-            _ => !default_auto,
+            _ => match self.permission_setting(spec.risk, &call.name) {
+                Some(PermissionEffect::Deny) => {
+                    return Ok(Some((
+                        false,
+                        "Denied by permission settings".to_string(),
+                        None,
+                    )));
+                }
+                Some(PermissionEffect::Ask) => true,
+                _ => !default_auto,
+            },
         };
 
         if ask && !self.is_allowed(ctx.session_id, spec.id) {
@@ -901,6 +1114,7 @@ impl Engine {
             return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
         }
 
+        let system_prompt = crate::context::build_system_prompt(&session.cwd, &self.config.config);
         let mut context_retries = 0u8;
         let mut verification: Vec<VerificationEntry> = Vec::new();
         let mut rounds_without_todo = 0u8;
@@ -916,6 +1130,7 @@ impl Engine {
                 .specs()
                 .into_iter()
                 .filter(|spec| !(mode == Mode::Spark && spec.risk == Risk::Write))
+                .filter(|spec| self.tool_allowed_by_agent(spec))
                 .map(|spec| ToolSchema {
                     name: spec.id.to_string(),
                     description: spec.description.to_string(),
@@ -961,6 +1176,7 @@ impl Engine {
                                 tools: &tools,
                                 events,
                                 cancel,
+                                system: &system_prompt,
                             },
                         )
                         .await;
@@ -1132,6 +1348,13 @@ impl Engine {
                     session.messages.push(reply.clone());
                     self.persist(&session_id, &reply)?;
                 }
+                if !session.queue.is_empty() {
+                    let next = self.pop_queued(session)?;
+                    let message = Message::user(next.content);
+                    session.messages.push(message.clone());
+                    self.persist(&session_id, &message)?;
+                    continue 'steps;
+                }
                 if !verification.is_empty() {
                     let _ = events.send(TurnEvent::Verification {
                         commands: verification.clone(),
@@ -1194,6 +1417,12 @@ impl Engine {
                 if let Some(change) = change {
                     let _ = events.send(change);
                 }
+            }
+            if self.config.config.steering == SteeringMode::Steer && !session.queue.is_empty() {
+                let next = self.pop_queued(session)?;
+                let message = Message::user(next.content);
+                session.messages.push(message.clone());
+                self.persist(&session_id, &message)?;
             }
         }
 
@@ -1339,4 +1568,22 @@ fn calculate_cost(
         input_tokens as f64 / 1_000_000.0 * input_price
             + output_tokens as f64 / 1_000_000.0 * output_price,
     )
+}
+
+fn tool_pattern_matches(spec: &apatracode_tools::ToolSpec, pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    match pattern {
+        "read" => spec.risk == Risk::Read,
+        "write" | "edit" => spec.risk == Risk::Write,
+        "delete" => spec.id == "delete_file",
+        "shell" => matches!(
+            spec.id,
+            "run_command" | "run_command_background" | "list_background" | "kill_background"
+        ),
+        "network" => matches!(
+            spec.id,
+            "web_search" | "web_fetch" | "http_request" | "git_push" | "git_pull"
+        ),
+        glob => apatracode_skills::glob_match(spec.id, glob),
+    }
 }

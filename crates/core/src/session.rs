@@ -38,6 +38,22 @@ pub enum Record {
         up_to: usize,
         tokens_before: u32,
     },
+    Pin {
+        pinned: bool,
+    },
+    QueueAdd {
+        id: String,
+        content: String,
+    },
+    QueueRemove {
+        id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedMessage {
+    pub id: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +61,8 @@ pub struct Session {
     pub id: String,
     pub cwd: PathBuf,
     pub messages: Vec<Message>,
+    pub pinned: bool,
+    pub queue: Vec<QueuedMessage>,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +71,7 @@ pub struct SessionSummary {
     pub cwd: PathBuf,
     pub updated_at: u64,
     pub preview: String,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +130,8 @@ impl SessionStore {
             id,
             cwd: cwd.to_path_buf(),
             messages: Vec::new(),
+            pinned: false,
+            queue: Vec::new(),
         })
     }
 
@@ -196,9 +217,14 @@ impl SessionStore {
                 cwd: session.cwd,
                 updated_at,
                 preview,
+                pinned: session.pinned,
             });
         }
-        out.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+        out.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
         out
     }
 
@@ -219,6 +245,8 @@ impl SessionStore {
         let last_index = lines.len().saturating_sub(1);
         let mut header: Option<(String, PathBuf)> = None;
         let mut messages = Vec::new();
+        let mut pinned = false;
+        let mut queue: Vec<QueuedMessage> = Vec::new();
 
         for (index, line) in lines.iter().enumerate() {
             if line.trim().is_empty() {
@@ -255,12 +283,21 @@ impl SessionStore {
                     messages = vec![compaction_message(&summary)];
                     messages.append(&mut tail);
                 }
+                Record::Pin { pinned: value } => pinned = value,
+                Record::QueueAdd { id, content } => queue.push(QueuedMessage { id, content }),
+                Record::QueueRemove { id } => queue.retain(|item| item.id != id),
                 Record::TurnEnd { .. } => {}
             }
         }
 
         let (id, cwd) = header
             .ok_or_else(|| StoreError::Corrupt("session file has no Session header".into()))?;
-        Ok(Session { id, cwd, messages })
+        Ok(Session {
+            id,
+            cwd,
+            messages,
+            pinned,
+            queue,
+        })
     }
 }

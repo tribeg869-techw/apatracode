@@ -1422,3 +1422,88 @@ async fn todo_write_tool_and_session_todos_rpc() {
         "{response}"
     );
 }
+
+#[tokio::test]
+async fn pin_fork_and_queue_rpc_round_trip() {
+    let provider = Scripted::new(vec![]);
+    let (engine, _store, cwd) = setup(provider, "rpc-pin-queue");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "session/pin", "params": {"session_id": session_id, "pinned": true}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["pinned"], true, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "session/fork", "params": {"session_id": session_id, "up_to": 0}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let fork_id = response["result"]["session_id"]
+        .as_str()
+        .expect("fork id")
+        .to_string();
+    assert_ne!(fork_id, session_id, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "queue/add", "params": {"session_id": session_id, "content": "follow up"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let item_id = response["result"]["id"]
+        .as_str()
+        .expect("queue id")
+        .to_string();
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "queue/list", "params": {"session_id": session_id}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["queue"][0]["content"], "follow up",
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "queue/remove", "params": {"session_id": session_id, "id": item_id}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["removed"], true, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 7, "method": "queue/list", "params": {"session_id": session_id}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["queue"].as_array().unwrap().len(),
+        0,
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 8, "method": "session/list", "params": {"cwd": cwd}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let pinned = response["result"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == session_id)
+        .unwrap()["pinned"]
+        .as_bool();
+    assert_eq!(pinned, Some(true), "{response}");
+}

@@ -137,6 +137,42 @@ impl ConfigState {
             self.config.language = serde_json::from_value(value.clone())
                 .map_err(|error| ConfigError::Parse(format!("language: {error}")))?;
         }
+        if let Some(value) = patch.get("defaultAgent") {
+            self.config.default_agent = if value.is_null() {
+                None
+            } else {
+                Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| ConfigError::Parse("defaultAgent must be a string".into()))?
+                        .to_string(),
+                )
+            };
+        }
+        if let Some(value) = patch.get("agents") {
+            self.config.agents = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("agents: {error}")))?;
+        }
+        if let Some(value) = patch.get("instructions") {
+            self.config.instructions = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("instructions: {error}")))?;
+        }
+        if let Some(value) = patch.get("references") {
+            self.config.references = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("references: {error}")))?;
+        }
+        if let Some(value) = patch.get("permissions") {
+            self.config.permissions = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("permissions: {error}")))?;
+        }
+        if let Some(value) = patch.get("memory") {
+            self.config.memory = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("memory: {error}")))?;
+        }
+        if let Some(value) = patch.get("steering") {
+            self.config.steering = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("steering: {error}")))?;
+        }
         if let Some(value) = patch.get("thinking") {
             self.config.thinking = if value.is_null() {
                 None
@@ -203,7 +239,12 @@ impl ConfigState {
                     .and_then(Value::as_str)
                     .map(str::to_string);
                 let api_keys = value.get("apiKeys").cloned();
-                let provider: ProviderConfig = serde_json::from_value(value.clone())
+                let mut provider_value = value.clone();
+                if let Some(object) = provider_value.as_object_mut() {
+                    object.remove("apiKey");
+                    object.remove("apiKeys");
+                }
+                let provider: ProviderConfig = serde_json::from_value(provider_value)
                     .map_err(|error| ConfigError::Parse(format!("provider `{id}`: {error}")))?;
                 self.config.providers.insert(id.clone(), provider);
                 if let Some(key) = api_key {
@@ -267,6 +308,28 @@ impl ConfigState {
         }
         self.config.validate().map_err(ConfigError::Parse)?;
         self.persist()
+    }
+
+    /// Reloads global + workspace + env config layers for a workspace before a run.
+    /// Skips when no config files or env overrides exist so in-memory test configs survive.
+    pub fn reload_workspace_config(&mut self, workspace: &Path) -> Result<(), ConfigError> {
+        let Some(data_dir) = self.data_dir() else {
+            return Ok(());
+        };
+        let workspace_file = workspace.join(".apatracode").join("config.jsonc");
+        let has_env = std::env::var("APATRACODE_CONFIG").is_ok_and(|value| !value.is_empty())
+            || std::env::var("APATRACODE_CONFIG_CONTENT").is_ok_and(|value| !value.is_empty());
+        if !self.config_path.exists() && !workspace_file.exists() && !has_env {
+            return Ok(());
+        }
+        let loaded =
+            apatracode_config::load_layered_with_env(&data_dir, Some(workspace), |name| {
+                std::env::var(name).ok()
+            })?;
+        self.config = loaded.config;
+        self.credentials = loaded.credentials;
+        self.config_path = loaded.config_path;
+        Ok(())
     }
 
     /// All configured secrets (credentials, pools and provider env keys), for redaction.
@@ -373,6 +436,7 @@ pub async fn test_provider(
         model: model.to_string(),
         messages: vec![Message::user("ping")],
         tools: Vec::new(),
+        system: None,
     };
     let mut stream = provider.stream(request);
     use futures_util::StreamExt;

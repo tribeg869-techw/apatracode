@@ -179,39 +179,29 @@ fn config_file_credentials_and_env_precedence() {
 }
 
 #[test]
-fn unknown_keys_are_ignored() {
+fn unknown_keys_are_errors() {
     let dir = temp_dir("unknown");
     std::fs::write(
         dir.join("config.jsonc"),
-        r#"{
-            "permission": "guard",
-            "futureOption": { "anything": true },
-            "providers": {
-                "openrouter": {
-                    "name": "OpenRouter",
-                    "service": "openrouter",
-                    "baseUrl": "https://openrouter.ai/api/v1",
-                    "models": [{ "id": "m", "futureField": 1 }],
-                    "extra": "ignored"
-                }
-            }
-        }"#,
+        r#"{ "permission": "guard", "futureOption": { "anything": true } }"#,
     )
     .unwrap();
-    let loaded = load(&dir).unwrap();
-    assert_eq!(loaded.config.permission, PermissionPreset::Guard);
-    assert_eq!(loaded.config.providers["openrouter"].models[0].id, "m");
-}
+    let error = load(&dir).unwrap_err().to_string();
+    assert!(
+        error.contains("futureOption") || error.contains("unknown field"),
+        "{error}"
+    );
 
-#[test]
-fn disabled_provider_is_not_resolved() {
-    let mut config = Config {
-        default_model: Some("openrouter:m".into()),
-        ..Config::default()
-    };
-    config.providers.get_mut("openrouter").unwrap().enabled = false;
-    let credentials = Credentials::default();
-    assert!(apatracode_config::resolve_model_with_env(&config, &credentials, |_| None).is_none());
+    std::fs::write(
+        dir.join("config.jsonc"),
+        r#"{"providers": {"local": {"name": "L", "service": "openai-compatible", "baseUrl": "http://x", "models": [], "extra": 1}}}"#,
+    )
+    .unwrap();
+    let error = load(&dir).unwrap_err().to_string();
+    assert!(
+        error.contains("extra") || error.contains("unknown field"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -324,4 +314,127 @@ fn credentials_key_pools_and_resolution() {
     let resolved = resolve_model_with_env(&config, &credentials, |_| None).unwrap();
     assert_eq!(resolved.api_keys, vec!["primary", "second"]);
     assert_eq!(resolved.api_key.as_deref(), Some("primary"));
+}
+
+#[test]
+fn layered_config_merges_workspace_and_env_layers() {
+    use apatracode_config::{ReferenceConfig, SteeringMode, load_layered_with_env};
+
+    let data = temp_dir("layered-data");
+    let workspace = temp_dir("layered-ws");
+    std::fs::write(
+        data.join("config.jsonc"),
+        r#"{
+            "defaultModel": "openai:base",
+            "permission": "guard",
+            "theme": "dark",
+            "instructions": ["a.md"],
+            "compaction": {"auto": true, "triggerPercent": 80, "keepTokens": 15000},
+            "providers": {"local": {"name": "Local", "service": "openai-compatible", "baseUrl": "http://global", "models": []}}
+        }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(workspace.join(".apatracode")).unwrap();
+    std::fs::write(
+        workspace.join(".apatracode/config.jsonc"),
+        r#"{
+            // workspace layer
+            "defaultModel": null,
+            "language": "id",
+            "instructions": ["b.md", "!secret.md"],
+            "compaction": {"triggerPercent": 60},
+            "references": [{"path": "docs/", "description": "Docs"}],
+            "agents": {"reviewer": {"description": "Reviews", "instructions": "Be strict", "readOnly": true, "tools": {"allow": ["read_file"], "deny": []}}},
+            "defaultAgent": "reviewer",
+            "memory": {"enabled": false},
+            "steering": "after-task",
+            "providers": {"local": {"baseUrl": "http://workspace"}}
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("extra.jsonc"),
+        r#"{ "theme": "light", "retry": {"maxRetries": 1} }"#,
+    )
+    .unwrap();
+
+    let env = |name: &str| match name {
+        "APATRACODE_CONFIG" => Some("extra.jsonc".to_string()),
+        "APATRACODE_CONFIG_CONTENT" => Some(r#"{ "steering": "steer" }"#.to_string()),
+        _ => None,
+    };
+    let loaded = load_layered_with_env(&data, Some(&workspace), env).unwrap();
+    assert_eq!(
+        loaded.config.default_model, None,
+        "null clears inherited model"
+    );
+    assert_eq!(
+        loaded.config.permission,
+        PermissionPreset::Guard,
+        "global value kept"
+    );
+    assert_eq!(loaded.config.language, Language::Id);
+    assert_eq!(
+        loaded.config.theme,
+        apatracode_config::Theme::Light,
+        "env path overrides workspace"
+    );
+    assert_eq!(
+        loaded.config.instructions,
+        vec!["a.md", "b.md", "!secret.md"]
+    );
+    assert_eq!(loaded.config.compaction.trigger_percent, 60);
+    assert_eq!(loaded.config.retry.max_retries, 1);
+    assert_eq!(
+        loaded.config.providers["local"].base_url,
+        "http://workspace"
+    );
+    assert_eq!(
+        loaded.config.steering,
+        SteeringMode::Steer,
+        "inline env wins"
+    );
+    assert!(!loaded.config.memory.enabled);
+    assert_eq!(loaded.config.default_agent.as_deref(), Some("reviewer"));
+    assert!(loaded.config.agents["reviewer"].read_only);
+    assert_eq!(
+        loaded.config.agents["reviewer"].tools.allow,
+        vec!["read_file"]
+    );
+    assert_eq!(
+        loaded.config.references,
+        vec![ReferenceConfig {
+            path: "docs/".into(),
+            description: "Docs".into()
+        }]
+    );
+
+    let escape = |name: &str| (name == "APATRACODE_CONFIG").then(|| "../outside.jsonc".to_string());
+    assert!(load_layered_with_env(&data, Some(&workspace), escape).is_err());
+}
+
+#[test]
+fn invalid_agent_and_memory_config_are_rejected() {
+    let dir = temp_dir("validate-agents");
+    std::fs::write(dir.join("config.jsonc"), r#"{"defaultAgent": "missing"}"#).unwrap();
+    assert!(load(&dir).unwrap_err().to_string().contains("defaultAgent"));
+
+    std::fs::write(
+        dir.join("config.jsonc"),
+        r#"{"agents": {"a": {"model": "no-colon"}}}"#,
+    )
+    .unwrap();
+    assert!(
+        load(&dir)
+            .unwrap_err()
+            .to_string()
+            .contains("provider:model")
+    );
+
+    std::fs::write(
+        dir.join("config.jsonc"),
+        r#"{"memory": {"maxCoreLines": 0}}"#,
+    )
+    .unwrap();
+    assert!(load(&dir).unwrap_err().to_string().contains("memory"));
 }

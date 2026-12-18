@@ -35,6 +35,7 @@ fn request() -> ProviderRequest {
         model: "test-model".into(),
         messages: vec![Message::user("hello")],
         tools: vec![],
+        system: None,
     }
 }
 
@@ -632,6 +633,7 @@ async fn thinking_levels_map_to_provider_request_fields() {
             model: "m".into(),
             messages: vec![Message::user("hi")],
             tools: vec![],
+            system: None,
         }
     }
     async fn drain(mut stream: apatracode_providers::ProviderStream) {
@@ -741,6 +743,7 @@ async fn provider_errors_redact_api_keys() {
         model: "m".into(),
         messages: vec![Message::user("hi")],
         tools: vec![],
+        system: None,
     });
     let mut error_text = String::new();
     while let Some(item) = stream.next().await {
@@ -750,4 +753,42 @@ async fn provider_errors_redact_api_keys() {
     }
     assert!(error_text.contains("***"), "{error_text}");
     assert!(!error_text.contains("sk-secret"), "{error_text}");
+}
+
+#[tokio::test]
+async fn system_prompt_maps_to_each_service() {
+    use apatracode_providers::{Anthropic, Gemini, OpenAiCompat, Provider};
+    use futures_util::StreamExt;
+    async fn drain(mut stream: apatracode_providers::ProviderStream) {
+        while let Some(item) = stream.next().await {
+            let _ = item;
+        }
+    }
+    fn with_system() -> ProviderRequest {
+        ProviderRequest {
+            model: "m".into(),
+            messages: vec![Message::user("hi")],
+            tools: vec![],
+            system: Some("SYS RULE".into()),
+        }
+    }
+    let (base, rx) =
+        capture_one("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n")
+            .await;
+    drain(OpenAiCompat::new(base, Some("k".into()), "m".into()).stream(with_system())).await;
+    let request = rx.await.unwrap();
+    assert!(request.contains("\"role\":\"system\""), "{request}");
+    assert!(request.contains("SYS RULE"), "{request}");
+
+    let (base, rx) =
+        capture_one("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n").await;
+    drain(Anthropic::new(base, Some("k".into()), "m".into()).stream(with_system())).await;
+    let request = rx.await.unwrap();
+    assert!(request.contains("\"system\":\"SYS RULE\""), "{request}");
+
+    let (base, rx) = capture_one("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}\n\n").await;
+    drain(Gemini::new(base, Some("k".into()), "m".into()).stream(with_system())).await;
+    let request = rx.await.unwrap();
+    assert!(request.contains("systemInstruction"), "{request}");
+    assert!(request.contains("SYS RULE"), "{request}");
 }

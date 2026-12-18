@@ -11,10 +11,11 @@ use apatracode_protocol::rpc::Notification;
 use apatracode_providers::Provider;
 use apatracode_tools::{
     ApplyPatch, BackgroundKillTool, BackgroundListTool, BackgroundShell, BackgroundStartTool,
-    DeleteFile, EditFile, FileHistoryTool, FileRestoreTool, GitBranch, GitCheckout, GitCommit,
-    GitDiff, GitLog, GitPull, GitPush, GitShow, GitStatus, Grep, HttpRequestTool, ListFiles,
-    MoveFile, ReadFile, ReadToolOutputTool, RedactingRunCommand, Registry, TodoWriteTool,
-    WebFetchTool, WebSearchTool, WriteFile,
+    DeleteFile, EditFile, FileHistoryTool, FileRestoreTool, ForgetTool, GitBranch, GitCheckout,
+    GitCommit, GitDiff, GitLog, GitPull, GitPush, GitShow, GitStatus, Grep, HttpRequestTool,
+    ListFiles, MoveFile, ReadFile, ReadToolOutputTool, RecallTool, RedactingRunCommand,
+    ReferenceReadTool, Registry, RememberTool, TodoWriteTool, WebFetchTool, WebSearchTool,
+    WriteFile,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -193,8 +194,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 fn build_registry(
-    skills: &apatracode_config::SkillsConfig,
-    web_search: &apatracode_config::WebSearchConfig,
+    config: &apatracode_config::Config,
     secrets: Vec<String>,
     data_dir: Option<std::path::PathBuf>,
 ) -> Arc<Registry> {
@@ -217,8 +217,22 @@ fn build_registry(
     registry.register(Arc::new(WebFetchTool));
     registry.register(Arc::new(HttpRequestTool));
     registry.register(Arc::new(WebSearchTool {
-        config: web_search.clone(),
+        config: config.web_search.clone(),
     }));
+    registry.register(Arc::new(ReferenceReadTool {
+        references: config.references.clone(),
+    }));
+    if config.memory.enabled {
+        registry.register(Arc::new(RememberTool {
+            config: config.memory.clone(),
+        }));
+        registry.register(Arc::new(RecallTool {
+            config: config.memory.clone(),
+        }));
+        registry.register(Arc::new(ForgetTool {
+            config: config.memory.clone(),
+        }));
+    }
     let shell = BackgroundShell::new();
     registry.register(Arc::new(BackgroundStartTool {
         shell: shell.clone(),
@@ -241,7 +255,7 @@ fn build_registry(
             root: data_dir.join("tool-outputs"),
         }));
     }
-    let catalog = apatracode_tools::SkillCatalog::new(data_dir, skills.clone());
+    let catalog = apatracode_tools::SkillCatalog::new(data_dir, config.skills.clone());
     registry.register(Arc::new(apatracode_tools::SkillsListTool::new(
         catalog.clone(),
     )));
@@ -284,12 +298,7 @@ pub async fn engine_from_config() -> Result<Engine, ClientError> {
     if let Ok(key) = std::env::var("APATRACODE_API_KEY") {
         secrets.push(key);
     }
-    let registry = build_registry(
-        &loaded.config.skills,
-        &loaded.config.web_search,
-        secrets,
-        Some(dir.clone()),
-    );
+    let registry = build_registry(&loaded.config, secrets, Some(dir.clone()));
     let mcp = Arc::new(apatracode_mcp::McpManager::new(registry.clone()));
     mcp.connect_servers(&loaded.config.mcp.servers).await;
     let provider: Arc<dyn Provider> = apatracode_providers::try_from_resolved(&resolved)

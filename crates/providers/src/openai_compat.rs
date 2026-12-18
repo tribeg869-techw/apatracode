@@ -48,7 +48,13 @@ impl OpenAiCompat {
     }
 
     fn body(&self, request: &ProviderRequest) -> Value {
-        let messages: Vec<Value> = request.messages.iter().map(message_json).collect();
+        let mut messages: Vec<Value> = Vec::new();
+        if let Some(system) = request.system.as_deref()
+            && !system.trim().is_empty()
+        {
+            messages.push(json!({ "role": "system", "content": system }));
+        }
+        messages.extend(request.messages.iter().map(message_json));
         let mut body = json!({
             "model": if request.model.is_empty() { self.model.clone() } else { request.model.clone() },
             "stream": true,

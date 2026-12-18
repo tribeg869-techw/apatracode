@@ -491,7 +491,21 @@ impl ApatraApp {
     }
 
     fn send_prompt(&mut self) {
-        if self.running || self.client.is_none() {
+        if self.running {
+            let text = self.input.trim().to_string();
+            if text.is_empty() || self.session_id.is_empty() {
+                return;
+            }
+            self.input.clear();
+            self.request(
+                RespKind::Plain,
+                rpc::QUEUE_ADD,
+                json!({"session_id": self.session_id, "content": text}),
+            );
+            self.notice(tr("Queued"));
+            return;
+        }
+        if self.client.is_none() {
             return;
         }
         let text = self.input.trim().to_string();

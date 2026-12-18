@@ -63,6 +63,11 @@ impl Gemini {
 
     fn body(&self, request: &ProviderRequest) -> Value {
         let mut body = json!({ "contents": contents_json(&request.messages) });
+        if let Some(system) = request.system.as_deref()
+            && !system.trim().is_empty()
+        {
+            body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
+        }
         if !request.tools.is_empty() {
             let declarations: Vec<Value> = request
                 .tools

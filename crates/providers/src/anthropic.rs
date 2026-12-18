@@ -71,6 +71,11 @@ impl Anthropic {
             "stream": true,
             "messages": messages_json(&request.messages),
         });
+        if let Some(system) = request.system.as_deref()
+            && !system.trim().is_empty()
+        {
+            body["system"] = json!(system);
+        }
         if let Some(level) = self.options.thinking.as_deref()
             && !level.is_empty()
             && level != "off"

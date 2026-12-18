@@ -40,6 +40,11 @@ pub const APPROVAL_RESPOND: &str = "approval/respond";
 pub const QUESTION_REQUEST: &str = "question/request";
 pub const QUESTION_RESPOND: &str = "question/respond";
 pub const SESSION_TODOS: &str = "session/todos";
+pub const SESSION_PIN: &str = "session/pin";
+pub const SESSION_FORK: &str = "session/fork";
+pub const QUEUE_ADD: &str = "queue/add";
+pub const QUEUE_LIST: &str = "queue/list";
+pub const QUEUE_REMOVE: &str = "queue/remove";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {

@@ -3,8 +3,10 @@
 A coding agent for the terminal and the desktop, written in pure Rust. One engine, one protocol,
 two clients: the terminal UI (`apatra`) and the desktop app (`apatra-desktop`).
 
-Status: **M4**. Reads, writes and edits files, runs shell commands with approval, plan mode,
-session resume, a five-tab right side panel on the desktop and animation throughout.
+Status: **M5 + post-M5 improvements (Phases 1–4 complete; Phase 5 next)**.
+Reads, writes and edits files with history/restore, runs shell commands and background jobs with
+approval, git and web tools, config.jsonc + credentials, permission presets, MCP, skills,
+compaction, providers with fallback/usage/logs, a TUI and an egui desktop client.
 
 ## Build from source
 
@@ -149,6 +151,43 @@ Three columns, all animated:
 - Motion: panel slide open/close, card fade+slide, pulsing approval border and running dot,
   logo glow; Reduce motion turns them off.
 
+## Config layers, instructions, agents and memory
+
+Configuration layers, lowest to highest priority: global `<data_dir>/config.jsonc` → workspace
+`.apatracode/config.jsonc` → `APATRACODE_CONFIG` (workspace-relative file) →
+`APATRACODE_CONFIG_CONTENT` (inline JSONC). Objects merge recursively, arrays concatenate,
+scalars replace and `null` clears an inherited value; unknown fields are errors, paths must stay
+relative to the workspace and files are limited to 1 MB. Workspace configs reload at the start of
+each run and change the engine config/credentials for that run.
+
+`instructions` lists workspace-relative files/globs; `AGENTS.md` is always included unless a
+`!pattern` excludes it (`!` entries remove matches). Instruction contents are injected into the
+provider system prompt (OpenAI system message, Anthropic `system`, Gemini `systemInstruction`)
+within 20 files / 40k chars. `references` entries (`{path, description}`; exact file, directory or
+glob) form a numbered catalog shown in the prompt and read through the read-only `reference_read`
+tool (`index` or `path`, with `offset`/`limit`); reference contents are not injected.
+
+`defaultAgent` selects an entry from `agents.<name>`: `description`, `instructions` (appended to
+the system prompt), `readOnly` (hides non-read tools), `model` (`provider:model`, overrides the
+primary model target), and `tools.allow` / `tools.deny` patterns (`read`, `write`, `delete`,
+`shell`, `network`, exact ids or globs; deny wins). `permissions` categories
+(`read`/`edit`/`delete`/`shell`/`network`) refine presets when no `permissionRules` entry matches:
+`deny` blocks, `ask` always asks, `allow` preserves the preset's normal checks.
+
+Workspace memory lives in `.apatracode/memory.md` (core, injected into the system prompt when
+`memory.enabled` is true, limited by `maxCoreLines`/`maxCoreChars`) and
+`.apatracode/memory/<folder>.md` (topic files). Tools: `remember` (content, optional folder,
+keywords, `trigger_only`; per-entry 2000 chars, folder/entry limits), `recall` (query/folder,
+keyword ranking, trigger-only entries require a keyword match) and `forget` (delete matching
+entries). Disabling memory excludes it from prompts and makes the tools unavailable/error.
+
+Sessions can be pinned (`session/pin`, `session/list` returns `pinned`), forked with cloned
+messages up to a message count (`session/fork`, new session id) and queued while a turn runs
+(`queue/add`, `queue/list`, `queue/remove`). Queue records persist in the session JSONL and are
+removed when dispatched. `steering: "steer"` injects the next queued message after the current
+step's tools; `"after-task"` waits until the final answer. TUI/desktop Enter while a turn runs
+queues the message.
+
 ## Tools
 
 Workspace file tools: `read_file`, `write_file` and `edit_file` write atomically (temp file +
@@ -289,9 +328,11 @@ export; RPCs `log/get`, `log/clear`, `log/export` expose the same data.
 
 ## Status
 
-Milestones M1–M5 are implemented (walking skeleton, working agent, terminal identity, desktop
-client, and config/permissions/providers/MCP/compaction/i18n). M6 (packaging and publishing
-unsigned release artifacts with a release workflow) is next.
+Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills v2), Phase 2
+(provider robustness), and Phase 3 (core tools/shell safety incl. 3b) are complete; Phase 4
+(layered config, instructions, agent profiles, memory, session pin/fork/queue) is complete.
+Phase 5 (MCP v2), Phase 6 (subagents/automations/goals), Phase 7 (UI polish) and Phase 8
+(plugins/LSP) follow; M6 packaging/publishing comes after.
 
 ## License
 

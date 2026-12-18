@@ -547,7 +547,25 @@ async fn tui_loop(
                     }
                     KeyCode::Enter => {
                         if app.running {
-                            app.transcript.push(Block::Notice(t("a turn is already running")));
+                            if let Some(prompt) = app.submit() {
+                                if session_id.is_empty() {
+                                    app.transcript
+                                        .push(Block::Notice(t("Session is not ready")));
+                                } else if let Err(err) = engine
+                                    .request(
+                                        rpc::QUEUE_ADD,
+                                        json!({"session_id": session_id, "content": prompt}),
+                                    )
+                                    .await
+                                {
+                                    app.transcript.push(Block::Notice(format!(
+                                        "{}: {err}",
+                                        t("error")
+                                    )));
+                                } else {
+                                    app.transcript.push(Block::Notice(t("Queued")));
+                                }
+                            }
                         } else {
                             match app.command() {
                                 CliCommand::None => {}
