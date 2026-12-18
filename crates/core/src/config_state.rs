@@ -144,6 +144,24 @@ impl ConfigState {
                 }
             }
         }
+        if let Some(skills) = patch.get("skills").and_then(Value::as_object) {
+            if let Some(paths) = skills.get("paths") {
+                self.config.skills.paths = serde_json::from_value(paths.clone())
+                    .map_err(|error| ConfigError::Parse(format!("skills.paths: {error}")))?;
+            }
+            if let Some(enable) = skills.get("enable") {
+                self.config.skills.enable = serde_json::from_value(enable.clone())
+                    .map_err(|error| ConfigError::Parse(format!("skills.enable: {error}")))?;
+            }
+            if let Some(disable) = skills.get("disable") {
+                self.config.skills.disable = serde_json::from_value(disable.clone())
+                    .map_err(|error| ConfigError::Parse(format!("skills.disable: {error}")))?;
+            }
+            if let Some(auto_load) = skills.get("auto_load").or_else(|| skills.get("autoLoad")) {
+                self.config.skills.auto_load = serde_json::from_value(auto_load.clone())
+                    .map_err(|error| ConfigError::Parse(format!("skills.auto_load: {error}")))?;
+            }
+        }
         if let Some(servers) = patch
             .get("mcp")
             .and_then(|mcp| mcp.get("servers"))

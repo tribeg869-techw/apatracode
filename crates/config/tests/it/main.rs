@@ -204,3 +204,31 @@ fn disabled_provider_is_not_resolved() {
     let credentials = Credentials::default();
     assert!(apatracode_config::resolve_model_with_env(&config, &credentials, |_| None).is_none());
 }
+
+#[test]
+fn skills_config_defaults_and_parsing() {
+    let dir = temp_dir("skills-config");
+    let loaded = load(&dir).unwrap();
+    assert!(loaded.config.skills.paths.is_empty());
+    assert!(loaded.config.skills.enable.is_empty());
+    assert!(loaded.config.skills.disable.is_empty());
+    assert!(loaded.config.skills.auto_load.is_empty());
+
+    std::fs::write(
+        dir.join("config.jsonc"),
+        r#"{
+            "skills": {
+                "paths": ["shared/skills"],
+                "enable": ["plan*", "review"],
+                "disable": ["review-*"],
+                "autoLoad": ["plan"]
+            }
+        }"#,
+    )
+    .unwrap();
+    let loaded = load(&dir).unwrap();
+    assert_eq!(loaded.config.skills.paths, vec!["shared/skills"]);
+    assert_eq!(loaded.config.skills.enable, vec!["plan*", "review"]);
+    assert_eq!(loaded.config.skills.disable, vec!["review-*"]);
+    assert_eq!(loaded.config.skills.auto_load, vec!["plan"]);
+}

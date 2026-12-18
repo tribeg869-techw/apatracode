@@ -570,3 +570,56 @@ fn settings_skills_apply_and_group_by_topic() {
     settings.tab = SettingsTab::Skills;
     assert_eq!(settings.tab, SettingsTab::Skills);
 }
+
+#[test]
+fn skills_manager_search_filters_selection_and_editor() {
+    let mut settings = SettingsState::default();
+    settings.apply_skills(&json!({
+        "skills": [
+            {"name": "plan", "description": "Plan work", "topic": "Planning", "source": "bundled", "enabled": true, "files": []},
+            {"name": "review", "description": "Review code", "topic": "Review", "source": "bundled", "enabled": true, "files": []},
+            {"name": "demo", "description": "Local demo", "topic": "Review", "source": "workspace", "enabled": false, "files": ["references/a.md"]}
+        ]
+    }));
+    assert_eq!(settings.skills.len(), 3);
+    settings.skills_enabled_filter = SkillEnabledFilter::Enabled;
+    assert_eq!(settings.visible_skills_by_topic().len(), 2);
+    settings.skills_enabled_filter = SkillEnabledFilter::Disabled;
+    let disabled = settings.visible_skills_by_topic();
+    assert_eq!(disabled.len(), 1);
+    assert_eq!(disabled[0].1[0].name, "demo");
+    assert_eq!(disabled[0].1[0].files, vec!["references/a.md"]);
+
+    settings.skills_enabled_filter = SkillEnabledFilter::All;
+    settings.skills_source_filter = Some("workspace".into());
+    assert_eq!(settings.visible_skills_by_topic()[0].1.len(), 1);
+    settings.skills_source_filter = None;
+    settings.skills_search = "code".into();
+    assert_eq!(settings.visible_skills_by_topic()[0].1.len(), 1);
+
+    settings.skills_search.clear();
+    settings.select_all_visible_skills(true);
+    assert_eq!(settings.selected_skills().len(), 3);
+    settings.toggle_skill_selected("plan");
+    assert_eq!(settings.selected_skills(), vec!["demo", "review"]);
+    settings.select_all_visible_skills(false);
+    assert!(settings.selected_skills().is_empty());
+
+    settings.set_skill_enabled_local("demo", true);
+    assert!(
+        settings
+            .skills
+            .iter()
+            .find(|s| s.name == "demo")
+            .unwrap()
+            .enabled
+    );
+    settings.remove_skill_local("review");
+    assert_eq!(settings.skills.len(), 2);
+
+    settings.open_skill_editor("demo", "workspace", "---\nname: demo\n---\nbody");
+    let (name, content) = settings.save_skill_editor().unwrap();
+    assert_eq!(name, "demo");
+    assert!(content.contains("body"));
+    assert!(settings.skill_editor.is_none());
+}

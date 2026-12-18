@@ -160,6 +160,19 @@ pub struct McpConfig {
     pub servers: HashMap<String, McpServerConfig>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SkillsConfig {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub enable: Vec<String>,
+    #[serde(default)]
+    pub disable: Vec<String>,
+    #[serde(rename = "auto_load", alias = "autoLoad", default)]
+    pub auto_load: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
@@ -172,6 +185,7 @@ pub struct Config {
     pub compaction: CompactionConfig,
     pub providers: HashMap<String, ProviderConfig>,
     pub mcp: McpConfig,
+    pub skills: SkillsConfig,
 }
 
 impl Default for Config {
@@ -229,6 +243,7 @@ impl Default for Config {
             compaction: CompactionConfig::default(),
             providers,
             mcp: McpConfig::default(),
+            skills: SkillsConfig::default(),
         }
     }
 }

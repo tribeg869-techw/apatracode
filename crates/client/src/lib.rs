@@ -186,7 +186,10 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(".apatracode")
 }
 
-fn build_registry() -> Arc<Registry> {
+fn build_registry(
+    skills: &apatracode_config::SkillsConfig,
+    data_dir: Option<std::path::PathBuf>,
+) -> Arc<Registry> {
     let registry = Registry::new();
     registry.register(Arc::new(ReadFile));
     registry.register(Arc::new(WriteFile));
@@ -194,6 +197,14 @@ fn build_registry() -> Arc<Registry> {
     registry.register(Arc::new(RunCommand));
     registry.register(Arc::new(ListFiles));
     registry.register(Arc::new(Grep));
+    let catalog = apatracode_tools::SkillCatalog::new(data_dir, skills.clone());
+    registry.register(Arc::new(apatracode_tools::SkillsListTool::new(
+        catalog.clone(),
+    )));
+    registry.register(Arc::new(apatracode_tools::SkillViewTool::new(
+        catalog.clone(),
+    )));
+    registry.register(Arc::new(apatracode_tools::SkillReadTool::new(catalog)));
     Arc::new(registry)
 }
 
@@ -218,7 +229,7 @@ pub async fn engine_from_config() -> Result<Engine, ClientError> {
     let model = resolved.model.clone();
     let dir = data_dir();
     let store = SessionStore::new(dir.join("sessions"));
-    let registry = build_registry();
+    let registry = build_registry(&loaded.config.skills, Some(dir.clone()));
     let mcp = Arc::new(apatracode_mcp::McpManager::new(registry.clone()));
     mcp.connect_servers(&loaded.config.mcp.servers).await;
     let provider: Arc<dyn Provider> = apatracode_providers::try_from_resolved(&resolved)

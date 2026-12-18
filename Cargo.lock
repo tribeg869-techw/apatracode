@@ -262,6 +262,7 @@ dependencies = [
  "apatracode-mcp",
  "apatracode-protocol",
  "apatracode-providers",
+ "apatracode-skills",
  "apatracode-tools",
  "async-trait",
  "futures-util",
@@ -326,9 +327,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "apatracode-skills"
+version = "0.1.0"
+dependencies = [
+ "apatracode-config",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "apatracode-tools"
 version = "0.1.0"
 dependencies = [
+ "apatracode-config",
+ "apatracode-skills",
  "async-trait",
  "serde",
  "serde_json",

@@ -30,7 +30,14 @@ pub struct App {
 pub enum CliCommand {
     None,
     Compact,
+    Skills,
     Skill { name: String, rest: String },
+    Plan { rest: String },
+    Init { yes: bool },
+    Autocompact(Option<String>),
+    Cost,
+    Doctor,
+    Goal,
     Turn(String),
 }
 
@@ -120,6 +127,35 @@ impl App {
         self.input.clear();
         if text == "/compact" {
             CliCommand::Compact
+        } else if text == "/skills" {
+            CliCommand::Skills
+        } else if let Some(rest) = text.strip_prefix("/plan")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            CliCommand::Plan {
+                rest: rest.trim().to_string(),
+            }
+        } else if let Some(rest) = text.strip_prefix("/init")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            CliCommand::Init {
+                yes: rest.trim() == "yes",
+            }
+        } else if let Some(rest) = text.strip_prefix("/autocompact")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            let arg = rest.trim();
+            CliCommand::Autocompact(if arg.is_empty() {
+                None
+            } else {
+                Some(arg.to_string())
+            })
+        } else if text == "/cost" {
+            CliCommand::Cost
+        } else if text == "/doctor" {
+            CliCommand::Doctor
+        } else if text == "/goal" {
+            CliCommand::Goal
         } else if let Some(rest) = text.strip_prefix("/skill")
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
@@ -251,5 +287,42 @@ mod skill_tests {
                 rest: String::new()
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    fn parse(text: &str) -> CliCommand {
+        let mut app = App::new();
+        app.input = text.into();
+        app.command()
+    }
+
+    #[test]
+    fn slash_commands_parse() {
+        assert_eq!(parse("/skills"), CliCommand::Skills);
+        assert_eq!(
+            parse("/plan fix tests"),
+            CliCommand::Plan {
+                rest: "fix tests".into()
+            }
+        );
+        assert_eq!(parse("/init"), CliCommand::Init { yes: false });
+        assert_eq!(parse("/init yes"), CliCommand::Init { yes: true });
+        assert_eq!(
+            parse("/autocompact 350K"),
+            CliCommand::Autocompact(Some("350K".into()))
+        );
+        assert_eq!(
+            parse("/autocompact default"),
+            CliCommand::Autocompact(Some("default".into()))
+        );
+        assert_eq!(parse("/autocompact"), CliCommand::Autocompact(None));
+        assert_eq!(parse("/cost"), CliCommand::Cost);
+        assert_eq!(parse("/doctor"), CliCommand::Doctor);
+        assert_eq!(parse("/goal"), CliCommand::Goal);
+        assert_eq!(parse("/planning"), CliCommand::Turn("/planning".into()));
     }
 }

@@ -1,0 +1,12 @@
+[package]
+name = "apatracode-skills"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+apatracode-config = { path = "../config" }
+thiserror = "2"

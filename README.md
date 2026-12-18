@@ -130,13 +130,40 @@ Three columns, all animated:
 
 ## Skills
 
-Skills are Markdown instruction packs in `.apatracode/skills/<name>/SKILL.md` inside a workspace
-(and `skills/<name>/SKILL.md` in the data directory for user-wide skills; workspace skills win on
-name clashes). Optional frontmatter sets `name`, `description` and `topic`; the body is the skill
-content. In the TUI, skills appear grouped by topic in the welcome panel and `/skill <name>
-[message]` inserts `<skill name="...">…</skill>` followed by your message into the prompt input.
-In the desktop, Settings → Skills lists them grouped by topic and `Use skill` inserts the same
-block at the start of the composer.
+Skills are Markdown instruction packs. Apatra ships six bundled skills
+(`plan`, `review`, `test-driven-development`, `systematic-debugging`, `git`, `simplify-code`),
+loads user skills from `<data_dir>/skills/<name>/SKILL.md`, optional extra directories from
+`skills.paths` (relative to the workspace, later entries win) and workspace skills from
+`.apatracode/skills/<name>/SKILL.md`. Precedence is bundled < user < extra paths < workspace.
+Workspace skills win on name clashes.
+
+`SKILL.md` takes optional frontmatter (`name`, `description`, `topic`); the rest is the skill
+body. Supporting `references/`, `scripts/` and `templates/` files are listed with the skill and
+can be read by the agent through `skill_read`. Skill bodies may use `$ARGUMENTS`, `{{args}}`,
+`$1`–`$9` and validated `@path` markers relative to the workspace.
+
+```jsonc
+"skills": {
+  "paths": ["shared/skills"],       // extra directories, later wins
+  "enable": ["plan", "git"],        // optional allow patterns
+  "disable": ["review-*"],          // wins over enable
+  "autoLoad": ["plan"]              // must exist and be enabled
+}
+```
+
+Agents get three read-only skill tools: `skills_list`, `skill_view` and `skill_read`; disabled
+skills are hidden from them. In the TUI the welcome panel groups enabled skills by topic;
+`/skill <name> [message]` inserts the expanded `<skill name="...">…</skill>` block into the
+prompt input. `/skills` lists enabled skills, `/plan` switches to Spark and inserts the plan
+skill, `/autocompact <tokens|default>` sets a per-chat compaction threshold, `/cost` shows
+estimated context use, `/doctor` runs environment checks and `/init` asks for `/init yes`
+before creating `AGENTS.md`.
+
+On the desktop, Settings → Skills supports search, enabled/source filters, enable/disable
+toggles, multi-select batch enable/disable/delete, preview, raw Markdown editing (editing a
+bundled or extra skill saves a copy in the user/workspace directory) and deletion of user or
+workspace skills. `Use skill` inserts the expanded block into the composer. The composer also
+accepts the slash commands above.
 
 ```markdown
 ---
@@ -144,7 +171,7 @@ name: demo
 description: Short explanation
 topic: Rust
 ---
-Instructions inserted into the prompt.
+Instructions inserted into the prompt. Arguments: $ARGUMENTS
 ```
 
 ## Assets and fonts

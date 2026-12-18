@@ -156,6 +156,10 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::SESSION_SET_MODE
         | rpc::SESSION_SET_PERMISSION
         | rpc::SESSION_COMPACT
+        | rpc::SESSION_SET_AUTOCOMPACT
+        | rpc::SESSION_COST
+        | rpc::WORKSPACE_INIT_AGENTS
+        | rpc::DOCTOR_RUN
         | rpc::CONFIG_GET
         | rpc::CONFIG_SET
         | rpc::PROVIDER_TEST
@@ -166,6 +170,9 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::MCP_RECONNECT
         | rpc::SKILLS_LIST
         | rpc::SKILLS_GET
+        | rpc::SKILLS_SET_ENABLED
+        | rpc::SKILLS_SAVE
+        | rpc::SKILLS_DELETE
         | rpc::SESSION_LATEST
         | rpc::SESSION_LIST
         | rpc::TOOL_CALL
@@ -463,6 +470,182 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 }
             }
         }
+        rpc::SESSION_SET_AUTOCOMPACT => {
+            let session_id = request.params["session_id"].as_str().map(str::to_string);
+            let Some(session_id) = session_id else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let tokens = match request.params.get("tokens") {
+                None | Some(Value::Null) => None,
+                Some(value) => match value.as_u64() {
+                    Some(tokens) if tokens > 0 => Some(tokens as u32),
+                    _ => {
+                        return write_line(
+                            writer,
+                            &Response::error(
+                                Some(id),
+                                -32602,
+                                "`tokens` must be a positive integer or null",
+                            ),
+                        )
+                        .await;
+                    }
+                },
+            };
+            let result = engine.lock().await.set_autocompact(&session_id, tokens);
+            match result {
+                Ok(()) => {
+                    write_line(writer, &Response::ok(id, json!({ "tokens": tokens }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_COST => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            match engine.lock().await.session_cost(&session_id) {
+                Ok((tokens, window, messages)) => {
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            id,
+                            json!({
+                                "tokens": tokens,
+                                "context_window": window,
+                                "messages": messages,
+                                "estimated": true,
+                            }),
+                        ),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::WORKSPACE_INIT_AGENTS => {
+            let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
+                    .await;
+            };
+            let path = Path::new(&cwd);
+            if !path.is_dir() {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "workspace is not a directory"),
+                )
+                .await;
+            }
+            let file = path.join("AGENTS.md");
+            if file.exists() {
+                write_line(
+                    writer,
+                    &Response::ok(id, json!({ "created": false, "existed": true })),
+                )
+                .await?;
+            } else {
+                let template = "# Project instructions\n\nDescribe how agents should work in this repository: layout, commands, conventions and checks.\n";
+                match std::fs::write(&file, template) {
+                    Ok(()) => {
+                        write_line(
+                            writer,
+                            &Response::ok(id, json!({ "created": true, "existed": false })),
+                        )
+                        .await?;
+                    }
+                    Err(err) => {
+                        write_line(writer, &Response::error(Some(id), -32000, err.to_string()))
+                            .await?;
+                    }
+                }
+            }
+        }
+        rpc::DOCTOR_RUN => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let guard = engine.lock().await;
+            let state = guard.config_state().clone();
+            let data_dir = state.data_dir();
+            let resolved = apatracode_config::resolve_model(&state.config, &state.credentials);
+            let mut checks: Vec<Value> = Vec::new();
+            let config_exists =
+                state.config_path.as_os_str().is_empty() || state.config_path.exists();
+            checks.push(json!({
+                "name": "config",
+                "ok": config_exists,
+                "detail": if state.config_path.as_os_str().is_empty() { "using defaults".to_string() } else if config_exists { format!("loaded {}", state.config_path.display()) } else { format!("missing {}", state.config_path.display()) }
+            }));
+            let keys = state.credentials.keys.len();
+            checks.push(json!({
+                "name": "credentials",
+                "ok": true,
+                "detail": format!("{keys} stored key(s)")
+            }));
+            checks.push(json!({
+                "name": "default model",
+                "ok": resolved.is_some(),
+                "detail": resolved.as_ref().map(|r| format!("{}:{}", r.provider_id, r.model)).unwrap_or_else(|| "no model configured".to_string())
+            }));
+            let enabled_providers = state
+                .config
+                .providers
+                .values()
+                .filter(|p| p.enabled)
+                .count();
+            checks.push(json!({
+                "name": "providers",
+                "ok": enabled_providers > 0,
+                "detail": format!("{enabled_providers} enabled provider(s)")
+            }));
+            let mut mcp_total = 0;
+            let mut mcp_connected = 0;
+            for status in guard.mcp().list() {
+                mcp_total += 1;
+                if status.connected {
+                    mcp_connected += 1;
+                }
+            }
+            checks.push(json!({
+                "name": "MCP",
+                "ok": mcp_connected == mcp_total,
+                "detail": format!("{mcp_connected}/{mcp_total} server(s) connected")
+            }));
+            checks.push(json!({
+                "name": "tools",
+                "ok": !guard.tool_specs().is_empty(),
+                "detail": format!("{} tool(s)", guard.tool_specs().len())
+            }));
+            if let Some(cwd) = cwd {
+                let path = Path::new(&cwd);
+                let exists = path.is_dir();
+                let detail = if exists {
+                    match crate::skills::discover(path, data_dir.as_deref(), &state.config.skills) {
+                        Ok(skills) => format!("{} skill(s) available", skills.len()),
+                        Err(err) => format!("skills error: {err}"),
+                    }
+                } else {
+                    "workspace is not a directory".to_string()
+                };
+                let skills_ok = exists
+                    && crate::skills::discover(path, data_dir.as_deref(), &state.config.skills)
+                        .is_ok();
+                checks.push(
+                    json!({"name": "workspace", "ok": exists && skills_ok, "detail": detail}),
+                );
+            }
+            write_line(writer, &Response::ok(id, json!({ "checks": checks }))).await?;
+        }
         rpc::CONFIG_GET => {
             let state = engine.lock().await.config_state().sanitized();
             write_line(writer, &Response::ok(id, state)).await?;
@@ -652,19 +835,34 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
                     .await;
             };
-            let data_dir = engine.lock().await.config_state().data_dir();
-            let skills = crate::skills::list_skills(Path::new(&cwd), data_dir.as_deref());
-            let items: Vec<Value> = skills
-                .into_iter()
-                .map(|skill| {
-                    json!({
-                        "name": skill.name,
-                        "description": skill.description,
-                        "topic": skill.topic,
-                    })
-                })
-                .collect();
-            write_line(writer, &Response::ok(id, json!({ "skills": items }))).await?;
+            let (data_dir, skills_config) = {
+                let guard = engine.lock().await;
+                (
+                    guard.config_state().data_dir(),
+                    guard.config_state().config.skills.clone(),
+                )
+            };
+            match crate::skills::discover(Path::new(&cwd), data_dir.as_deref(), &skills_config) {
+                Ok(skills) => {
+                    let items: Vec<Value> = skills
+                        .into_iter()
+                        .map(|skill| {
+                            json!({
+                                "name": skill.name,
+                                "description": skill.description,
+                                "topic": skill.topic,
+                                "source": skill.source.as_str(),
+                                "enabled": skill.enabled,
+                                "files": skill.files,
+                            })
+                        })
+                        .collect();
+                    write_line(writer, &Response::ok(id, json!({ "skills": items }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
         }
         rpc::SKILLS_GET => {
             let cwd = request.params["cwd"].as_str().map(str::to_string);
@@ -676,9 +874,15 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 )
                 .await;
             };
-            let data_dir = engine.lock().await.config_state().data_dir();
-            match crate::skills::get_skill(Path::new(&cwd), data_dir.as_deref(), &name) {
-                Some(skill) => {
+            let (data_dir, skills_config) = {
+                let guard = engine.lock().await;
+                (
+                    guard.config_state().data_dir(),
+                    guard.config_state().config.skills.clone(),
+                )
+            };
+            match crate::skills::get(Path::new(&cwd), data_dir.as_deref(), &skills_config, &name) {
+                Ok(Some(skill)) => {
                     write_line(
                         writer,
                         &Response::ok(
@@ -688,17 +892,202 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                                 "description": skill.description,
                                 "topic": skill.topic,
                                 "content": skill.content,
+                                "source": skill.source.as_str(),
+                                "enabled": skill.enabled,
+                                "files": skill.files,
                             }),
                         ),
                     )
                     .await?;
                 }
-                None => {
+                Ok(None) => {
                     write_line(
                         writer,
                         &Response::error(Some(id), -32000, format!("unknown skill `{name}`")),
                     )
                     .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SKILLS_SET_ENABLED => {
+            let name = request.params["name"].as_str().map(str::to_string);
+            let enabled = request.params["enabled"].as_bool();
+            let (Some(name), Some(enabled)) = (name, enabled) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `name` or `enabled`"),
+                )
+                .await;
+            };
+            let mut guard = engine.lock().await;
+            if enabled {
+                guard
+                    .config_state_mut()
+                    .config
+                    .skills
+                    .disable
+                    .retain(|entry| entry != &name);
+            } else if !guard
+                .config_state()
+                .config
+                .skills
+                .disable
+                .iter()
+                .any(|entry| entry == &name)
+            {
+                guard
+                    .config_state_mut()
+                    .config
+                    .skills
+                    .disable
+                    .push(name.clone());
+            }
+            match guard.config_state().persist() {
+                Ok(()) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "name": name, "enabled": enabled })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SKILLS_SAVE => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let name = request.params["name"].as_str().map(str::to_string);
+            let content = request.params["content"].as_str().map(str::to_string);
+            let (Some(cwd), Some(name), Some(content)) = (cwd, name, content) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `cwd`, `name` or `content`"),
+                )
+                .await;
+            };
+            let (data_dir, skills_config) = {
+                let guard = engine.lock().await;
+                (
+                    guard.config_state().data_dir(),
+                    guard.config_state().config.skills.clone(),
+                )
+            };
+            let cwd_path = Path::new(&cwd);
+            let existing = crate::skills::get(cwd_path, data_dir.as_deref(), &skills_config, &name)
+                .ok()
+                .flatten();
+            let target_dir = match &existing {
+                Some(skill) if skill.source == crate::skills::SkillSource::Workspace => {
+                    skill.root.clone()
+                }
+                Some(skill) if skill.source == crate::skills::SkillSource::User => {
+                    skill.root.clone()
+                }
+                Some(skill) if skill.source == crate::skills::SkillSource::Extra => Some(
+                    cwd_path
+                        .join(".apatracode")
+                        .join("skills")
+                        .join(safe_dir_name(&name)),
+                ),
+                _ => data_dir
+                    .as_ref()
+                    .map(|dir| dir.join("skills").join(safe_dir_name(&name))),
+            };
+            let Some(target_dir) = target_dir else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "no writable skills directory"),
+                )
+                .await;
+            };
+            let result = (|| -> Result<(), String> {
+                if content.len() > 512 * 1024 {
+                    return Err("skill content is too large".into());
+                }
+                std::fs::create_dir_all(&target_dir).map_err(|error| error.to_string())?;
+                std::fs::write(target_dir.join("SKILL.md"), &content)
+                    .map_err(|error| error.to_string())
+            })();
+            match result {
+                Ok(()) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "name": name, "saved": true })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::SKILLS_DELETE => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let name = request.params["name"].as_str().map(str::to_string);
+            let (Some(cwd), Some(name)) = (cwd, name) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `cwd` or `name`"),
+                )
+                .await;
+            };
+            let (data_dir, skills_config) = {
+                let guard = engine.lock().await;
+                (
+                    guard.config_state().data_dir(),
+                    guard.config_state().config.skills.clone(),
+                )
+            };
+            match crate::skills::get(Path::new(&cwd), data_dir.as_deref(), &skills_config, &name) {
+                Ok(Some(skill))
+                    if matches!(
+                        skill.source,
+                        crate::skills::SkillSource::User | crate::skills::SkillSource::Workspace
+                    ) =>
+                {
+                    let result = match &skill.root {
+                        Some(root) => {
+                            std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+                        }
+                        None => Err("skill has no directory".to_string()),
+                    };
+                    match result {
+                        Ok(()) => {
+                            write_line(
+                                writer,
+                                &Response::ok(id, json!({ "name": name, "deleted": true })),
+                            )
+                            .await?;
+                        }
+                        Err(err) => {
+                            write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                        }
+                    }
+                }
+                Ok(Some(_)) => {
+                    write_line(
+                        writer,
+                        &Response::error(
+                            Some(id),
+                            -32000,
+                            "only user and workspace skills can be deleted",
+                        ),
+                    )
+                    .await?;
+                }
+                Ok(None) => {
+                    write_line(
+                        writer,
+                        &Response::error(Some(id), -32000, format!("unknown skill `{name}`")),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
                 }
             }
         }
@@ -730,4 +1119,23 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
         }
     }
     Ok(())
+}
+
+fn safe_dir_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('.').to_string();
+    if cleaned.is_empty() {
+        "skill".to_string()
+    } else {
+        cleaned
+    }
 }

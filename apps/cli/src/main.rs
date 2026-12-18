@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use apatracode_cli::app::{App, Block, CliCommand};
@@ -365,6 +366,9 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
         && let Some(items) = value["skills"].as_array()
     {
         for item in items {
+            if item["enabled"].as_bool() == Some(false) {
+                continue;
+            }
             let Some(name) = item["name"].as_str() else {
                 continue;
             };
@@ -539,10 +543,61 @@ async fn tui_loop(
                                         }
                                     }
                                 }
+                                CliCommand::Skills => {
+                                    match engine
+                                        .request(rpc::SKILLS_LIST, json!({"cwd": cwd}))
+                                        .await
+                                    {
+                                        Ok(result) => {
+                                            let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+                                            if let Some(items) = result["skills"].as_array() {
+                                                for item in items {
+                                                    if item["enabled"].as_bool() == Some(false) {
+                                                        continue;
+                                                    }
+                                                    let Some(name) = item["name"].as_str() else {
+                                                        continue;
+                                                    };
+                                                    let topic = item["topic"]
+                                                        .as_str()
+                                                        .unwrap_or("General")
+                                                        .to_string();
+                                                    match groups
+                                                        .iter_mut()
+                                                        .find(|(t, _)| *t == topic)
+                                                    {
+                                                        Some((_, names)) => {
+                                                            names.push(name.to_string())
+                                                        }
+                                                        None => groups
+                                                            .push((topic, vec![name.to_string()])),
+                                                    }
+                                                }
+                                            }
+                                            if groups.is_empty() {
+                                                app.transcript.push(Block::Notice(t("No skills found")));
+                                            } else {
+                                                for (topic, names) in groups {
+                                                    app.transcript.push(Block::Notice(format!(
+                                                        "{topic}: {}",
+                                                        names.join(", ")
+                                                    )));
+                                                }
+                                            }
+                                        }
+                                        Err(err) => {
+                                            app.transcript.push(Block::Notice(format!(
+                                                "{}: {err}",
+                                                t("error")
+                                            )));
+                                        }
+                                    }
+                                }
                                 CliCommand::Skill { name, rest } => {
                                     if name.is_empty() {
-                                        app.transcript
-                                            .push(Block::Notice(t("Use: /skill <name> [message]")));
+                                        app.transcript.push(Block::Notice(t(
+                                            "Use: /skill <name> [message]",
+                                        )));
                                     } else {
                                         match engine
                                             .request(
@@ -552,17 +607,37 @@ async fn tui_loop(
                                             .await
                                         {
                                             Ok(result) => {
-                                                let content = result["content"]
-                                                    .as_str()
-                                                    .unwrap_or_default();
-                                                let block = format!(
-                                                    "<skill name=\"{name}\">\n{content}\n</skill>"
-                                                );
-                                                app.input = if rest.is_empty() {
-                                                    format!("{block}\n\n")
+                                                if result["enabled"].as_bool() == Some(false) {
+                                                    app.transcript
+                                                        .push(Block::Notice(t("Skill is disabled")));
                                                 } else {
-                                                    format!("{block}\n\n{rest}")
-                                                };
+                                                    let content = result["content"]
+                                                        .as_str()
+                                                        .unwrap_or_default();
+                                                    match apatracode_core::skills::expand_skill_body(
+                                                        content,
+                                                        &rest,
+                                                        Path::new(cwd),
+                                                    ) {
+                                                        Ok(expanded) => {
+                                                            let block = format!(
+                                                                "<skill name=\"{name}\">\n{expanded}\n</skill>"
+                                                            );
+                                                            let append_rest = !rest.is_empty()
+                                                                && !apatracode_core::skills::has_arguments(content);
+                                                            app.input = if append_rest {
+                                                                format!("{block}\n\n{rest}")
+                                                            } else {
+                                                                format!("{block}\n\n")
+                                                            };
+                                                        }
+                                                        Err(err) => {
+                                                            app.transcript.push(Block::Notice(
+                                                                format!("{}: {err}", t("error")),
+                                                            ));
+                                                        }
+                                                    }
+                                                }
                                             }
                                             Err(err) => {
                                                 app.transcript.push(Block::Notice(format!(
@@ -572,6 +647,217 @@ async fn tui_loop(
                                             }
                                         }
                                     }
+                                }
+                                CliCommand::Plan { rest } => {
+                                    if session_id.is_empty() {
+                                        app.transcript
+                                            .push(Block::Notice(t("Session is not ready")));
+                                    } else {
+                                        match engine
+                                            .request(
+                                                rpc::SESSION_SET_MODE,
+                                                json!({"session_id": session_id, "mode": "spark"}),
+                                            )
+                                            .await
+                                        {
+                                            Ok(_) => {
+                                                app.mode = "spark".to_string();
+                                                match engine
+                                                    .request(
+                                                        rpc::SKILLS_GET,
+                                                        json!({"cwd": cwd, "name": "plan"}),
+                                                    )
+                                                    .await
+                                                {
+                                                    Ok(result)
+                                                        if result["enabled"].as_bool() != Some(false) =>
+                                                    {
+                                                        let content = result["content"]
+                                                            .as_str()
+                                                            .unwrap_or_default();
+                                                        let expanded = apatracode_core::skills::expand_skill_body(
+                                                            content,
+                                                            &rest,
+                                                            Path::new(cwd),
+                                                        )
+                                                        .unwrap_or_else(|_| content.to_string());
+                                                        let block = format!(
+                                                            "<skill name=\"plan\">\n{expanded}\n</skill>"
+                                                        );
+                                                        app.input = if rest.is_empty() {
+                                                            format!("{block}\n\n")
+                                                        } else {
+                                                            format!("{block}\n\n{rest}")
+                                                        };
+                                                        app.transcript.push(Block::Notice(t(
+                                                            "Plan mode enabled; plan skill inserted",
+                                                        )));
+                                                    }
+                                                    _ => {
+                                                        app.transcript.push(Block::Notice(t(
+                                                            "Plan mode enabled; plan skill inserted",
+                                                        )));
+                                                    }
+                                                }
+                                            }
+                                            Err(err) => {
+                                                app.transcript.push(Block::Notice(format!(
+                                                    "{}: {err}",
+                                                    t("error")
+                                                )));
+                                            }
+                                        }
+                                    }
+                                }
+                                CliCommand::Init { yes } => {
+                                    if !yes {
+                                        app.transcript.push(Block::Notice(t(
+                                            "Run /init yes to create AGENTS.md",
+                                        )));
+                                    } else {
+                                        match engine
+                                            .request(
+                                                rpc::WORKSPACE_INIT_AGENTS,
+                                                json!({"cwd": cwd}),
+                                            )
+                                            .await
+                                        {
+                                            Ok(result) => {
+                                                let message = if result["created"].as_bool()
+                                                    == Some(true)
+                                                {
+                                                    t("AGENTS.md created")
+                                                } else {
+                                                    t("AGENTS.md already exists")
+                                                };
+                                                app.transcript.push(Block::Notice(message));
+                                            }
+                                            Err(err) => {
+                                                app.transcript.push(Block::Notice(format!(
+                                                    "{}: {err}",
+                                                    t("error")
+                                                )));
+                                            }
+                                        }
+                                    }
+                                }
+                                CliCommand::Autocompact(arg) => {
+                                    if session_id.is_empty() {
+                                        app.transcript
+                                            .push(Block::Notice(t("Session is not ready")));
+                                    } else {
+                                        let tokens = match arg.as_deref() {
+                                            None => {
+                                                app.transcript.push(Block::Notice(t(
+                                                    "Autocompact usage: /autocompact <tokens|default>",
+                                                )));
+                                                continue;
+                                            }
+                                            Some("default") => None,
+                                            Some(value) => match parse_context_tokens(value) {
+                                                Some(tokens) => Some(tokens),
+                                                None => {
+                                                    app.transcript.push(Block::Notice(t(
+                                                        "Autocompact usage: /autocompact <tokens|default>",
+                                                    )));
+                                                    continue;
+                                                }
+                                            },
+                                        };
+                                        match engine
+                                            .request(
+                                                rpc::SESSION_SET_AUTOCOMPACT,
+                                                json!({"session_id": session_id, "tokens": tokens}),
+                                            )
+                                            .await
+                                        {
+                                            Ok(_) => {
+                                                let message = match tokens {
+                                                    Some(value) => format!(
+                                                        "{}: {value} {}",
+                                                        t("Autocompact threshold set"),
+                                                        t("Tokens")
+                                                    ),
+                                                    None => t("Autocompact default"),
+                                                };
+                                                app.transcript.push(Block::Notice(message));
+                                            }
+                                            Err(err) => {
+                                                app.transcript.push(Block::Notice(format!(
+                                                    "{}: {err}",
+                                                    t("error")
+                                                )));
+                                            }
+                                        }
+                                    }
+                                }
+                                CliCommand::Cost => {
+                                    if session_id.is_empty() {
+                                        app.transcript
+                                            .push(Block::Notice(t("Session is not ready")));
+                                    } else {
+                                        match engine
+                                            .request(
+                                                rpc::SESSION_COST,
+                                                json!({"session_id": session_id}),
+                                            )
+                                            .await
+                                        {
+                                            Ok(result) => {
+                                                let tokens =
+                                                    result["tokens"].as_u64().unwrap_or(0);
+                                                let window = result["context_window"]
+                                                    .as_u64()
+                                                    .unwrap_or(0);
+                                                let messages =
+                                                    result["messages"].as_u64().unwrap_or(0);
+                                                app.transcript.push(Block::Notice(format!(
+                                                    "{}: {tokens} / {window} {} · {messages} {}",
+                                                    t("Context"),
+                                                    t("tokens"),
+                                                    t("messages")
+                                                )));
+                                            }
+                                            Err(err) => {
+                                                app.transcript.push(Block::Notice(format!(
+                                                    "{}: {err}",
+                                                    t("error")
+                                                )));
+                                            }
+                                        }
+                                    }
+                                }
+                                CliCommand::Doctor => {
+                                    match engine
+                                        .request(rpc::DOCTOR_RUN, json!({"cwd": cwd}))
+                                        .await
+                                    {
+                                        Ok(result) => {
+                                            if let Some(checks) = result["checks"].as_array() {
+                                                for check in checks {
+                                                    let name =
+                                                        check["name"].as_str().unwrap_or("");
+                                                    let ok = check["ok"].as_bool().unwrap_or(false);
+                                                    let detail =
+                                                        check["detail"].as_str().unwrap_or("");
+                                                    app.transcript.push(Block::Notice(format!(
+                                                        "{name}: {} — {detail}",
+                                                        if ok { t("ok") } else { t("error") }
+                                                    )));
+                                                }
+                                            }
+                                        }
+                                        Err(err) => {
+                                            app.transcript.push(Block::Notice(format!(
+                                                "{}: {err}",
+                                                t("error")
+                                            )));
+                                        }
+                                    }
+                                }
+                                CliCommand::Goal => {
+                                    app.transcript
+                                        .push(Block::Notice(t("Goal tracking is not available yet")));
                                 }
                                 CliCommand::Turn(prompt) => {
                             match engine
@@ -942,4 +1228,37 @@ fn draw_statusline(
 fn spinner(tick: u64) -> &'static str {
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     FRAMES[(tick as usize) % FRAMES.len()]
+}
+
+fn parse_context_tokens(input: &str) -> Option<u32> {
+    let text = input.trim().to_ascii_uppercase();
+    let (number, multiplier) = if let Some(number) = text.strip_suffix('K') {
+        (number, 1_000u64)
+    } else if let Some(number) = text.strip_suffix('M') {
+        (number, 1_000_000u64)
+    } else {
+        (text.as_str(), 1u64)
+    };
+    let value: u64 = number.trim().parse().ok()?;
+    let tokens = value.checked_mul(multiplier)?;
+    if tokens == 0 || tokens > u32::MAX as u64 {
+        None
+    } else {
+        Some(tokens as u32)
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::parse_context_tokens;
+
+    #[test]
+    fn parses_token_limits() {
+        assert_eq!(parse_context_tokens("350K"), Some(350_000));
+        assert_eq!(parse_context_tokens("1m"), Some(1_000_000));
+        assert_eq!(parse_context_tokens("4096"), Some(4096));
+        assert_eq!(parse_context_tokens("0"), None);
+        assert_eq!(parse_context_tokens("abc"), None);
+        assert_eq!(parse_context_tokens(""), None);
+    }
 }

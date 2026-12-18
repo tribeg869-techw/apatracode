@@ -2,11 +2,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use apatracode_tools::{EditFile, Grep, ListFiles, ReadFile, Registry, Risk, RunCommand, Tool, WriteFile};
+use apatracode_tools::{
+    EditFile, Grep, ListFiles, ReadFile, Registry, Risk, RunCommand, Tool, WriteFile,
+};
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("apatracode-tools-{tag}-{}-{nanos}", std::process::id()));
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "apatracode-tools-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -39,10 +47,12 @@ async fn rejects_paths_outside_cwd() {
 #[tokio::test]
 async fn missing_file_is_an_error() {
     let dir = temp_dir("missing");
-    assert!(ReadFile
-        .execute(serde_json::json!({"path": "missing.rs"}), &dir)
-        .await
-        .is_err());
+    assert!(
+        ReadFile
+            .execute(serde_json::json!({"path": "missing.rs"}), &dir)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -60,7 +70,8 @@ async fn limit_truncates_and_notes_it() {
     assert!(out.content.contains("line 10"));
     assert!(out.content.contains("line 19"));
     assert!(
-        out.content.ends_with("… truncated (showing 10 of 5000 lines)"),
+        out.content
+            .ends_with("… truncated (showing 10 of 5000 lines)"),
         "got: {}",
         out.content
     );
@@ -71,7 +82,10 @@ fn registry_exposes_read_file_with_read_risk() {
     let registry = Registry::new();
     registry.register(Arc::new(ReadFile));
     let specs = registry.specs();
-    let spec = specs.iter().find(|spec| spec.id == "read_file").expect("read_file spec");
+    let spec = specs
+        .iter()
+        .find(|spec| spec.id == "read_file")
+        .expect("read_file spec");
     assert_eq!(spec.risk, Risk::Read);
     assert!(registry.get("read_file").is_some());
     assert!(registry.get("nope").is_none());
@@ -79,7 +93,10 @@ fn registry_exposes_read_file_with_read_risk() {
 
 #[test]
 fn diff_is_empty_for_equal_inputs() {
-    assert_eq!(apatracode_tools::diff::unified_diff("f.rs", "a\nb\n", "a\nb\n"), "");
+    assert_eq!(
+        apatracode_tools::diff::unified_diff("f.rs", "a\nb\n", "a\nb\n"),
+        ""
+    );
 }
 
 #[test]
@@ -97,12 +114,22 @@ fn diff_of_a_new_or_deleted_file_only_adds_or_removes() {
     let added = apatracode_tools::diff::unified_diff("new.rs", "", "x\ny\n");
     assert!(added.lines().any(|l| l == "+x"));
     assert!(added.lines().any(|l| l == "+y"));
-    assert!(!added.lines().any(|l| l.starts_with('-') && !l.starts_with("--- ")), "{added}");
+    assert!(
+        !added
+            .lines()
+            .any(|l| l.starts_with('-') && !l.starts_with("--- ")),
+        "{added}"
+    );
 
     let removed = apatracode_tools::diff::unified_diff("old.rs", "x\ny\n", "");
     assert!(removed.lines().any(|l| l == "-x"));
     assert!(removed.lines().any(|l| l == "-y"));
-    assert!(!removed.lines().any(|l| l.starts_with('+') && !l.starts_with("+++ ")), "{removed}");
+    assert!(
+        !removed
+            .lines()
+            .any(|l| l.starts_with('+') && !l.starts_with("+++ ")),
+        "{removed}"
+    );
 }
 
 fn numbered_lines(count: usize) -> Vec<String> {
@@ -133,11 +160,17 @@ fn adjacent_changes_share_one_hunk() {
 async fn write_file_creates_a_new_file() {
     let dir = temp_dir("write-new");
     let out = WriteFile
-        .execute(serde_json::json!({"path": "new.txt", "content": "hello"}), &dir)
+        .execute(
+            serde_json::json!({"path": "new.txt", "content": "hello"}),
+            &dir,
+        )
         .await
         .unwrap();
     assert_eq!(out.content, "wrote 5 bytes to new.txt");
-    assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "hello");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("new.txt")).unwrap(),
+        "hello"
+    );
 }
 
 #[tokio::test]
@@ -160,18 +193,27 @@ async fn write_file_overwrites_and_previews_the_change() {
     let dir = temp_dir("write-preview");
     std::fs::write(dir.join("a.txt"), "old\n").unwrap();
     let preview = WriteFile
-        .preview(&serde_json::json!({"path": "a.txt", "content": "new\n"}), &dir)
+        .preview(
+            &serde_json::json!({"path": "a.txt", "content": "new\n"}),
+            &dir,
+        )
         .expect("diff preview");
     assert!(preview.contains("-old"), "{preview}");
     assert!(preview.contains("+new"), "{preview}");
     WriteFile
-        .execute(serde_json::json!({"path": "a.txt", "content": "new\n"}), &dir)
+        .execute(
+            serde_json::json!({"path": "a.txt", "content": "new\n"}),
+            &dir,
+        )
         .await
         .unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "new\n");
 
     let brand_new = WriteFile
-        .preview(&serde_json::json!({"path": "brand.txt", "content": "x\n"}), &dir)
+        .preview(
+            &serde_json::json!({"path": "brand.txt", "content": "x\n"}),
+            &dir,
+        )
         .expect("preview");
     assert!(brand_new.starts_with("--- a/brand.txt"), "{brand_new}");
 }
@@ -188,7 +230,10 @@ async fn edit_file_replaces_one_occurrence() {
         .await
         .unwrap();
     assert_eq!(out.content, "edited a.txt");
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a\nB\nc\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "a\nB\nc\n"
+    );
 }
 
 #[tokio::test]
@@ -214,20 +259,24 @@ async fn edit_file_handles_ambiguous_and_missing_matches() {
         .unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "y y");
 
-    assert!(EditFile
-        .execute(
-            serde_json::json!({"path": "a.txt", "old_string": "nope", "new_string": "y"}),
-            &dir,
-        )
-        .await
-        .is_err());
-    assert!(EditFile
-        .execute(
-            serde_json::json!({"path": "missing.txt", "old_string": "a", "new_string": "b"}),
-            &dir,
-        )
-        .await
-        .is_err());
+    assert!(
+        EditFile
+            .execute(
+                serde_json::json!({"path": "a.txt", "old_string": "nope", "new_string": "y"}),
+                &dir,
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        EditFile
+            .execute(
+                serde_json::json!({"path": "missing.txt", "old_string": "a", "new_string": "b"}),
+                &dir,
+            )
+            .await
+            .is_err()
+    );
 }
 
 #[cfg(windows)]
@@ -254,7 +303,11 @@ async fn run_command_captures_output_and_status() {
         .execute(serde_json::json!({"command": "exit 3"}), &dir)
         .await
         .unwrap();
-    assert!(failed.content.contains("exit code: 3"), "{}", failed.content);
+    assert!(
+        failed.content.contains("exit code: 3"),
+        "{}",
+        failed.content
+    );
 }
 
 #[tokio::test]
@@ -268,7 +321,11 @@ async fn run_command_times_out_and_kills_the_child() {
         )
         .await
         .unwrap();
-    assert!(out.content.starts_with("timed out after 1s"), "{}", out.content);
+    assert!(
+        out.content.starts_with("timed out after 1s"),
+        "{}",
+        out.content
+    );
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
 }
 
@@ -309,4 +366,84 @@ async fn grep_finds_case_insensitive_matches_with_lines() {
         .await
         .unwrap();
     assert_eq!(out.content, "a.txt:1: Hello World");
+}
+
+#[tokio::test]
+async fn skill_tools_list_view_and_read_without_disabled_skills() {
+    use apatracode_config::SkillsConfig;
+    use apatracode_tools::{SkillCatalog, SkillReadTool, SkillViewTool, SkillsListTool};
+
+    let dir = temp_dir("skills-tools");
+    let skill_dir = dir.join(".apatracode").join("skills").join("demo");
+    std::fs::create_dir_all(skill_dir.join("references")).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo\ndescription: Demo\ntopic: Demo\n---\nDo $ARGUMENTS carefully.",
+    )
+    .unwrap();
+    std::fs::write(
+        skill_dir.join("references").join("ref.md"),
+        "Reference body",
+    )
+    .unwrap();
+
+    let config = SkillsConfig::default();
+    let catalog = SkillCatalog::new(None, config.clone());
+    let listed = SkillsListTool::new(catalog.clone())
+        .execute(serde_json::json!({}), &dir)
+        .await
+        .unwrap();
+    assert!(
+        listed.content.contains("- demo [Demo]: Demo"),
+        "{}",
+        listed.content
+    );
+    assert!(listed.content.contains("plan"));
+
+    let view = SkillViewTool::new(catalog.clone())
+        .execute(serde_json::json!({"name": "demo"}), &dir)
+        .await
+        .unwrap();
+    assert!(view.content.contains("Do $ARGUMENTS carefully."));
+    assert!(view.content.contains("references/ref.md"));
+
+    let read = SkillReadTool::new(catalog.clone())
+        .execute(
+            serde_json::json!({"name": "demo", "file": "references/ref.md"}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.content, "Reference body");
+
+    let escape = SkillReadTool::new(catalog.clone())
+        .execute(
+            serde_json::json!({"name": "demo", "file": "../SKILL.md"}),
+            &dir,
+        )
+        .await;
+    assert!(escape.is_err());
+
+    let disabled_config = SkillsConfig {
+        disable: vec!["demo".into()],
+        ..Default::default()
+    };
+    let disabled = SkillCatalog::new(None, disabled_config);
+    assert!(
+        SkillViewTool::new(disabled.clone())
+            .execute(serde_json::json!({"name": "demo"}), &dir)
+            .await
+            .is_err()
+    );
+    let listed = SkillsListTool::new(disabled)
+        .execute(serde_json::json!({}), &dir)
+        .await
+        .unwrap();
+    assert!(!listed.content.contains("- demo"));
+    assert!(
+        SkillReadTool::new(SkillCatalog::new(None, config))
+            .spec()
+            .risk
+            == Risk::Read
+    );
 }

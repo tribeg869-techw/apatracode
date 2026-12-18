@@ -978,7 +978,7 @@ async fn tools_list_reports_registered_tools_and_risk() {
 }
 
 #[tokio::test]
-async fn skills_list_and_get_rpc() {
+async fn skills_list_get_save_toggle_and_delete_rpc() {
     let dir = temp_dir("rpc-skills");
     let skill_file = dir
         .join(".apatracode")
@@ -1011,13 +1011,18 @@ async fn skills_list_and_get_rpc() {
     )
     .await;
     let response = read_value(&mut r).await;
-    assert_eq!(
-        response["result"]["skills"][0]["name"], "demo",
-        "{response}"
-    );
-    assert_eq!(
-        response["result"]["skills"][0]["topic"], "Rust",
-        "{response}"
+    let skills = response["result"]["skills"].as_array().expect("skills");
+    let demo = skills
+        .iter()
+        .find(|s| s["name"] == "demo")
+        .expect("demo skill");
+    assert_eq!(demo["topic"], "Rust", "{response}");
+    assert_eq!(demo["source"], "workspace");
+    assert_eq!(demo["enabled"], true);
+    assert!(
+        skills
+            .iter()
+            .any(|s| s["name"] == "plan" && s["source"] == "bundled")
     );
 
     send(
@@ -1038,4 +1043,145 @@ async fn skills_list_and_get_rpc() {
     .await;
     let response = read_value(&mut r).await;
     assert_eq!(response["error"]["code"], -32000, "{response}");
+
+    // Disable demo, verify config persisted and list shows disabled.
+    send(
+        &mut w,
+        json!({"id": 5, "method": "skills/set_enabled", "params": {"name": "demo", "enabled": false}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["enabled"], false, "{response}");
+    let loaded = apatracode_config::load(&dir).unwrap();
+    assert!(loaded.config.skills.disable.contains(&"demo".to_string()));
+    send(
+        &mut w,
+        json!({"id": 6, "method": "skills/list", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let demo = response["result"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "demo")
+        .unwrap();
+    assert_eq!(demo["enabled"], false);
+
+    // Save edits the workspace skill in place.
+    send(
+        &mut w,
+        json!({"id": 7, "method": "skills/save", "params": {"cwd": dir, "name": "demo", "content": "---\nname: demo\ndescription: Edited\ntopic: Rust\n---\nNew body"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["saved"], true, "{response}");
+    assert!(
+        std::fs::read_to_string(&skill_file)
+            .unwrap()
+            .contains("New body")
+    );
+
+    // Delete removes the workspace skill directory.
+    send(
+        &mut w,
+        json!({"id": 8, "method": "skills/delete", "params": {"cwd": dir, "name": "demo"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["deleted"], true, "{response}");
+    assert!(!skill_file.exists());
+
+    // Deleting a bundled skill is refused.
+    send(
+        &mut w,
+        json!({"id": 9, "method": "skills/delete", "params": {"cwd": dir, "name": "plan"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("only user and workspace"),
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn doctor_cost_autocompact_and_init_agents_rpc() {
+    let dir = temp_dir("rpc-doctor");
+    let mut state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:test".into());
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &dir).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "session/set_autocompact", "params": {"session_id": session_id, "tokens": 350000}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["tokens"], 350000, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "session/set_autocompact", "params": {"session_id": session_id, "tokens": null}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["result"]["tokens"].is_null(), "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "session/cost", "params": {"session_id": session_id}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["estimated"], true, "{response}");
+    assert_eq!(response["result"]["messages"], 0, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "doctor/run", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let checks = response["result"]["checks"].as_array().expect("checks");
+    let names: Vec<&str> = checks.iter().filter_map(|c| c["name"].as_str()).collect();
+    assert!(names.contains(&"config"), "{response}");
+    assert!(names.contains(&"default model"), "{response}");
+    assert!(names.contains(&"workspace"), "{response}");
+    assert!(
+        !response.to_string().contains("sk-"),
+        "doctor must not leak keys"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "workspace/init_agents", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["created"], true, "{response}");
+    assert!(dir.join("AGENTS.md").exists());
+    send(
+        &mut w,
+        json!({"id": 7, "method": "workspace/init_agents", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["created"], false, "{response}");
+    assert_eq!(response["result"]["existed"], true, "{response}");
 }

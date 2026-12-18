@@ -67,7 +67,17 @@ enum RespKind {
     McpAction,
     ProviderTest,
     Compact,
-    SkillGet { name: String },
+    SkillInsert { name: String, rest: String },
+    SkillsList,
+    SkillPreview { name: String },
+    SkillEdit { name: String },
+    SkillToggle { name: String, enabled: bool },
+    SkillSaved,
+    SkillDeleted,
+    Cost,
+    Doctor,
+    WorkspaceInit,
+    Autocompact,
 }
 
 enum Msg {
@@ -76,6 +86,24 @@ enum Msg {
         kind: RespKind,
         result: Result<Value, String>,
     },
+}
+
+fn parse_token_limit(input: &str) -> Option<u32> {
+    let text = input.trim().to_ascii_uppercase();
+    let (number, multiplier) = if let Some(number) = text.strip_suffix('K') {
+        (number, 1_000u64)
+    } else if let Some(number) = text.strip_suffix('M') {
+        (number, 1_000_000u64)
+    } else {
+        (text.as_str(), 1u64)
+    };
+    let value: u64 = number.trim().parse().ok()?;
+    let tokens = value.checked_mul(multiplier)?;
+    if tokens == 0 || tokens > u32::MAX as u64 {
+        None
+    } else {
+        Some(tokens as u32)
+    }
 }
 
 fn now_ms() -> u64 {
@@ -391,6 +419,36 @@ impl ApatraApp {
         self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
     }
 
+    fn notice(&mut self, text: impl Into<String>) {
+        self.timeline.cards.push(Card::Notice { text: text.into() });
+    }
+
+    fn insert_skill_block(&mut self, name: &str, content: &str, rest: &str, keep_input: bool) {
+        if content.is_empty() {
+            self.notice(tr("No skills found"));
+            return;
+        }
+        let expanded = apatracode_core::skills::expand_skill_body(
+            content,
+            rest,
+            std::path::Path::new(&self.cwd),
+        )
+        .unwrap_or_else(|_| content.to_string());
+        let block = format!("<skill name=\"{name}\">\n{expanded}\n</skill>");
+        let existing = self.input.trim().to_string();
+        let append_rest = !rest.is_empty() && !apatracode_core::skills::has_arguments(content);
+        let mut next = block;
+        if append_rest {
+            next.push_str("\n\n");
+            next.push_str(rest);
+        }
+        if keep_input && !existing.is_empty() {
+            next.push_str("\n\n");
+            next.push_str(&existing);
+        }
+        self.input = format!("{next}\n\n");
+    }
+
     fn send_prompt(&mut self) {
         if self.running || self.client.is_none() {
             return;
@@ -398,6 +456,126 @@ impl ApatraApp {
         let text = self.input.trim().to_string();
         if text.is_empty() {
             return;
+        }
+        if text.starts_with('/') {
+            let (cmd, rest) = match text.split_once(char::is_whitespace) {
+                Some((cmd, rest)) => (cmd, rest.trim()),
+                None => (text.as_str(), ""),
+            };
+            let session_id = self.session_id.clone();
+            match cmd {
+                "/compact" => {
+                    self.input.clear();
+                    self.request(
+                        RespKind::Compact,
+                        rpc::SESSION_COMPACT,
+                        json!({"session_id": session_id}),
+                    );
+                    return;
+                }
+                "/skills" => {
+                    self.input.clear();
+                    self.settings_open = true;
+                    self.settings.tab = SettingsTab::Skills;
+                    self.request(
+                        RespKind::SkillsList,
+                        rpc::SKILLS_LIST,
+                        json!({"cwd": self.cwd}),
+                    );
+                    return;
+                }
+                "/skill" => {
+                    self.input.clear();
+                    if rest.is_empty() {
+                        self.notice(tr("Use: /skill <name> [message]"));
+                    } else {
+                        let (name, args) = match rest.split_once(char::is_whitespace) {
+                            Some((name, args)) => (name.to_string(), args.trim().to_string()),
+                            None => (rest.to_string(), String::new()),
+                        };
+                        self.request(
+                            RespKind::SkillInsert {
+                                name: name.clone(),
+                                rest: args,
+                            },
+                            rpc::SKILLS_GET,
+                            json!({"cwd": self.cwd, "name": name}),
+                        );
+                    }
+                    return;
+                }
+                "/plan" => {
+                    self.input.clear();
+                    self.mode = "spark".to_string();
+                    self.request(
+                        RespKind::Plain,
+                        rpc::SESSION_SET_MODE,
+                        json!({"session_id": session_id, "mode": "spark"}),
+                    );
+                    self.request(
+                        RespKind::SkillInsert {
+                            name: "plan".to_string(),
+                            rest: rest.to_string(),
+                        },
+                        rpc::SKILLS_GET,
+                        json!({"cwd": self.cwd, "name": "plan"}),
+                    );
+                    self.notice(tr("Plan mode enabled; plan skill inserted"));
+                    return;
+                }
+                "/autocompact" => {
+                    self.input.clear();
+                    let tokens = if rest.is_empty() || rest == "default" {
+                        Some(None)
+                    } else {
+                        parse_token_limit(rest).map(Some)
+                    };
+                    match tokens {
+                        Some(tokens) => {
+                            self.request(
+                                RespKind::Autocompact,
+                                rpc::SESSION_SET_AUTOCOMPACT,
+                                json!({"session_id": session_id, "tokens": tokens}),
+                            );
+                        }
+                        None => self.notice(tr("Autocompact usage: /autocompact <tokens|default>")),
+                    }
+                    return;
+                }
+                "/cost" => {
+                    self.input.clear();
+                    self.request(
+                        RespKind::Cost,
+                        rpc::SESSION_COST,
+                        json!({"session_id": session_id}),
+                    );
+                    return;
+                }
+                "/doctor" => {
+                    self.input.clear();
+                    self.request(RespKind::Doctor, rpc::DOCTOR_RUN, json!({"cwd": self.cwd}));
+                    return;
+                }
+                "/init" => {
+                    self.input.clear();
+                    if rest == "yes" {
+                        self.request(
+                            RespKind::WorkspaceInit,
+                            rpc::WORKSPACE_INIT_AGENTS,
+                            json!({"cwd": self.cwd}),
+                        );
+                    } else {
+                        self.notice(tr("Run /init yes to create AGENTS.md"));
+                    }
+                    return;
+                }
+                "/goal" => {
+                    self.input.clear();
+                    self.notice(tr("Goal tracking is not available yet"));
+                    return;
+                }
+                _ => {}
+            }
         }
         let mut prompt = text.clone();
         for path in self.attached.drain(..) {
@@ -607,20 +785,103 @@ impl ApatraApp {
                     (RespKind::McpAction, Err(err)) => {
                         self.settings.set_test_result(false, err);
                     }
-                    (RespKind::SkillGet { name }, Ok(value)) => {
-                        let content = value["content"].as_str().unwrap_or_default();
-                        let block = format!("<skill name=\"{name}\">\n{content}\n</skill>");
-                        self.input = if self.input.trim().is_empty() {
-                            format!("{block}\n\n")
+                    (RespKind::SkillInsert { name, rest }, Ok(value)) => {
+                        if value["enabled"].as_bool() == Some(false) {
+                            self.notice(tr("Skill is disabled"));
                         } else {
-                            format!("{block}\n\n{}", self.input)
-                        };
-                        self.settings_open = false;
+                            self.insert_skill_block(
+                                &name,
+                                value["content"].as_str().unwrap_or_default(),
+                                &rest,
+                                false,
+                            );
+                        }
                     }
-                    (RespKind::SkillGet { .. }, Err(err)) => {
-                        self.timeline.cards.push(Card::Notice {
-                            text: format!("{}: {err}", tr("error")),
-                        });
+                    (RespKind::SkillsList, Ok(value)) => {
+                        self.settings.apply_skills(&value);
+                    }
+                    (RespKind::SkillPreview { name }, Ok(value)) => {
+                        let content = value["content"].as_str().unwrap_or_default().to_string();
+                        self.settings.skill_preview = Some((name, content));
+                    }
+                    (RespKind::SkillEdit { name }, Ok(value)) => {
+                        self.settings.open_skill_editor(
+                            &name,
+                            value["source"].as_str().unwrap_or("user"),
+                            value["content"].as_str().unwrap_or_default(),
+                        );
+                    }
+                    (RespKind::SkillToggle { name, enabled }, Ok(_)) => {
+                        self.settings.set_skill_enabled_local(&name, enabled);
+                        self.request(
+                            RespKind::SkillsList,
+                            rpc::SKILLS_LIST,
+                            json!({"cwd": self.cwd}),
+                        );
+                    }
+                    (RespKind::SkillSaved, Ok(_)) => {
+                        self.request(
+                            RespKind::SkillsList,
+                            rpc::SKILLS_LIST,
+                            json!({"cwd": self.cwd}),
+                        );
+                    }
+                    (RespKind::SkillDeleted, Ok(_)) => {
+                        self.request(
+                            RespKind::SkillsList,
+                            rpc::SKILLS_LIST,
+                            json!({"cwd": self.cwd}),
+                        );
+                    }
+                    (RespKind::SkillInsert { .. }, Err(err))
+                    | (RespKind::SkillsList, Err(err))
+                    | (RespKind::SkillPreview { .. }, Err(err))
+                    | (RespKind::SkillEdit { .. }, Err(err))
+                    | (RespKind::SkillToggle { .. }, Err(err))
+                    | (RespKind::SkillSaved, Err(err))
+                    | (RespKind::SkillDeleted, Err(err)) => {
+                        self.notice(format!("{}: {err}", tr("error")));
+                    }
+                    (RespKind::Cost, Ok(value)) => {
+                        let tokens = value["tokens"].as_u64().unwrap_or(0);
+                        let window = value["context_window"].as_u64().unwrap_or(0);
+                        let messages = value["messages"].as_u64().unwrap_or(0);
+                        self.notice(format!(
+                            "{}: {tokens} / {window} {} · {messages} {}",
+                            tr("Context"),
+                            tr("tokens"),
+                            tr("messages")
+                        ));
+                    }
+                    (RespKind::Doctor, Ok(value)) => {
+                        if let Some(checks) = value["checks"].as_array() {
+                            for check in checks {
+                                let name = check["name"].as_str().unwrap_or("");
+                                let ok = check["ok"].as_bool().unwrap_or(false);
+                                let detail = check["detail"].as_str().unwrap_or("");
+                                self.notice(format!(
+                                    "{name}: {} — {detail}",
+                                    if ok { tr("ok") } else { tr("error") }
+                                ));
+                            }
+                        }
+                    }
+                    (RespKind::WorkspaceInit, Ok(value)) => {
+                        let text = if value["created"].as_bool() == Some(true) {
+                            tr("AGENTS.md created")
+                        } else {
+                            tr("AGENTS.md already exists")
+                        };
+                        self.notice(text);
+                    }
+                    (RespKind::Autocompact, Ok(_)) => {
+                        self.notice(tr("Autocompact threshold set"));
+                    }
+                    (RespKind::Cost, Err(err))
+                    | (RespKind::Doctor, Err(err))
+                    | (RespKind::WorkspaceInit, Err(err))
+                    | (RespKind::Autocompact, Err(err)) => {
+                        self.notice(format!("{}: {err}", tr("error")));
                     }
                     (RespKind::Sessions, Ok(value)) => self.sidebar.apply_sessions(&value),
                     (RespKind::FilesList, Ok(value)) => {
@@ -1757,6 +2018,142 @@ impl ApatraApp {
         }
     }
 
+    fn skill_preview_modal(&mut self, ctx: &egui::Context) {
+        let Some((name, content)) = self.settings.skill_preview.clone() else {
+            return;
+        };
+        egui::Window::new(format!("{} · {name}", tr("Preview")))
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        let mut text = theme::mono(content, 12.0, text_primary());
+                        text.wrap.max_width = ui.available_width();
+                        ui.label(text);
+                    });
+                ui.separator();
+                if ui.button(tr("Close")).clicked() {
+                    self.settings.skill_preview = None;
+                }
+            });
+    }
+
+    fn skill_edit_modal(&mut self, ctx: &egui::Context) {
+        if self.settings.skill_editor.is_none() {
+            return;
+        }
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new(tr("Edit skill"))
+            .collapsible(false)
+            .resizable(true)
+            .default_width(640.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                if let Some(editor) = &mut self.settings.skill_editor {
+                    ui.label(theme::text(
+                        format!("{} · {}", editor.name, editor.source),
+                        11.0,
+                        text_secondary(),
+                    ));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut editor.content)
+                            .code_editor()
+                            .desired_rows(18)
+                            .desired_width(610.0),
+                    );
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        save = ui.button(tr("Save")).clicked();
+                        cancel = ui.button(tr("Cancel")).clicked();
+                    });
+                }
+            });
+        if save {
+            if let Some((name, content)) = self.settings.save_skill_editor() {
+                self.request(
+                    RespKind::SkillSaved,
+                    rpc::SKILLS_SAVE,
+                    json!({"cwd": self.cwd, "name": name, "content": content}),
+                );
+            }
+        }
+        if cancel {
+            self.settings.skill_editor = None;
+        }
+    }
+
+    fn skill_delete_modal(&mut self, ctx: &egui::Context) {
+        if let Some(name) = self.settings.skill_delete_confirm.clone() {
+            let mut confirm = false;
+            let mut cancel = false;
+            egui::Window::new(tr("Delete skill"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(theme::text(
+                        format!("{}: {name}", tr("This removes the skill from disk.")),
+                        12.0,
+                        text_primary(),
+                    ));
+                    ui.horizontal(|ui| {
+                        confirm = ui.button(tr("Delete")).clicked();
+                        cancel = ui.button(tr("Cancel")).clicked();
+                    });
+                });
+            if confirm {
+                self.settings.skill_delete_confirm = None;
+                self.request(
+                    RespKind::SkillDeleted,
+                    rpc::SKILLS_DELETE,
+                    json!({"cwd": self.cwd, "name": name}),
+                );
+            }
+            if cancel {
+                self.settings.skill_delete_confirm = None;
+            }
+        }
+        if self.settings.skills_batch_delete_confirm {
+            let names = self.settings.selected_skills();
+            let mut confirm = false;
+            let mut cancel = false;
+            egui::Window::new(tr("Delete selected skills?"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(theme::text(
+                        format!("{} {}", names.len(), tr("selected")),
+                        12.0,
+                        text_primary(),
+                    ));
+                    ui.horizontal(|ui| {
+                        confirm = ui.button(tr("Delete")).clicked();
+                        cancel = ui.button(tr("Cancel")).clicked();
+                    });
+                });
+            if confirm {
+                self.settings.skills_batch_delete_confirm = false;
+                for name in names {
+                    self.request(
+                        RespKind::SkillDeleted,
+                        rpc::SKILLS_DELETE,
+                        json!({"cwd": self.cwd, "name": name}),
+                    );
+                }
+                self.settings.skill_selected.clear();
+            }
+            if cancel {
+                self.settings.skills_batch_delete_confirm = false;
+            }
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_open;
         let mut server_save: Option<(String, Value)> = None;
@@ -1772,6 +2169,11 @@ impl ApatraApp {
         let mut save_compaction = false;
         let mut compact_now = false;
         let mut use_skill: Option<String> = None;
+        let mut preview_skill: Option<String> = None;
+        let mut edit_skill: Option<String> = None;
+        let mut toggle_skill: Option<(String, bool)> = None;
+        let mut delete_skill: Option<String> = None;
+        let mut batch_enable: Option<bool> = None;
         let mut new_theme: Option<&'static str> = None;
         let mut new_permission: Option<String> = None;
         let mut new_language: Option<&'static str> = None;
@@ -1946,7 +2348,90 @@ impl ApatraApp {
                     }
                     SettingsTab::Skills => {
                         ui.label(theme::bold(tr("Skills"), 13.0, text_primary()));
-                        let groups = self.settings.skills_by_topic();
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.settings.skills_search)
+                                    .hint_text(tr("Search skills"))
+                                    .desired_width(170.0),
+                            );
+                            egui::ComboBox::from_id_salt("skills_enabled_filter")
+                                .selected_text(match self.settings.skills_enabled_filter {
+                                    SkillEnabledFilter::All => tr("All"),
+                                    SkillEnabledFilter::Enabled => tr("Enabled"),
+                                    SkillEnabledFilter::Disabled => tr("Disabled"),
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.settings.skills_enabled_filter,
+                                        SkillEnabledFilter::All,
+                                        tr("All"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.settings.skills_enabled_filter,
+                                        SkillEnabledFilter::Enabled,
+                                        tr("Enabled"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.settings.skills_enabled_filter,
+                                        SkillEnabledFilter::Disabled,
+                                        tr("Disabled"),
+                                    );
+                                });
+                            let source_label = self
+                                .settings
+                                .skills_source_filter
+                                .clone()
+                                .unwrap_or_else(|| tr("All"));
+                            egui::ComboBox::from_id_salt("skills_source_filter")
+                                .selected_text(source_label)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.settings.skills_source_filter,
+                                        None,
+                                        tr("All"),
+                                    );
+                                    for source in ["bundled", "user", "workspace", "extra"] {
+                                        let label = tr(match source {
+                                            "bundled" => "Bundled",
+                                            "user" => "User",
+                                            "workspace" => "Workspace",
+                                            _ => "Extra",
+                                        });
+                                        ui.selectable_value(
+                                            &mut self.settings.skills_source_filter,
+                                            Some(source.to_string()),
+                                            label,
+                                        );
+                                    }
+                                });
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Select all")).clicked() {
+                                self.settings.select_all_visible_skills(true);
+                            }
+                            if ui.button(tr("Clear")).clicked() {
+                                self.settings.select_all_visible_skills(false);
+                            }
+                            let selected_count = self.settings.skill_selected.len();
+                            if selected_count > 0 {
+                                ui.label(theme::text(
+                                    format!("{selected_count} {}", tr("selected")),
+                                    11.0,
+                                    text_secondary(),
+                                ));
+                                if ui.button(tr("Enable selected")).clicked() {
+                                    batch_enable = Some(true);
+                                }
+                                if ui.button(tr("Disable selected")).clicked() {
+                                    batch_enable = Some(false);
+                                }
+                                if ui.button(tr("Delete selected")).clicked() {
+                                    self.settings.skills_batch_delete_confirm = true;
+                                }
+                            }
+                        });
+                        ui.separator();
+                        let groups = self.settings.visible_skills_by_topic();
                         if groups.is_empty() {
                             ui.label(theme::text(
                                 tr("No skills found"),
@@ -1957,11 +2442,35 @@ impl ApatraApp {
                         for (topic, skills) in groups {
                             ui.label(theme::bold(topic, 12.0, accent2()));
                             for skill in skills {
+                                let selected = self.settings.skill_selected.contains(&skill.name);
                                 ui.horizontal(|ui| {
+                                    if ui
+                                        .small_button(if selected { "☑" } else { "☐" })
+                                        .clicked()
+                                    {
+                                        self.settings.toggle_skill_selected(&skill.name);
+                                    }
                                     ui.label(theme::mono(
                                         skill.name.clone(),
                                         12.0,
                                         text_primary(),
+                                    ));
+                                    let enabled_label = if skill.enabled {
+                                        tr("Enabled")
+                                    } else {
+                                        tr("Disabled")
+                                    };
+                                    if ui
+                                        .selectable_label(skill.enabled, enabled_label)
+                                        .clicked()
+                                    {
+                                        toggle_skill =
+                                            Some((skill.name.clone(), !skill.enabled));
+                                    }
+                                    ui.label(theme::text(
+                                        skill.source.clone(),
+                                        11.0,
+                                        text_secondary(),
                                     ));
                                     if !skill.description.is_empty() {
                                         ui.label(theme::text(
@@ -1970,10 +2479,28 @@ impl ApatraApp {
                                             text_secondary(),
                                         ));
                                     }
-                                    if ui.button(tr("Use skill")).clicked() {
+                                    if ui.button(tr("Preview")).clicked() {
+                                        preview_skill = Some(skill.name.clone());
+                                    }
+                                    if ui.button(tr("Edit")).clicked() {
+                                        edit_skill = Some(skill.name.clone());
+                                    }
+                                    if skill.enabled && ui.button(tr("Use skill")).clicked() {
                                         use_skill = Some(skill.name.clone());
                                     }
+                                    if (skill.source == "user" || skill.source == "workspace")
+                                        && ui.button(tr("Delete")).clicked()
+                                    {
+                                        delete_skill = Some(skill.name.clone());
+                                    }
                                 });
+                                if !skill.files.is_empty() {
+                                    ui.label(theme::text(
+                                        format!("  files: {}", skill.files.join(", ")),
+                                        10.5,
+                                        text_secondary(),
+                                    ));
+                                }
                             }
                         }
                         ui.add_space(6.0);
@@ -2220,9 +2747,51 @@ impl ApatraApp {
                 json!({"name": name}),
             );
         }
+        if let Some(name) = preview_skill {
+            self.request(
+                RespKind::SkillPreview { name: name.clone() },
+                rpc::SKILLS_GET,
+                json!({"cwd": self.cwd, "name": name}),
+            );
+        }
+        if let Some(name) = edit_skill {
+            self.request(
+                RespKind::SkillEdit { name: name.clone() },
+                rpc::SKILLS_GET,
+                json!({"cwd": self.cwd, "name": name}),
+            );
+        }
+        if let Some((name, enabled)) = toggle_skill {
+            self.request(
+                RespKind::SkillToggle {
+                    name: name.clone(),
+                    enabled,
+                },
+                rpc::SKILLS_SET_ENABLED,
+                json!({"name": name, "enabled": enabled}),
+            );
+        }
+        if let Some(name) = delete_skill {
+            self.settings.skill_delete_confirm = Some(name);
+        }
+        if let Some(enabled) = batch_enable {
+            for name in self.settings.selected_skills() {
+                self.request(
+                    RespKind::SkillToggle {
+                        name: name.clone(),
+                        enabled,
+                    },
+                    rpc::SKILLS_SET_ENABLED,
+                    json!({"name": name, "enabled": enabled}),
+                );
+            }
+        }
         if let Some(name) = use_skill {
             self.request(
-                RespKind::SkillGet { name: name.clone() },
+                RespKind::SkillInsert {
+                    name: name.clone(),
+                    rest: String::new(),
+                },
                 rpc::SKILLS_GET,
                 json!({"cwd": self.cwd, "name": name}),
             );
@@ -2251,6 +2820,9 @@ impl ApatraApp {
             );
         }
         self.provider_modal(ctx);
+        self.skill_preview_modal(ctx);
+        self.skill_edit_modal(ctx);
+        self.skill_delete_modal(ctx);
     }
 }
 

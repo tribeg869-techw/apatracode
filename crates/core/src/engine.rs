@@ -90,6 +90,7 @@ pub struct Engine {
     config: ConfigState,
     permissions: HashMap<String, PermissionPreset>,
     mcp: Arc<McpManager>,
+    autocompact: HashMap<String, Option<u32>>,
 }
 
 struct CallContext<'a> {
@@ -120,6 +121,7 @@ impl Engine {
             config: ConfigState::default(),
             permissions: HashMap::new(),
             mcp,
+            autocompact: HashMap::new(),
         }
     }
 
@@ -291,6 +293,35 @@ impl Engine {
         let result = self.run_on(&mut session, prompt, &events, &cancel).await;
         self.sessions.insert(session.id.clone(), session);
         result
+    }
+
+    pub fn set_autocompact(
+        &mut self,
+        session_id: &str,
+        tokens: Option<u32>,
+    ) -> Result<(), EngineError> {
+        if !self.sessions.contains_key(session_id) {
+            return Err(EngineError::UnknownSession(session_id.to_string()));
+        }
+        self.autocompact.insert(session_id.to_string(), tokens);
+        Ok(())
+    }
+
+    pub fn autocompact(&self, session_id: &str) -> Option<u32> {
+        self.autocompact.get(session_id).copied().flatten()
+    }
+
+    /// Estimated context usage for the session (no billed usage tracking yet).
+    pub fn session_cost(&self, session_id: &str) -> Result<(u32, u32, usize), EngineError> {
+        let session = self
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        Ok((
+            estimate_tokens(&session.messages),
+            self.config.config.context_window(&self.model),
+            session.messages.len(),
+        ))
     }
 
     /// Runs compaction on demand for a session.
@@ -533,10 +564,16 @@ impl Engine {
                 .collect();
             let window = self.config.config.context_window(&self.model) as usize;
             let trigger_percent = self.config.config.compaction.trigger_percent as usize;
-            if self.config.config.compaction.auto
-                && trigger_percent > 0
-                && estimate_tokens(&session.messages) as usize * 100 >= window * trigger_percent
-            {
+            let estimate = estimate_tokens(&session.messages) as usize;
+            let auto_trigger = match self.autocompact(&session_id) {
+                Some(limit) => estimate >= limit as usize,
+                None => {
+                    self.config.config.compaction.auto
+                        && trigger_percent > 0
+                        && estimate * 100 >= window * trigger_percent
+                }
+            };
+            if auto_trigger {
                 let info = self.compact_session_data(session).await?;
                 let _ = events.send(TurnEvent::ContextCompacted {
                     summary: info.summary,

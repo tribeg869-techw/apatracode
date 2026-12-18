@@ -632,6 +632,24 @@ pub struct SkillRow {
     pub name: String,
     pub description: String,
     pub topic: String,
+    pub source: String,
+    pub enabled: bool,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SkillEnabledFilter {
+    #[default]
+    All,
+    Enabled,
+    Disabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillEditor {
+    pub name: String,
+    pub source: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -649,6 +667,14 @@ pub struct SettingsState {
     pub server_form: Option<ServerForm>,
     pub test_result: Option<TestResult>,
     pub skills: Vec<SkillRow>,
+    pub skills_search: String,
+    pub skills_enabled_filter: SkillEnabledFilter,
+    pub skills_source_filter: Option<String>,
+    pub skill_selected: std::collections::BTreeSet<String>,
+    pub skill_preview: Option<(String, String)>,
+    pub skill_editor: Option<SkillEditor>,
+    pub skill_delete_confirm: Option<String>,
+    pub skills_batch_delete_confirm: bool,
     pub permission: String,
     pub language: String,
     pub theme: String,
@@ -798,10 +824,24 @@ impl SettingsState {
                     name: name.to_string(),
                     description: item["description"].as_str().unwrap_or_default().to_string(),
                     topic: item["topic"].as_str().unwrap_or("General").to_string(),
+                    source: item["source"].as_str().unwrap_or("bundled").to_string(),
+                    enabled: item["enabled"].as_bool().unwrap_or(true),
+                    files: item["files"]
+                        .as_array()
+                        .map(|files| {
+                            files
+                                .iter()
+                                .filter_map(|file| file.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 });
             }
         }
         self.skills = skills;
+        let names: std::collections::BTreeSet<String> =
+            self.skills.iter().map(|skill| skill.name.clone()).collect();
+        self.skill_selected.retain(|name| names.contains(name));
     }
 
     /// Skills grouped by topic in first-seen order.
@@ -814,6 +854,92 @@ impl SettingsState {
             }
         }
         groups
+    }
+
+    /// Skills after search, enabled and source filters, grouped by topic.
+    pub fn visible_skills_by_topic(&self) -> Vec<(String, Vec<SkillRow>)> {
+        let needle = self.skills_search.trim().to_lowercase();
+        let mut groups: Vec<(String, Vec<SkillRow>)> = Vec::new();
+        for skill in &self.skills {
+            if !needle.is_empty()
+                && !skill.name.to_lowercase().contains(&needle)
+                && !skill.description.to_lowercase().contains(&needle)
+                && !skill.topic.to_lowercase().contains(&needle)
+            {
+                continue;
+            }
+            match self.skills_enabled_filter {
+                SkillEnabledFilter::All => {}
+                SkillEnabledFilter::Enabled if !skill.enabled => continue,
+                SkillEnabledFilter::Disabled if skill.enabled => continue,
+                _ => {}
+            }
+            if let Some(source) = &self.skills_source_filter
+                && &skill.source != source
+            {
+                continue;
+            }
+            match groups.iter_mut().find(|(topic, _)| *topic == skill.topic) {
+                Some((_, rows)) => rows.push(skill.clone()),
+                None => groups.push((skill.topic.clone(), vec![skill.clone()])),
+            }
+        }
+        groups
+    }
+
+    pub fn toggle_skill_selected(&mut self, name: &str) {
+        if !self.skill_selected.remove(name) {
+            self.skill_selected.insert(name.to_string());
+        }
+    }
+
+    pub fn select_all_visible_skills(&mut self, selected: bool) {
+        let names: Vec<String> = self
+            .visible_skills_by_topic()
+            .into_iter()
+            .flat_map(|(_, rows)| rows.into_iter().map(|skill| skill.name))
+            .collect();
+        if selected {
+            for name in names {
+                self.skill_selected.insert(name);
+            }
+        } else {
+            for name in names {
+                self.skill_selected.remove(&name);
+            }
+        }
+    }
+
+    pub fn selected_skills(&self) -> Vec<String> {
+        self.skill_selected.iter().cloned().collect()
+    }
+
+    pub fn set_skill_enabled_local(&mut self, name: &str, enabled: bool) {
+        if let Some(skill) = self.skills.iter_mut().find(|skill| skill.name == name) {
+            skill.enabled = enabled;
+        }
+    }
+
+    pub fn remove_skill_local(&mut self, name: &str) {
+        self.skills.retain(|skill| skill.name != name);
+        self.skill_selected.remove(name);
+    }
+
+    pub fn open_skill_editor(&mut self, name: &str, source: &str, content: &str) {
+        self.skill_editor = Some(SkillEditor {
+            name: name.to_string(),
+            source: source.to_string(),
+            content: content.to_string(),
+        });
+    }
+
+    /// Validates and returns `(name, content)` from the open skill editor.
+    pub fn save_skill_editor(&mut self) -> Option<(String, String)> {
+        let editor = self.skill_editor.take()?;
+        if editor.content.trim().is_empty() || editor.content.len() > 512 * 1024 {
+            return None;
+        }
+        Some((editor.name, editor.content))
     }
 
     pub fn open_provider_form(&mut self) {
