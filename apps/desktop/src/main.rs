@@ -701,7 +701,8 @@ impl ApatraApp {
                     {
                         self.handle_event(event);
                     } else if note.method == rpc::APPROVAL_REQUEST
-                        && let Ok(request) = serde_json::from_value::<ApprovalRequest>(note.params)
+                        && let Ok(request) =
+                            serde_json::from_value::<ApprovalRequest>(note.params.clone())
                     {
                         self.approval.request(request);
                     } else if note.method == rpc::QUESTION_REQUEST
