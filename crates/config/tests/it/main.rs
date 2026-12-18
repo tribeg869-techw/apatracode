@@ -294,8 +294,10 @@ fn context_window_priority_and_validation() {
 
 #[test]
 fn credentials_key_pools_and_resolution() {
-    let mut config = Config::default();
-    config.default_model = Some("openai:m".into());
+    let config = Config {
+        default_model: Some("openai:m".into()),
+        ..Config::default()
+    };
     let credentials = Credentials {
         keys: HashMap::from([("openai".into(), "primary".into())]),
         pools: HashMap::from([(
