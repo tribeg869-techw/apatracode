@@ -85,10 +85,10 @@ pub fn append_entry(
     {
         return;
     }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-        if let Ok(line) = serde_json::to_string(&entry) {
-            let _ = writeln!(file, "{line}");
-        }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path)
+        && let Ok(line) = serde_json::to_string(&entry)
+    {
+        let _ = writeln!(file, "{line}");
     }
     trim_log(&path, config.max_entries.max(1));
 }
