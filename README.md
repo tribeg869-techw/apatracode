@@ -110,12 +110,13 @@ Three columns, all animated:
   Esc stops.
 - **Right side panel** (edge handle in the middle of the right edge, `Ctrl+Shift+B`, resizable
   280–560 px), five tabs (also `Ctrl+1`…`Ctrl+5`): **Changes** (per-file diffs with `+a -r`), **Terminal** (run_command
-  history and output), **Files** (`list_files`, click a file to read it), **Context** (session,
-  cwd, model, mode, estimated context and a `Compact now` button), **Find** (`grep`, click a hit to read around it).
+  history, exit code or timeout status, output), **Files** (`list_files` as a collapsible folder
+  tree; click a file to read it), **Context** (session, cwd, model, mode, estimated context and a
+  `Compact now` button), **Find** (`grep` hits grouped by file; click a hit to read around it).
 - Approval requests replace the composer with a pulsing diff card: `y`/`a`/`n` or the buttons.
 - Settings (`Ctrl+,`): **Models** (default model and test, provider cards with Make default, Test,
-  Edit, Remove, add provider with ID, name, service, base URL, API key and models; per-model
-  context windows use `id=contextWindow`, e.g. `gpt-5=200000`), **MCP** (server status, reconnect, edit,
+  Edit, Remove, Enabled toggle, add provider with ID, name, API format, base URL, API key and
+  models; per-model context windows use `id=contextWindow`, e.g. `gpt-5=200000`), **MCP** (server status, reconnect, edit,
   remove, add local/remote server, disabled flag, headers/environment) and **General**
   (Guard/Forge/Blaze, English/Indonesian, compaction auto/trigger/keep with Save and Compact now,
   palette swatches, Reduce motion, read-only Environment).

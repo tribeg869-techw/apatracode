@@ -62,7 +62,11 @@ impl ConfigState {
     }
 
     pub fn resolved_for(&self, provider_id: &str, model: &str) -> Option<ResolvedModel> {
-        let provider = self.config.providers.get(provider_id)?;
+        let provider = self
+            .config
+            .providers
+            .get(provider_id)
+            .filter(|provider| provider.enabled)?;
         let base_url = if provider.base_url.is_empty() {
             provider.service.default_base_url().to_string()
         } else {

@@ -272,6 +272,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Models (id or id=contextWindow)",
         "Model (id atau id=konteks)",
     ),
+    ("API format", "Format API"),
+    (
+        "Leave blank to keep existing key",
+        "Kosongkan untuk mempertahankan kunci yang ada",
+    ),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

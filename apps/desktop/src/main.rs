@@ -1081,15 +1081,17 @@ impl ApatraApp {
                                 12.5,
                                 TEXT_PRIMARY,
                             ));
-                            match entry.ok {
+                            match entry.status_label() {
                                 None => {
                                     ui.label(theme::text(tr("running…"), 12.0, WARNING));
                                 }
-                                Some(true) => {
-                                    ui.label(theme::text(tr("exit ok"), 12.0, SUCCESS));
-                                }
-                                Some(false) => {
-                                    ui.label(theme::text(tr("failed"), 12.0, ERROR));
+                                Some(label) => {
+                                    let color = if entry.ok == Some(true) {
+                                        SUCCESS
+                                    } else {
+                                        ERROR
+                                    };
+                                    ui.label(theme::text(label, 12.0, color));
                                 }
                             }
                             if let Some(output) = &entry.output {
@@ -1138,17 +1140,40 @@ impl ApatraApp {
         egui::ScrollArea::vertical()
             .id_salt("files")
             .show(ui, |ui| {
-                let entries = self.files.entries.clone();
-                for path in entries {
-                    if ui
-                        .selectable_label(false, theme::mono(path.clone(), 12.0, TEXT_PRIMARY))
-                        .clicked()
-                    {
-                        self.call_read(
-                            "read_file",
-                            json!({"path": path, "start_line": 1, "limit": 200}),
-                            RespKind::FilesPreview { path },
-                        );
+                let rows = self.files.visible_rows();
+                for row in rows {
+                    match row {
+                        TreeRow::Dir {
+                            path,
+                            name,
+                            depth,
+                            expanded,
+                        } => {
+                            let label = format!(
+                                "{}{} {name}",
+                                "  ".repeat(depth),
+                                if expanded { "▾" } else { "▸" }
+                            );
+                            if ui
+                                .selectable_label(false, theme::mono(label, 12.0, ACCENT2))
+                                .clicked()
+                            {
+                                self.files.toggle_dir(&path);
+                            }
+                        }
+                        TreeRow::File { path, name, depth } => {
+                            let label = format!("{}{name}", "  ".repeat(depth));
+                            if ui
+                                .selectable_label(false, theme::mono(label, 12.0, TEXT_PRIMARY))
+                                .clicked()
+                            {
+                                self.call_read(
+                                    "read_file",
+                                    json!({"path": path, "start_line": 1, "limit": 200}),
+                                    RespKind::FilesPreview { path },
+                                );
+                            }
+                        }
                     }
                 }
             });
@@ -1221,20 +1246,29 @@ impl ApatraApp {
             return;
         }
         egui::ScrollArea::vertical().id_salt("find").show(ui, |ui| {
-            let hits = self.find.hits.clone();
-            for hit in hits {
-                let label = format!("{}:{}  {}", hit.path, hit.line, hit.text);
-                if ui
-                    .selectable_label(false, theme::mono(label, 12.0, TEXT_PRIMARY))
-                    .clicked()
-                {
-                    let start = hit.line.saturating_sub(6).max(1);
-                    self.call_read(
-                        "read_file",
-                        json!({"path": hit.path, "start_line": start, "limit": 24}),
-                        RespKind::FindPreview { path: hit.path },
-                    );
+            let groups: Vec<(String, Vec<FindHit>)> = self
+                .find
+                .grouped()
+                .into_iter()
+                .map(|(path, hits)| (path.to_string(), hits.into_iter().cloned().collect()))
+                .collect();
+            for (path, hits) in groups {
+                ui.label(theme::bold(path.clone(), 12.0, ACCENT2));
+                for hit in hits {
+                    let label = format!("{:>4}  {}", hit.line, hit.text);
+                    if ui
+                        .selectable_label(false, theme::mono(label, 12.0, TEXT_PRIMARY))
+                        .clicked()
+                    {
+                        let start = hit.line.saturating_sub(6).max(1);
+                        self.call_read(
+                            "read_file",
+                            json!({"path": hit.path, "start_line": start, "limit": 24}),
+                            RespKind::FindPreview { path: hit.path },
+                        );
+                    }
                 }
+                ui.add_space(4.0);
             }
         });
     }
@@ -1603,6 +1637,7 @@ impl ApatraApp {
         let mut edit_server: Option<String> = None;
         let mut remove_server: Option<String> = None;
         let mut edit_provider: Option<String> = None;
+        let mut toggle_provider: Option<String> = None;
         let mut make_default: Option<String> = None;
         let mut test_provider: Option<String> = None;
         let mut remove_provider: Option<String> = None;
@@ -1654,6 +1689,14 @@ impl ApatraApp {
                                 ui.label(theme::bold(row.name.clone(), 12.0, TEXT_PRIMARY));
                                 ui.label(theme::mono(row.id.clone(), 11.0, TEXT_SECONDARY));
                                 ui.label(theme::text(row.service.clone(), 11.0, TEXT_SECONDARY));
+                                let enabled_label = if row.enabled {
+                                    tr("Enabled")
+                                } else {
+                                    tr("Disabled")
+                                };
+                                if ui.selectable_label(row.enabled, enabled_label).clicked() {
+                                    toggle_provider = Some(row.id.clone());
+                                }
                                 if row.has_key {
                                     ui.label(theme::text(
                                         format!("{} ✓", tr("API key")),
@@ -1709,8 +1752,28 @@ impl ApatraApp {
                                     ui.text_edit_singleline(&mut form.name);
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label(tr("Service"));
-                                    ui.text_edit_singleline(&mut form.service);
+                                    ui.label(tr("API format"));
+                                    let selected = if form.service.is_empty() {
+                                        "openai-compatible".to_string()
+                                    } else {
+                                        form.service.clone()
+                                    };
+                                    egui::ComboBox::from_id_salt("provider_service")
+                                        .selected_text(selected)
+                                        .show_ui(ui, |ui| {
+                                            for service in [
+                                                "anthropic",
+                                                "gemini",
+                                                "openrouter",
+                                                "openai-compatible",
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut form.service,
+                                                    service.to_string(),
+                                                    service,
+                                                );
+                                            }
+                                        });
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label(tr("Base URL"));
@@ -1720,9 +1783,11 @@ impl ApatraApp {
                                     ui.label(tr("API key"));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut form.api_key)
-                                            .password(true),
+                                            .password(true)
+                                            .hint_text(tr("Leave blank to keep existing key")),
                                     );
                                 });
+                                ui.checkbox(&mut form.enabled, tr("Enabled"));
                                 ui.horizontal(|ui| {
                                     ui.label(tr("Models (id or id=contextWindow)"));
                                     ui.text_edit_singleline(&mut form.models);
@@ -1977,6 +2042,11 @@ impl ApatraApp {
         }
         if let Some(id) = edit_provider {
             self.settings.edit_provider(&id);
+        }
+        if let Some(id) = toggle_provider
+            && let Some(patch) = self.settings.toggle_provider_patch(&id)
+        {
+            self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
         }
         if let Some(id) = make_default {
             if let Some(patch) = self.settings.set_default_patch(&id) {

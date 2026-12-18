@@ -83,6 +83,7 @@ fn save_and_load_round_trip_and_credentials_mode() {
             name: "Local".into(),
             service: ProviderService::OpenAiCompatible,
             base_url: "http://127.0.0.1:8080/v1".into(),
+            enabled: true,
             models: vec![ModelConfig {
                 id: "qwen".into(),
                 context_window: Some(32_000),
@@ -189,4 +190,13 @@ fn unknown_keys_are_ignored() {
     let loaded = load(&dir).unwrap();
     assert_eq!(loaded.config.permission, PermissionPreset::Guard);
     assert_eq!(loaded.config.providers["openrouter"].models[0].id, "m");
+}
+
+#[test]
+fn disabled_provider_is_not_resolved() {
+    let mut config = Config::default();
+    config.default_model = Some("openrouter:m".into());
+    config.providers.get_mut("openrouter").unwrap().enabled = false;
+    let credentials = Credentials::default();
+    assert!(apatracode_config::resolve_model_with_env(&config, &credentials, |_| None).is_none());
 }

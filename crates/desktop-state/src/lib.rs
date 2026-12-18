@@ -303,6 +303,27 @@ pub struct TerminalState {
     pub entries: Vec<TerminalEntry>,
 }
 
+impl TerminalEntry {
+    /// Human-readable status derived from the tool output (exit code or timeout).
+    pub fn status_label(&self) -> Option<String> {
+        self.ok?;
+        let last = self
+            .output
+            .as_deref()
+            .and_then(|output| output.lines().rev().find(|line| !line.trim().is_empty()))
+            .map(str::trim)
+            .unwrap_or_default();
+        if last.starts_with("timed out") || last.starts_with("exit code:") {
+            return Some(last.to_string());
+        }
+        Some(if self.ok == Some(true) {
+            "exit code: 0".to_string()
+        } else {
+            "failed".to_string()
+        })
+    }
+}
+
 impl TerminalState {
     pub fn apply_event(&mut self, event: &TurnEvent) {
         match event {
@@ -345,10 +366,26 @@ pub struct FilePreview {
     pub content: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeRow {
+    Dir {
+        path: String,
+        name: String,
+        depth: usize,
+        expanded: bool,
+    },
+    File {
+        path: String,
+        name: String,
+        depth: usize,
+    },
+}
+
 #[derive(Debug, Default)]
 pub struct FilesState {
     pub entries: Vec<String>,
     pub preview: Option<FilePreview>,
+    pub collapsed: std::collections::HashSet<String>,
 }
 
 impl FilesState {
@@ -358,6 +395,11 @@ impl FilesState {
             .filter(|line| !line.starts_with("… truncated"))
             .map(str::to_string)
             .collect();
+        self.collapsed.retain(|dir| {
+            self.entries
+                .iter()
+                .any(|path| path.starts_with(&format!("{dir}/")))
+        });
     }
 
     pub fn set_preview(&mut self, path: &str, content: &str) {
@@ -365,6 +407,82 @@ impl FilesState {
             path: path.to_string(),
             content: content.to_string(),
         });
+    }
+
+    pub fn toggle_dir(&mut self, path: &str) {
+        if !self.collapsed.remove(path) {
+            self.collapsed.insert(path.to_string());
+        }
+    }
+
+    /// Depth-first workspace tree with collapsed directories omitted.
+    pub fn visible_rows(&self) -> Vec<TreeRow> {
+        let mut dirs = std::collections::BTreeSet::new();
+        let mut files = std::collections::BTreeSet::new();
+        for path in &self.entries {
+            files.insert(path.clone());
+            let mut prefix = String::new();
+            let parts: Vec<&str> = path.split('/').collect();
+            for part in &parts[..parts.len().saturating_sub(1)] {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(part);
+                dirs.insert(prefix.clone());
+            }
+        }
+        let mut rows = Vec::new();
+        walk_tree("", 0, &dirs, &files, &self.collapsed, &mut rows);
+        rows
+    }
+}
+
+fn walk_tree(
+    parent: &str,
+    depth: usize,
+    dirs: &std::collections::BTreeSet<String>,
+    files: &std::collections::BTreeSet<String>,
+    collapsed: &std::collections::HashSet<String>,
+    out: &mut Vec<TreeRow>,
+) {
+    let parent_prefix = if parent.is_empty() {
+        String::new()
+    } else {
+        format!("{parent}/")
+    };
+    let mut children: Vec<(String, String, bool)> = Vec::new();
+    for dir in dirs {
+        if let Some(rest) = dir.strip_prefix(&parent_prefix)
+            && !rest.is_empty()
+            && !rest.contains('/')
+        {
+            children.push((dir.clone(), rest.to_string(), true));
+        }
+    }
+    for file in files {
+        if let Some(rest) = file.strip_prefix(&parent_prefix)
+            && !rest.is_empty()
+            && !rest.contains('/')
+        {
+            children.push((file.clone(), rest.to_string(), false));
+        }
+    }
+    children.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+    for (path, name, is_dir) in children {
+        if is_dir {
+            let expanded = !collapsed.contains(&path);
+            out.push(TreeRow::Dir {
+                path: path.clone(),
+                name,
+                depth,
+                expanded,
+            });
+            if expanded {
+                walk_tree(&path, depth + 1, dirs, files, collapsed, out);
+            }
+        } else {
+            out.push(TreeRow::File { path, name, depth });
+        }
     }
 }
 
@@ -412,6 +530,18 @@ impl FindState {
             content: content.to_string(),
         });
     }
+
+    /// Hits grouped by file path in first-seen order.
+    pub fn grouped(&self) -> Vec<(&str, Vec<&FindHit>)> {
+        let mut groups: Vec<(&str, Vec<&FindHit>)> = Vec::new();
+        for hit in &self.hits {
+            match groups.iter_mut().find(|(path, _)| *path == hit.path) {
+                Some((_, hits)) => hits.push(hit),
+                None => groups.push((hit.path.as_str(), vec![hit])),
+            }
+        }
+        groups
+    }
 }
 
 // ---------- Approval ----------
@@ -455,6 +585,7 @@ pub struct ProviderRow {
     pub service: String,
     pub base_url: String,
     pub has_key: bool,
+    pub enabled: bool,
     pub models: Vec<String>,
     pub context_windows: Vec<(String, u32)>,
 }
@@ -481,6 +612,7 @@ pub struct ProviderForm {
     pub base_url: String,
     pub api_key: String,
     pub models: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -554,6 +686,7 @@ impl SettingsState {
                     service: value["service"].as_str().unwrap_or_default().to_string(),
                     base_url: value["baseUrl"].as_str().unwrap_or_default().to_string(),
                     has_key: config["hasKey"][id].as_bool().unwrap_or(false),
+                    enabled: value["enabled"].as_bool().unwrap_or(true),
                     models,
                     context_windows,
                 });
@@ -644,7 +777,10 @@ impl SettingsState {
     }
 
     pub fn open_provider_form(&mut self) {
-        self.provider_form = Some(ProviderForm::default());
+        self.provider_form = Some(ProviderForm {
+            enabled: true,
+            ..Default::default()
+        });
     }
 
     pub fn edit_provider(&mut self, id: &str) {
@@ -656,6 +792,7 @@ impl SettingsState {
                 service: row.service.clone(),
                 base_url: row.base_url.clone(),
                 api_key: String::new(),
+                enabled: row.enabled,
                 models: row
                     .models
                     .iter()
@@ -710,6 +847,7 @@ impl SettingsState {
             "name": name,
             "service": service,
             "baseUrl": form.base_url.trim(),
+            "enabled": form.enabled,
             "models": models,
         });
         if !form.api_key.trim().is_empty() {
@@ -743,6 +881,38 @@ impl SettingsState {
         let mut patch = serde_json::Map::new();
         patch.insert("providers".to_string(), Value::Object(providers));
         Value::Object(patch)
+    }
+
+    /// `config/set` patch that flips a provider's enabled flag.
+    pub fn toggle_provider_patch(&mut self, provider_id: &str) -> Option<Value> {
+        let row = self
+            .providers
+            .iter_mut()
+            .find(|row| row.id == provider_id)?;
+        row.enabled = !row.enabled;
+        let mut models = Vec::new();
+        for model in &row.models {
+            match row
+                .context_windows
+                .iter()
+                .find(|(id, _)| id == model)
+                .map(|(_, tokens)| *tokens)
+            {
+                Some(tokens) => models.push(json!({"id": model, "contextWindow": tokens})),
+                None => models.push(json!({"id": model})),
+            }
+        }
+        let mut provider = serde_json::Map::new();
+        provider.insert("name".into(), Value::String(row.name.clone()));
+        provider.insert("service".into(), Value::String(row.service.clone()));
+        provider.insert("baseUrl".into(), Value::String(row.base_url.clone()));
+        provider.insert("enabled".into(), Value::Bool(row.enabled));
+        provider.insert("models".into(), Value::Array(models));
+        let mut providers = serde_json::Map::new();
+        providers.insert(provider_id.to_string(), Value::Object(provider));
+        let mut patch = serde_json::Map::new();
+        patch.insert("providers".into(), Value::Object(providers));
+        Some(Value::Object(patch))
     }
 
     /// Provider and model to use for this provider's Test button.

@@ -740,6 +740,7 @@ async fn provider_test_and_models_against_fake_endpoint() {
             name: "Local".into(),
             service: apatracode_config::ProviderService::OpenAiCompatible,
             base_url: format!("http://{addr}"),
+            enabled: true,
             models: Vec::new(),
         },
     );
@@ -800,6 +801,7 @@ async fn provider_test_reports_failure_message() {
             name: "Local".into(),
             service: apatracode_config::ProviderService::OpenAiCompatible,
             base_url: format!("http://{addr}"),
+            enabled: true,
             models: Vec::new(),
         },
     );

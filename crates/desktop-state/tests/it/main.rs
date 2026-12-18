@@ -432,3 +432,109 @@ fn settings_edit_provider_preserves_model_context_windows() {
             .is_none()
     );
 }
+
+#[test]
+fn files_tree_rows_show_dirs_and_collapse() {
+    let mut files = FilesState::default();
+    files.set_listing(
+        "src/a.rs\nsrc/b.rs\nREADME.md\nnested/deep/c.rs\n… truncated (showing 500 of 600 files)",
+    );
+    let rows = files.visible_rows();
+    assert!(
+        matches!(&rows[0], TreeRow::Dir { path, expanded: true, depth: 0, .. } if path == "nested")
+    );
+    assert!(
+        matches!(&rows[1], TreeRow::Dir { path, expanded: true, depth: 1, .. } if path == "nested/deep")
+    );
+    assert!(matches!(&rows[2], TreeRow::File { path, depth: 2, .. } if path == "nested/deep/c.rs"));
+    assert!(matches!(&rows[3], TreeRow::Dir { path, .. } if path == "src"));
+    files.toggle_dir("src");
+    let rows = files.visible_rows();
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row, TreeRow::Dir { path, expanded: false, .. } if path == "src"))
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| matches!(row, TreeRow::File { path, .. } if path.starts_with("src/")))
+    );
+    assert_eq!(files.entries.len(), 4);
+}
+
+#[test]
+fn find_hits_are_grouped_by_file_in_order() {
+    let mut find = FindState::default();
+    find.set_results("src/b.rs:2: beta\nsrc/a.rs:1: alpha\nsrc/b.rs:9: beta two");
+    let grouped = find.grouped();
+    assert_eq!(grouped.len(), 2);
+    assert_eq!(grouped[0].0, "src/b.rs");
+    assert_eq!(grouped[0].1.len(), 2);
+    assert_eq!(grouped[1].0, "src/a.rs");
+    assert_eq!(grouped[1].1[0].line, 1);
+}
+
+#[test]
+fn terminal_status_reads_exit_code_and_timeout() {
+    let mut terminal = TerminalState::default();
+    terminal.apply_event(&TurnEvent::ToolCall {
+        call_id: "c1".into(),
+        tool: "run_command".into(),
+        arguments: json!({"command": "echo hi"}),
+    });
+    assert!(terminal.entries[0].status_label().is_none());
+    terminal.apply_event(&TurnEvent::ToolResult {
+        call_id: "c1".into(),
+        ok: true,
+        content: "hi\nexit code: 0".into(),
+    });
+    assert_eq!(
+        terminal.entries[0].status_label().as_deref(),
+        Some("exit code: 0")
+    );
+    terminal.apply_event(&TurnEvent::ToolCall {
+        call_id: "c2".into(),
+        tool: "run_command".into(),
+        arguments: json!({"command": "sleep 100"}),
+    });
+    terminal.apply_event(&TurnEvent::ToolResult {
+        call_id: "c2".into(),
+        ok: false,
+        content: "timed out after 1s".into(),
+    });
+    assert_eq!(
+        terminal.entries[1].status_label().as_deref(),
+        Some("timed out after 1s")
+    );
+}
+
+#[test]
+fn settings_provider_enabled_preserved_and_toggled() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "providers": {"local": {
+            "name": "Local",
+            "service": "openai-compatible",
+            "baseUrl": "http://x",
+            "enabled": false,
+            "models": [{"id": "a", "contextWindow": 64000}]
+        }},
+        "hasKey": {"local": true}
+    }));
+    assert!(!settings.providers[0].enabled);
+    settings.edit_provider("local");
+    assert!(!settings.provider_form.as_ref().unwrap().enabled);
+    assert_eq!(
+        settings.save_provider_form().unwrap()["providers"]["local"]["enabled"],
+        false
+    );
+
+    let patch = settings.toggle_provider_patch("local").unwrap();
+    assert_eq!(patch["providers"]["local"]["enabled"], true);
+    assert_eq!(
+        patch["providers"]["local"]["models"][0]["contextWindow"],
+        64000
+    );
+    assert_eq!(patch["providers"]["local"]["baseUrl"], "http://x");
+    assert!(patch["providers"]["local"].get("apiKey").is_none());
+}

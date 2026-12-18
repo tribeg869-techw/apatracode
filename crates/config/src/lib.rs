@@ -57,8 +57,14 @@ pub struct ProviderConfig {
     pub service: ProviderService,
     #[serde(default)]
     pub base_url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default)]
     pub models: Vec<ModelConfig>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -168,6 +174,7 @@ impl Default for Config {
                 name: "Anthropic".to_string(),
                 service: ProviderService::Anthropic,
                 base_url: ProviderService::Anthropic.default_base_url().to_string(),
+                enabled: true,
                 models: Vec::new(),
             },
         );
@@ -177,6 +184,7 @@ impl Default for Config {
                 name: "Gemini".to_string(),
                 service: ProviderService::Gemini,
                 base_url: ProviderService::Gemini.default_base_url().to_string(),
+                enabled: true,
                 models: Vec::new(),
             },
         );
@@ -186,6 +194,7 @@ impl Default for Config {
                 name: "OpenRouter".to_string(),
                 service: ProviderService::OpenRouter,
                 base_url: ProviderService::OpenRouter.default_base_url().to_string(),
+                enabled: true,
                 models: Vec::new(),
             },
         );
@@ -197,6 +206,7 @@ impl Default for Config {
                 base_url: ProviderService::OpenAiCompatible
                     .default_base_url()
                     .to_string(),
+                enabled: true,
                 models: Vec::new(),
             },
         );
@@ -365,7 +375,11 @@ pub fn resolve_model_with_env(
         (provider_id.to_string(), model.to_string())
     };
 
-    let provider = config.providers.get(&provider_id);
+    let configured_provider = config.providers.get(&provider_id);
+    if configured_provider.is_some_and(|provider| !provider.enabled) {
+        return None;
+    }
+    let provider = configured_provider;
     let base_url = env_value("APATRACODE_BASE_URL")
         .or_else(|| {
             provider
