@@ -226,7 +226,10 @@ fn skills_config_defaults_and_parsing() {
     )
     .unwrap();
     let loaded = load(&dir).unwrap();
-    assert_eq!(loaded.config.skills.paths, vec!["shared/skills"]);
+    assert_eq!(
+        loaded.config.skills.paths,
+        vec![dir.join("shared/skills").to_string_lossy().to_string()]
+    );
     assert_eq!(loaded.config.skills.enable, vec!["plan*", "review"]);
     assert_eq!(loaded.config.skills.disable, vec!["review-*"]);
     assert_eq!(loaded.config.skills.auto_load, vec!["plan"]);
@@ -381,7 +384,11 @@ fn layered_config_merges_workspace_and_env_layers() {
     );
     assert_eq!(
         loaded.config.instructions,
-        vec!["a.md", "b.md", "!secret.md"]
+        vec![
+            data.join("a.md").to_string_lossy().to_string(),
+            "b.md".to_string(),
+            "!secret.md".to_string()
+        ]
     );
     assert_eq!(loaded.config.compaction.trigger_percent, 60);
     assert_eq!(loaded.config.retry.max_retries, 1);
@@ -437,4 +444,70 @@ fn invalid_agent_and_memory_config_are_rejected() {
     )
     .unwrap();
     assert!(load(&dir).unwrap_err().to_string().contains("memory"));
+}
+
+#[test]
+fn config_paths_resolve_relative_to_declaring_document() {
+    use apatracode_config::{ReferenceConfig, load_layered_with_env};
+    let data = temp_dir("pathlayers-data");
+    let workspace = temp_dir("pathlayers-ws");
+    std::fs::write(
+        data.join("config.jsonc"),
+        r#"{
+            "skills": {"paths": ["global-skills"]},
+            "instructions": ["global.md"],
+            "references": [{"path": "ref.md"}]
+        }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(workspace.join(".apatracode")).unwrap();
+    std::fs::write(
+        workspace.join(".apatracode/config.jsonc"),
+        r#"{
+            "skills": {"paths": ["local-skills"]},
+            "instructions": ["docs/*.md"],
+            "references": [{"path": "guide.md"}]
+        }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(workspace.join("configs")).unwrap();
+    std::fs::write(
+        workspace.join("configs/extra.jsonc"),
+        r#"{"references": [{"path": "extra.md"}]}"#,
+    )
+    .unwrap();
+    let env = |name: &str| (name == "APATRACODE_CONFIG").then(|| "configs/extra.jsonc".to_string());
+    let loaded = load_layered_with_env(&data, Some(&workspace), env).unwrap();
+    let abs = |path: std::path::PathBuf| path.to_string_lossy().to_string();
+    assert_eq!(
+        loaded.config.skills.paths,
+        vec![abs(data.join("global-skills")), "local-skills".to_string()]
+    );
+    assert_eq!(
+        loaded.config.instructions,
+        vec![abs(data.join("global.md")), "docs/*.md".to_string()]
+    );
+    assert_eq!(
+        loaded.config.references,
+        vec![
+            ReferenceConfig {
+                path: abs(data.join("ref.md")),
+                description: String::new()
+            },
+            ReferenceConfig {
+                path: "guide.md".into(),
+                description: String::new()
+            },
+            ReferenceConfig {
+                path: abs(workspace.join("configs/extra.md")),
+                description: String::new()
+            },
+        ]
+    );
+    std::fs::write(
+        data.join("config.jsonc"),
+        r#"{"skills": {"paths": ["../escape"]}}"#,
+    )
+    .unwrap();
+    assert!(load_layered_with_env(&data, Some(&workspace), |_| None).is_err());
 }

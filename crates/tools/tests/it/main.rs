@@ -1135,3 +1135,26 @@ async fn memory_tools_remember_recall_trigger_limits_and_forget() {
         .unwrap();
     assert_eq!(after.content, "No memories found.");
 }
+
+#[tokio::test]
+async fn absolute_reference_paths_from_global_config_are_readable() {
+    use apatracode_config::ReferenceConfig;
+    use apatracode_tools::ReferenceReadTool;
+    let cwd = temp_dir("abs-ref-cwd");
+    let data = temp_dir("abs-ref-data");
+    let file = data.join("notes.md");
+    std::fs::write(&file, "Global reference body").unwrap();
+    let tool = ReferenceReadTool {
+        references: vec![ReferenceConfig {
+            path: file.to_string_lossy().to_string(),
+            description: "Global notes".into(),
+        }],
+    };
+    let list = tool.execute(serde_json::json!({}), &cwd).await.unwrap();
+    assert!(list.content.contains("Global notes"), "{}", list.content);
+    let read = tool
+        .execute(serde_json::json!({"index": 1}), &cwd)
+        .await
+        .unwrap();
+    assert!(read.content.contains("Global reference body"));
+}

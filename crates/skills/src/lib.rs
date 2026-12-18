@@ -210,14 +210,18 @@ fn resolve_configured_path(cwd: &Path, configured: &str) -> Result<PathBuf, Skil
         return Err(SkillError::MissingPath(configured.to_string()));
     }
     let path = Path::new(trimmed);
-    if path.is_absolute()
-        || path.components().any(|part| {
-            matches!(
-                part,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
+    if path.is_absolute() {
+        if path.exists() {
+            return Ok(path.to_path_buf());
+        }
+        return Err(SkillError::MissingPath(configured.to_string()));
+    }
+    if path.components().any(|part| {
+        matches!(
+            part,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
         return Err(SkillError::MissingPath(configured.to_string()));
     }
     let resolved = cwd.join(path);

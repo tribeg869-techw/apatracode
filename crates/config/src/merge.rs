@@ -49,6 +49,85 @@ fn workspace_relative(workspace: &Path, relative: &str) -> Result<std::path::Pat
     Ok(workspace.join(path))
 }
 
+fn normalize_relative(base_dir: &Path, value: &str, label: &str) -> Result<String, ConfigError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(ConfigError::Parse(format!(
+            "{label} path must not be empty"
+        )));
+    }
+    let path = Path::new(trimmed);
+    if path
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(ConfigError::Parse(format!(
+            "{label} path `{value}` must not contain `..`"
+        )));
+    }
+    if path.is_absolute() {
+        return Ok(trimmed.to_string());
+    }
+    let normalized: String = trimmed.trim_start_matches("./").to_string();
+    Ok(base_dir.join(normalized).to_string_lossy().to_string())
+}
+
+fn normalize_layer_paths(
+    value: &mut Value,
+    base_dir: &Path,
+    workspace: Option<&Path>,
+) -> Result<(), ConfigError> {
+    let Some(object) = value.as_object_mut() else {
+        return Ok(());
+    };
+    let base_is_workspace = workspace.is_some_and(|workspace| workspace == base_dir);
+    let normalize = |text: &str, label: &str| -> Result<String, ConfigError> {
+        if base_is_workspace {
+            if Path::new(text).is_absolute() {
+                return Err(ConfigError::Parse(format!(
+                    "{label} `{text}` must be workspace-relative"
+                )));
+            }
+            normalize_relative(Path::new(""), text, label)
+        } else {
+            normalize_relative(base_dir, text, label)
+        }
+    };
+    if let Some(paths) = object
+        .get_mut("skills")
+        .and_then(|skills| skills.get_mut("paths"))
+        .and_then(Value::as_array_mut)
+    {
+        for path in paths {
+            if let Some(text) = path.as_str() {
+                *path = Value::String(normalize(text, "skills")?);
+            }
+        }
+    }
+    if let Some(instructions) = object.get_mut("instructions").and_then(Value::as_array_mut) {
+        for entry in instructions {
+            if let Some(text) = entry.as_str() {
+                let trimmed = text.trim();
+                let (prefix, rest) = match trimmed.strip_prefix('!') {
+                    Some(rest) => ("!", rest),
+                    None => ("", trimmed),
+                };
+                *entry = Value::String(format!("{prefix}{}", normalize(rest, "instruction")?));
+            }
+        }
+    }
+    if let Some(references) = object.get_mut("references").and_then(Value::as_array_mut) {
+        for reference in references {
+            if let Some(path) = reference.get_mut("path")
+                && let Some(text) = path.as_str()
+            {
+                *path = Value::String(normalize(text, "reference")?);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reads layers in order: global, workspace, env file, env inline content.
 pub fn layer_values(
     data_dir: &Path,
@@ -56,23 +135,30 @@ pub fn layer_values(
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<Value>, ConfigError> {
     let mut layers = Vec::new();
-    if let Some(value) = read_value(&data_dir.join("config.jsonc"), "global config.jsonc")? {
+    if let Some(mut value) = read_value(&data_dir.join("config.jsonc"), "global config.jsonc")? {
+        normalize_layer_paths(&mut value, data_dir, workspace)?;
         layers.push(value);
     }
     if let Some(workspace) = workspace
-        && let Some(value) = read_value(
+        && let Some(mut value) = read_value(
             &workspace.join(".apatracode").join("config.jsonc"),
             "workspace config.jsonc",
         )?
     {
+        normalize_layer_paths(&mut value, workspace, Some(workspace))?;
         layers.push(value);
     }
     if let Some(configured) = env("APATRACODE_CONFIG").filter(|value| !value.trim().is_empty()) {
-        let workspace = workspace.unwrap_or(data_dir);
-        let path = workspace_relative(workspace, &configured)?;
-        let value = read_value(&path, "APATRACODE_CONFIG")?.ok_or_else(|| {
+        let base_workspace = workspace.unwrap_or(data_dir);
+        let path = workspace_relative(base_workspace, &configured)?;
+        let mut value = read_value(&path, "APATRACODE_CONFIG")?.ok_or_else(|| {
             ConfigError::Parse(format!("APATRACODE_CONFIG `{configured}` was not found"))
         })?;
+        let parent = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| base_workspace.to_path_buf());
+        normalize_layer_paths(&mut value, &parent, workspace)?;
         layers.push(value);
     }
     if let Some(inline) = env("APATRACODE_CONFIG_CONTENT").filter(|value| !value.trim().is_empty())
@@ -83,13 +169,15 @@ pub fn layer_values(
             ));
         }
         let cleaned = jsonc::strip(&inline);
-        let value: Value = serde_json::from_str(&cleaned)
+        let mut value: Value = serde_json::from_str(&cleaned)
             .map_err(|error| ConfigError::Parse(format!("APATRACODE_CONFIG_CONTENT: {error}")))?;
         if !value.is_object() {
             return Err(ConfigError::Parse(
                 "APATRACODE_CONFIG_CONTENT must be a JSON object".into(),
             ));
         }
+        let base = workspace.unwrap_or(data_dir);
+        normalize_layer_paths(&mut value, base, workspace)?;
         layers.push(value);
     }
     Ok(layers)

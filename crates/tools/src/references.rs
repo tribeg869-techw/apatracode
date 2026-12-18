@@ -66,12 +66,40 @@ pub fn catalog(cwd: &Path, references: &[ReferenceConfig]) -> Vec<ReferenceEntry
     let mut seen = std::collections::BTreeSet::new();
     for reference in references {
         let pattern = reference.path.trim();
-        if pattern.is_empty() || pattern.starts_with('/') || pattern.split('/').any(|p| p == "..") {
+        if pattern.is_empty() || pattern.split('/').any(|p| p == "..") {
             continue;
         }
         let description = reference.description.trim().to_string();
         let mut matched = Vec::new();
-        if glob_chars(pattern) {
+        if Path::new(pattern).is_absolute() {
+            if glob_chars(pattern) {
+                let path = Path::new(pattern);
+                let dir = path.parent().unwrap_or(Path::new("/"));
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    let mut files: Vec<String> = entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|entry| entry.is_file() && !entry.is_symlink())
+                        .filter_map(|entry| entry.to_str().map(str::to_string))
+                        .filter(|entry| apatracode_skills::glob_match(entry, pattern))
+                        .collect();
+                    files.sort();
+                    matched.extend(files);
+                }
+            } else {
+                let path = Path::new(pattern);
+                if path.is_file() && !path.is_symlink() {
+                    matched.push(pattern.to_string());
+                } else if path.is_dir() {
+                    let mut files = Vec::new();
+                    let mut scanned = 0;
+                    scan_files(path, path, &mut files, &mut scanned);
+                    for file in files {
+                        matched.push(path.join(file).to_string_lossy().to_string());
+                    }
+                }
+            }
+        } else if glob_chars(pattern) {
             if all_files.is_none() {
                 let mut files = Vec::new();
                 let mut scanned = 0;
@@ -197,19 +225,31 @@ impl Tool for ReferenceReadTool {
                 content: catalog_lines(&entries),
             });
         };
-        let target = resolve_in_cwd(cwd, &selected.path)?;
-        ensure_not_symlink(&target, &selected.path)?;
-        let canonical = std::fs::canonicalize(&target).map_err(|error| {
-            ToolError(format!(
-                "cannot read reference `{}`: {error}",
-                selected.path
-            ))
-        })?;
-        let root = std::fs::canonicalize(cwd).map_err(|error| ToolError(error.to_string()))?;
-        if !canonical.starts_with(&root) {
-            return Err(ToolError("reference path escapes the workspace".into()));
-        }
-        let content = read_utf8(&canonical, &selected.path)?;
+        let content = if Path::new(&selected.path).is_absolute() {
+            let target = Path::new(&selected.path);
+            ensure_not_symlink(target, &selected.path)?;
+            let canonical = std::fs::canonicalize(target).map_err(|error| {
+                ToolError(format!(
+                    "cannot read reference `{}`: {error}",
+                    selected.path
+                ))
+            })?;
+            read_utf8(&canonical, &selected.path)?
+        } else {
+            let target = resolve_in_cwd(cwd, &selected.path)?;
+            ensure_not_symlink(&target, &selected.path)?;
+            let canonical = std::fs::canonicalize(&target).map_err(|error| {
+                ToolError(format!(
+                    "cannot read reference `{}`: {error}",
+                    selected.path
+                ))
+            })?;
+            let root = std::fs::canonicalize(cwd).map_err(|error| ToolError(error.to_string()))?;
+            if !canonical.starts_with(&root) {
+                return Err(ToolError("reference path escapes the workspace".into()));
+            }
+            read_utf8(&canonical, &selected.path)?
+        };
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
         let limit = args["limit"]
             .as_u64()

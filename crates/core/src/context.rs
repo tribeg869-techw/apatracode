@@ -78,38 +78,68 @@ pub fn discover_instructions(cwd: &Path, config: &Config) -> Vec<InstructionFile
         .filter_map(|pattern| pattern.strip_prefix('!'))
         .map(|pattern| pattern.trim().to_string())
         .collect();
-    let excluded = |path: &str| exclude.iter().any(|pattern| pattern_matches(path, pattern));
-    let mut selected = Vec::new();
-    let mut add = |path: String| {
-        if selected.len() < MAX_INSTRUCTION_FILES && !selected.contains(&path) && !excluded(&path) {
-            selected.push(path);
+    let excluded = |path: &str| {
+        let abs = if Path::new(path).is_absolute() {
+            path.to_string()
+        } else {
+            root.join(path).to_string_lossy().to_string()
+        };
+        exclude
+            .iter()
+            .any(|pattern| pattern_matches(path, pattern) || pattern_matches(&abs, pattern))
+    };
+    let mut selected: Vec<(String, PathBuf)> = Vec::new();
+    let mut add = |display: String, target: PathBuf| {
+        if selected.len() < MAX_INSTRUCTION_FILES
+            && !selected.iter().any(|(existing, _)| existing == &display)
+            && !excluded(&display)
+        {
+            selected.push((display, target));
         }
     };
     if files.contains("AGENTS.md") {
-        add("AGENTS.md".to_string());
+        add("AGENTS.md".to_string(), root.join("AGENTS.md"));
     }
     for pattern in &config.instructions {
         if pattern.starts_with('!') {
             continue;
         }
         let pattern = pattern.trim();
-        if has_glob(pattern) {
+        if Path::new(pattern).is_absolute() {
+            if has_glob(pattern) {
+                let path = Path::new(pattern);
+                let dir = path.parent().unwrap_or(Path::new("/"));
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    let mut matched: Vec<String> = entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|entry| entry.is_file() && !entry.is_symlink())
+                        .filter_map(|entry| entry.to_str().map(str::to_string))
+                        .filter(|entry| apatracode_skills::glob_match(entry, pattern))
+                        .collect();
+                    matched.sort();
+                    for file in matched {
+                        add(file.clone(), PathBuf::from(file));
+                    }
+                }
+            } else if Path::new(pattern).is_file() {
+                add(pattern.to_string(), PathBuf::from(pattern));
+            }
+        } else if has_glob(pattern) {
             for file in &files {
                 if apatracode_skills::glob_match(file, pattern) {
-                    add(file.clone());
+                    add(file.clone(), root.join(file));
                 }
             }
         } else {
             let normalized = pattern.trim_start_matches("./").to_string();
+            let prefix = format!("{}/", normalized.trim_end_matches('/'));
             if files.contains(&normalized) {
-                add(normalized);
-            } else if files
-                .iter()
-                .any(|file| file.starts_with(&format!("{normalized}/")))
-            {
+                add(normalized.clone(), root.join(&normalized));
+            } else {
                 for file in &files {
-                    if file.starts_with(&format!("{normalized}/")) {
-                        add(file.clone());
+                    if file.starts_with(&prefix) {
+                        add(file.clone(), root.join(file));
                     }
                 }
             }
@@ -117,9 +147,8 @@ pub fn discover_instructions(cwd: &Path, config: &Config) -> Vec<InstructionFile
     }
     let mut out = Vec::new();
     let mut total_chars = 0usize;
-    for path in selected {
-        let target = root.join(&path);
-        if apatracode_tools::file_util::ensure_not_symlink(&target, &path).is_err() {
+    for (display, target) in selected {
+        if apatracode_tools::file_util::ensure_not_symlink(&target, &display).is_err() {
             continue;
         }
         let Ok(content) = std::fs::read_to_string(&target) else {
@@ -136,7 +165,7 @@ pub fn discover_instructions(cwd: &Path, config: &Config) -> Vec<InstructionFile
         let clipped: String = content.chars().take(remaining).collect();
         total_chars += clipped.chars().count();
         out.push(InstructionFile {
-            path,
+            path: display,
             content: clipped,
         });
     }

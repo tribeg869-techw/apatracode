@@ -156,9 +156,13 @@ Three columns, all animated:
 Configuration layers, lowest to highest priority: global `<data_dir>/config.jsonc` → workspace
 `.apatracode/config.jsonc` → `APATRACODE_CONFIG` (workspace-relative file) →
 `APATRACODE_CONFIG_CONTENT` (inline JSONC). Objects merge recursively, arrays concatenate,
-scalars replace and `null` clears an inherited value; unknown fields are errors, paths must stay
-relative to the workspace and files are limited to 1 MB. Workspace configs reload at the start of
-each run and change the engine config/credentials for that run.
+scalars replace and `null` clears an inherited value; unknown fields are errors and files are
+limited to 1 MB. Path fields (`skills.paths`, `instructions`, `references`) resolve relative to
+the declaring document: workspace config paths are workspace-relative, global config paths are
+relative to the data directory, `APATRACODE_CONFIG` paths are relative to that file's folder and
+inline env paths are workspace-relative; `..` is rejected. Absolute normalized paths from global
+or env layers are supported for skills, instructions and reference files. Workspace configs
+reload at the start of each run and change the engine config/credentials for that run.
 
 `instructions` lists workspace-relative files/globs; `AGENTS.md` is always included unless a
 `!pattern` excludes it (`!` entries remove matches). Instruction contents are injected into the

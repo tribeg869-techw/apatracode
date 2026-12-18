@@ -569,18 +569,17 @@ impl Config {
             if trimmed.is_empty() {
                 return Err("instruction patterns must not be empty".into());
             }
-            if trimmed.starts_with('/') || trimmed.split('/').any(|part| part == "..") {
+            if trimmed.split('/').any(|part| part == "..") {
                 return Err(format!(
-                    "instruction pattern `{pattern}` must stay inside the workspace"
+                    "instruction pattern `{pattern}` must not contain `..`"
                 ));
             }
         }
         for reference in &self.references {
             let path = reference.path.trim();
-            if path.is_empty() || path.starts_with('/') || path.split('/').any(|part| part == "..")
-            {
+            if path.is_empty() || path.split('/').any(|part| part == "..") {
                 return Err(format!(
-                    "reference `{}` must be a workspace-relative path",
+                    "reference `{}` must not contain `..`",
                     reference.path
                 ));
             }
@@ -637,30 +636,7 @@ pub fn credentials_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn load(data_dir: &Path) -> Result<Loaded, ConfigError> {
-    let config_file = config_path(data_dir);
-    let config = if config_file.exists() {
-        let text = fs::read_to_string(&config_file)?;
-        let cleaned = jsonc::strip(&text);
-        let parsed = serde_json::from_str::<Config>(&cleaned)
-            .map_err(|err| ConfigError::Parse(err.to_string()))?;
-        parsed.validate().map_err(ConfigError::Parse)?;
-        parsed
-    } else {
-        Config::default()
-    };
-    let credentials_file = credentials_path(data_dir);
-    let credentials = if credentials_file.exists() {
-        let text = fs::read_to_string(&credentials_file)?;
-        serde_json::from_str(&text).map_err(|err| ConfigError::Parse(err.to_string()))?
-    } else {
-        Credentials::default()
-    };
-    Ok(Loaded {
-        config,
-        credentials,
-        config_path: config_file,
-        credentials_path: credentials_file,
-    })
+    load_layered_with_env(data_dir, None, |name| std::env::var(name).ok())
 }
 
 /// Layered load: global config -> workspace `.apatracode/config.jsonc` ->
