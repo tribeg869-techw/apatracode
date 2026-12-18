@@ -18,13 +18,15 @@ fn system_prompt_orders_instructions_agent_references_and_memory() {
     std::fs::create_dir_all(cwd.join(".apatracode")).unwrap();
     std::fs::write(cwd.join(".apatracode/memory.md"), "- Remembered fact").unwrap();
 
-    let mut config = Config::default();
-    config.instructions = vec!["docs/*.md".into(), "!docs/secret.md".into()];
-    config.references = vec![ReferenceConfig {
-        path: "docs/guide.md".into(),
-        description: "Docs".into(),
-    }];
-    config.default_agent = Some("reviewer".into());
+    let mut config = Config {
+        instructions: vec!["docs/*.md".into(), "!docs/secret.md".into()],
+        references: vec![ReferenceConfig {
+            path: "docs/guide.md".into(),
+            description: "Docs".into(),
+        }],
+        default_agent: Some("reviewer".into()),
+        ..Config::default()
+    };
     config.agents.insert(
         "reviewer".into(),
         AgentConfig {
