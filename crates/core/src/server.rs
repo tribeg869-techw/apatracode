@@ -697,77 +697,37 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
         }
         rpc::DOCTOR_RUN => {
             let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let include_paths = request.params["include_paths"]
+                .as_bool()
+                .or_else(|| request.params["includePaths"].as_bool())
+                .unwrap_or(false);
             let guard = engine.lock().await;
             let state = guard.config_state().clone();
-            let data_dir = state.data_dir();
-            let resolved = apatracode_config::resolve_model(&state.config, &state.credentials);
-            let mut checks: Vec<Value> = Vec::new();
-            let config_exists =
-                state.config_path.as_os_str().is_empty() || state.config_path.exists();
-            checks.push(json!({
-                "name": "config",
-                "ok": config_exists,
-                "detail": if state.config_path.as_os_str().is_empty() { "using defaults".to_string() } else if config_exists { format!("loaded {}", state.config_path.display()) } else { format!("missing {}", state.config_path.display()) }
-            }));
-            let keys = state.credentials.keys.len();
-            checks.push(json!({
-                "name": "credentials",
-                "ok": true,
-                "detail": format!("{keys} stored key(s)")
-            }));
-            checks.push(json!({
-                "name": "default model",
-                "ok": resolved.is_some(),
-                "detail": resolved.as_ref().map(|r| format!("{}:{}", r.provider_id, r.model)).unwrap_or_else(|| "no model configured".to_string())
-            }));
-            let enabled_providers = state
-                .config
-                .providers
-                .values()
-                .filter(|p| p.enabled)
-                .count();
-            checks.push(json!({
-                "name": "providers",
-                "ok": enabled_providers > 0,
-                "detail": format!("{enabled_providers} enabled provider(s)")
-            }));
-            let mut mcp_total = 0;
-            let mut mcp_connected = 0;
-            for status in guard.mcp().list() {
-                mcp_total += 1;
-                if status.connected {
-                    mcp_connected += 1;
-                }
-            }
-            checks.push(json!({
-                "name": "MCP",
-                "ok": mcp_connected == mcp_total,
-                "detail": format!("{mcp_connected}/{mcp_total} server(s) connected")
-            }));
-            checks.push(json!({
-                "name": "tools",
-                "ok": !guard.tool_specs().is_empty(),
-                "detail": format!("{} tool(s)", guard.tool_specs().len())
-            }));
-            if let Some(cwd) = cwd {
-                let path = Path::new(&cwd);
-                let exists = path.is_dir();
-                let detail = if exists {
-                    match crate::skills::discover(path, data_dir.as_deref(), &state.config.skills) {
-                        Ok(skills) => format!("{} skill(s) available", skills.len()),
-                        Err(err) => format!("skills error: {err}"),
-                    }
-                } else {
-                    "workspace is not a directory".to_string()
-                };
-                let skills_ok = exists
-                    && crate::skills::discover(path, data_dir.as_deref(), &state.config.skills)
-                        .is_ok();
-                checks.push(
-                    json!({"name": "workspace", "ok": exists && skills_ok, "detail": detail}),
-                );
-            }
-            write_line(writer, &Response::ok(id, json!({ "checks": checks }))).await?;
+            let mcp: Vec<(String, bool)> = guard
+                .mcp()
+                .list()
+                .into_iter()
+                .map(|status| (status.name.clone(), status.connected))
+                .collect();
+            let tool_count = guard.tool_specs().len();
+            drop(guard);
+            let checks = crate::doctor::run(
+                &state,
+                tool_count,
+                &mcp,
+                cwd.as_deref().map(Path::new),
+                include_paths,
+            );
+            let report = crate::doctor::report(&checks, &state.secrets());
+            let checks_json: Vec<Value> = checks
+                .iter()
+                .map(crate::doctor::DoctorCheck::to_json)
+                .collect();
+            write_line(
+                writer,
+                &Response::ok(id, json!({ "checks": checks_json, "report": report })),
+            )
+            .await?;
         }
         rpc::LOG_GET => {
             let data_dir = engine.lock().await.config_state().data_dir();

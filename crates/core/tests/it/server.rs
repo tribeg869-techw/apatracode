@@ -1962,3 +1962,108 @@ async fn queue_and_agent_rpcs_round_trip() {
     let response = read_value(&mut r).await;
     assert!(response["result"]["agent"].is_null(), "{response}");
 }
+
+#[test]
+fn doctor_module_checks_storage_compactor_endpoints_and_redacts_report() {
+    let dir = temp_dir("doctor-module");
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:test".into());
+    state
+        .credentials
+        .keys
+        .insert("openai".into(), "sk-doctor-secret".into());
+    state.config.providers.get_mut("openai").unwrap().base_url = "ftp://bad".into();
+    let cwd = temp_dir("doctor-workspace");
+    let checks =
+        apatracode_core::doctor::run(&state, 3, &[("docs".into(), false)], Some(&cwd), false);
+    let names: Vec<&str> = checks.iter().map(|check| check.name.as_str()).collect();
+    for expected in [
+        "config",
+        "credentials",
+        "default model",
+        "providers",
+        "provider endpoints",
+        "tools",
+        "MCP",
+        "workspace",
+        "storage",
+        "compactor",
+    ] {
+        assert!(names.contains(&expected), "{names:?}");
+    }
+    assert!(
+        !checks
+            .iter()
+            .find(|check| check.name == "provider endpoints")
+            .unwrap()
+            .ok
+    );
+    assert!(
+        checks
+            .iter()
+            .find(|check| check.name == "storage")
+            .unwrap()
+            .ok
+    );
+    assert!(
+        checks
+            .iter()
+            .find(|check| check.name == "compactor")
+            .unwrap()
+            .ok
+    );
+    assert!(!checks.iter().find(|check| check.name == "MCP").unwrap().ok);
+    let report = apatracode_core::doctor::report(&checks, &state.secrets());
+    assert!(!report.contains("sk-doctor-secret"));
+    assert!(
+        !report.contains(&dir.to_string_lossy().to_string()),
+        "{report}"
+    );
+    let secret_check = apatracode_core::doctor::DoctorCheck {
+        name: "leak".into(),
+        ok: true,
+        detail: "value sk-doctor-secret here".into(),
+    };
+    let redacted = apatracode_core::doctor::report(&[secret_check], &state.secrets());
+    assert!(redacted.contains("***"), "{redacted}");
+    assert!(!redacted.contains("sk-doctor-secret"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let credentials = dir.join("credentials.json");
+        std::fs::write(&credentials, "{}").unwrap();
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let checks = apatracode_core::doctor::run(&state, 3, &[], Some(&cwd), false);
+        assert!(
+            !checks
+                .iter()
+                .find(|check| check.name == "credentials")
+                .unwrap()
+                .ok
+        );
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let with_paths = apatracode_core::doctor::run(&state, 3, &[], Some(&cwd), true);
+    assert!(
+        with_paths
+            .iter()
+            .find(|check| check.name == "config")
+            .unwrap()
+            .detail
+            .contains(&dir.to_string_lossy().to_string())
+    );
+    let mut bad = state.clone();
+    bad.config.compaction.trigger_percent = 0;
+    let checks = apatracode_core::doctor::run(&bad, 1, &[], Some(&cwd), false);
+    assert!(
+        !checks
+            .iter()
+            .find(|check| check.name == "compactor")
+            .unwrap()
+            .ok
+    );
+}

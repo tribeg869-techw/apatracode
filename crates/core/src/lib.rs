@@ -3,6 +3,7 @@
 pub mod automation;
 pub mod config_state;
 pub mod context;
+pub mod doctor;
 pub mod engine;
 pub mod server;
 pub mod session;

@@ -305,6 +305,12 @@ skill, `/autocompact <tokens|default>` sets a per-chat compaction threshold, `/c
 estimated context use, `/doctor` runs environment checks and `/init` asks for `/init yes`
 before creating `AGENTS.md`.
 
+`/doctor` (TUI, desktop `/doctor` and `doctor/run`) checks config presence, credentials
+(including the 0600 file mode on unix), the default model, enabled providers and their endpoint
+schemes, tools, MCP connection count, workspace/skills, data-directory writability and compactor
+settings. The response carries the check rows plus a plain-text `report` with configured secrets
+redacted; paths only appear when the caller passes `include_paths: true`.
+
 On the desktop, Settings → Skills supports search, enabled/source filters, enable/disable
 toggles, multi-select batch enable/disable/delete, preview, raw Markdown editing (editing a
 bundled or extra skill saves a copy in the user/workspace directory) and deletion of user or
