@@ -7,8 +7,7 @@ use apatracode_core::skills::{
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = super::engine_helpers::temp_dir(tag);
-    dir
+    super::engine_helpers::temp_dir(tag)
 }
 
 fn write_skill(root: &std::path::Path, dir: &str, text: &str) -> PathBuf {
