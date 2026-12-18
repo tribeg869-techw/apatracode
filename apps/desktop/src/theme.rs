@@ -89,28 +89,27 @@ pub fn install(ctx: &Context) {
 
     ctx.set_fonts(fonts);
 
-    let mut style = (*ctx.style()).clone();
-    style.text_styles.insert(
-        TextStyle::Body,
-        FontId::new(13.0, FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        TextStyle::Button,
-        FontId::new(13.0, FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        TextStyle::Small,
-        FontId::new(12.0, FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        TextStyle::Heading,
-        FontId::new(14.0, bold_family()),
-    );
-    style.text_styles.insert(
-        TextStyle::Monospace,
-        FontId::new(12.5, FontFamily::Monospace),
-    );
-    ctx.set_style(style);
+    ctx.all_styles_mut(|style| {
+        style.text_styles.insert(
+            TextStyle::Body,
+            FontId::new(13.0, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            TextStyle::Button,
+            FontId::new(13.0, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            TextStyle::Small,
+            FontId::new(12.0, FontFamily::Proportional),
+        );
+        style
+            .text_styles
+            .insert(TextStyle::Heading, FontId::new(14.0, bold_family()));
+        style.text_styles.insert(
+            TextStyle::Monospace,
+            FontId::new(12.5, FontFamily::Monospace),
+        );
+    });
 
     let mut visuals = Visuals::dark();
     visuals.panel_fill = BG_BASE;

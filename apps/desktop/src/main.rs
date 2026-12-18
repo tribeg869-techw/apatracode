@@ -475,7 +475,7 @@ impl ApatraApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let (ctrl, shift, b, n, k, comma, tab, comma_shift) = ctx.input(|i| {
+        let (ctrl, shift, b, n, k, comma) = ctx.input(|i| {
             (
                 i.modifiers.ctrl,
                 i.modifiers.shift,
@@ -483,8 +483,6 @@ impl ApatraApp {
                 i.key_pressed(egui::Key::N),
                 i.key_pressed(egui::Key::K),
                 i.key_pressed(egui::Key::Comma),
-                i.key_pressed(egui::Key::Tab),
-                i.key_pressed(egui::Key::Comma) && i.modifiers.shift,
             )
         });
         if ctrl && shift && b {
@@ -496,7 +494,7 @@ impl ApatraApp {
         } else if ctrl && k {
             self.left_open = true;
             self.search_focus = true;
-        } else if ctrl && comma && !comma_shift {
+        } else if ctrl && comma {
             self.settings_open = true;
         }
         if self.approval.pending.is_some() {
@@ -516,16 +514,14 @@ impl ApatraApp {
             }
         } else if self.running && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.stop_turn();
-        } else if tab && !ctx.wants_keyboard_input() {
-            self.toggle_mode();
         }
     }
 
-    fn top_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("top")
-            .exact_height(36.0)
+    fn top_bar(&mut self, root: &mut egui::Ui) {
+        egui::Panel::top("top")
+            .exact_size(36.0)
             .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::symmetric(8, 6)))
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 ui.horizontal(|ui| {
                     if ui.button("☰").on_hover_text("Toggle sidebar (Ctrl+B)").clicked() {
                         self.left_open = !self.left_open;
@@ -562,13 +558,13 @@ impl ApatraApp {
             });
     }
 
-    fn sidebar_ui(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("sidebar")
+    fn sidebar_ui(&mut self, root: &mut egui::Ui) {
+        egui::Panel::left("sidebar")
             .resizable(true)
-            .default_width(260.0)
-            .width_range(200.0..=420.0)
+            .default_size(260.0)
+            .size_range(200.0..=420.0)
             .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::same(10)))
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::Image::new(egui::include_image!("../../../assets/logo.png"))
@@ -624,13 +620,13 @@ impl ApatraApp {
             });
     }
 
-    fn right_panel_ui(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("panel")
+    fn right_panel_ui(&mut self, root: &mut egui::Ui) {
+        egui::Panel::right("panel")
             .resizable(true)
-            .default_width(340.0)
-            .width_range(280.0..=560.0)
+            .default_size(340.0)
+            .size_range(280.0..=560.0)
             .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::same(10)))
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 let changes_count = self.changes.files.len();
                 ui.horizontal(|ui| {
                     for tab in RightTab::ALL {
@@ -1149,23 +1145,24 @@ impl ApatraApp {
 }
 
 impl eframe::App for ApatraApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
         self.drain_messages();
-        self.handle_shortcuts(ctx);
+        self.handle_shortcuts(&ctx);
         if self.running || self.approval.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
-        self.top_bar(ctx);
+        self.top_bar(root);
         if self.left_open {
-            self.sidebar_ui(ctx);
+            self.sidebar_ui(root);
         }
         if self.right_open {
-            self.right_panel_ui(ctx);
+            self.right_panel_ui(root);
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_BASE).inner_margin(Margin::same(12)))
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 if let Some(err) = &self.engine_error {
                     Frame::new()
                         .fill(BG_SURFACE)
@@ -1185,14 +1182,14 @@ impl eframe::App for ApatraApp {
                 if let Some(request) = &pending {
                     self.approval_ui(ui, request);
                 } else {
-                    self.composer_ui(ctx, ui);
+                    self.composer_ui(&ctx, ui);
                 }
                 if self.running && !self.reduce_motion {
                     ui.ctx().request_repaint_after(Duration::from_millis(50));
                 }
             });
         if self.settings_open {
-            self.settings_window(ctx);
+            self.settings_window(&ctx);
         }
     }
 }
