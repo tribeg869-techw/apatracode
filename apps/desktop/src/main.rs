@@ -162,7 +162,7 @@ impl ApatraApp {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
-            .expectr("tokio runtime");
+            .expect("tokio runtime");
         let (tx, rx) = std::sync::mpsc::channel();
         let loaded = apatracode_config::load(&apatracode_client::data_dir()).ok();
         if let Some(loaded) = &loaded {
@@ -222,7 +222,7 @@ impl ApatraApp {
             permission: loaded
                 .as_ref()
                 .map(|loaded| serde_json::to_value(loaded.config.permission).ok())
-                .and_then(|value| value.and_then(|v| v.as_str().map(str::to_string)))
+                .and_then(|value| value.and_then(|v| v.as_st().map(str::to_string)))
                 .unwrap_or_else(|| "forge".to_string()),
             settings: SettingsState::default(),
         };
@@ -252,21 +252,21 @@ impl ApatraApp {
         match setup {
             Ok((mut client, session, sessions, config, mcp)) => {
                 app.session_id = session["session_id"]
-                    .as_str()
+                    .as_st()
                     .unwrap_or_default()
                     .to_string();
                 app.sidebar.apply_sessions(&sessions);
                 app.sidebar.set_active(Some(app.session_id.clone()));
                 if let Some(config) = config {
                     app.settings.apply_config(&config);
-                    if let Some(permission) = config["permission"].as_str() {
+                    if let Some(permission) = config["permission"].as_st() {
                         app.permission = permission.to_string();
                     }
-                    if let Some(default_model) = config["defaultModel"].as_str()
+                    if let Some(default_model) = config["defaultModel"].as_st()
                         && let Some((provider_id, model)) = default_model.split_once(':')
                     {
                         app.model = model.to_string();
-                        if let Some(base) = config["providers"][provider_id]["baseUrl"].as_str() {
+                        if let Some(base) = config["providers"][provider_id]["baseUrl"].as_st() {
                             app.base_url = base.to_string();
                         }
                     }
@@ -358,7 +358,7 @@ impl ApatraApp {
     }
 
     fn cycle_permission(&mut self) {
-        let next = match self.permission.as_str() {
+        let next = match self.permission.as_st() {
             "guard" => "forge",
             "forge" => "blaze",
             _ => "guard",
@@ -391,7 +391,7 @@ impl ApatraApp {
         for path in self.attached.drain(..) {
             if let Ok(content) = std::fs::read_to_string(&path) {
                 let chunk: String = content.chars().take(100 * 1024).collect();
-                prompt.push_str(&format!("\n\n<file path=\"{path}\">\n{chunk}\n</file>"));
+                prompt.push_st(&format!("\n\n<file path=\"{path}\">\n{chunk}\n</file>"));
             }
         }
         self.input.clear();
@@ -421,8 +421,8 @@ impl ApatraApp {
     fn load_history(&mut self, messages: &[Value]) {
         self.timeline = TimelineState::default();
         for message in messages {
-            let role = message["role"].as_str().unwrap_or("");
-            let content = message["content"].as_str().unwrap_or("").to_string();
+            let role = message["role"].as_st().unwrap_or("");
+            let content = message["content"].as_st().unwrap_or("").to_string();
             match role {
                 "user" => self.timeline.push_user(content),
                 "assistant" if !content.is_empty() => {
@@ -486,7 +486,7 @@ impl ApatraApp {
                 }
                 Msg::Response { kind, result } => match (kind, result) {
                     (RespKind::TurnStart, Ok(value)) => {
-                        self.turn_id = value["turn_id"].as_str().map(str::to_string);
+                        self.turn_id = value["turn_id"].as_st().map(str::to_string);
                     }
                     (RespKind::TurnStart, Err(err)) => {
                         self.running = false;
@@ -497,7 +497,7 @@ impl ApatraApp {
                     }
                     (RespKind::NewSession, Ok(value)) => {
                         self.session_id =
-                            value["session_id"].as_str().unwrap_or_default().to_string();
+                            value["session_id"].as_st().unwrap_or_default().to_string();
                         self.sidebar.set_active(Some(self.session_id.clone()));
                         self.timeline = TimelineState::default();
                         self.changes = ChangesState::default();
@@ -509,7 +509,7 @@ impl ApatraApp {
                     }
                     (RespKind::Resumed, Ok(value)) => {
                         self.session_id =
-                            value["session_id"].as_str().unwrap_or_default().to_string();
+                            value["session_id"].as_st().unwrap_or_default().to_string();
                         self.sidebar.set_active(Some(self.session_id.clone()));
                         self.load_history(
                             value["messages"]
@@ -524,10 +524,10 @@ impl ApatraApp {
                     }
                     (RespKind::Config, Ok(value)) | (RespKind::ConfigSet, Ok(value)) => {
                         self.settings.apply_config(&value);
-                        if let Some(permission) = value["permission"].as_str() {
+                        if let Some(permission) = value["permission"].as_st() {
                             self.permission = permission.to_string();
                         }
-                        if let Some(language) = value["language"].as_str()
+                        if let Some(language) = value["language"].as_st()
                             && let Some(language) = apatracode_i18n::Language::parse(language)
                         {
                             set_language(language);
@@ -554,7 +554,7 @@ impl ApatraApp {
                                 .map(|items| {
                                     items
                                         .iter()
-                                        .filter_map(|item| item.as_str())
+                                        .filter_map(|item| item.as_st())
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 })
@@ -569,7 +569,7 @@ impl ApatraApp {
                                 format!(
                                     "{}: {}",
                                     tr("Model test failed"),
-                                    value["error"].as_str().unwrap_or("error")
+                                    value["error"].as_st().unwrap_or("error")
                                 ),
                             );
                         }
@@ -599,25 +599,25 @@ impl ApatraApp {
                     (RespKind::FilesList, Ok(value)) => {
                         if value["ok"] == true {
                             self.files
-                                .set_listing(value["content"].as_str().unwrap_or_default());
+                                .set_listing(value["content"].as_st().unwrap_or_default());
                         }
                     }
                     (RespKind::FindResults, Ok(value)) => {
                         if value["ok"] == true {
                             self.find
-                                .set_results(value["content"].as_str().unwrap_or_default());
+                                .set_results(value["content"].as_st().unwrap_or_default());
                         }
                     }
                     (RespKind::FilesPreview { path }, Ok(value)) => {
                         if value["ok"] == true {
                             self.files
-                                .set_preview(&path, value["content"].as_str().unwrap_or_default());
+                                .set_preview(&path, value["content"].as_st().unwrap_or_default());
                         }
                     }
                     (RespKind::FindPreview { path }, Ok(value)) => {
                         if value["ok"] == true {
                             self.find
-                                .set_preview(&path, value["content"].as_str().unwrap_or_default());
+                                .set_preview(&path, value["content"].as_st().unwrap_or_default());
                         }
                     }
                     (_, Err(err)) => {
@@ -753,7 +753,7 @@ impl ApatraApp {
                         {
                             self.toggle_mode();
                         }
-                        let permission_label = t(match self.permission.as_str() {
+                        let permission_label = t(match self.permission.as_st() {
                             "guard" => "Guard",
                             "blaze" => "Blaze",
                             _ => "Forge",
@@ -775,12 +775,12 @@ impl ApatraApp {
     }
 
     fn sidebar_ui(&mut self, root: &mut egui::Ui) {
-        let collapsed = egui::Panel::leftr("sidebar_collapsed")
+        let collapsed = egui::Panel::left("sidebar_collapsed")
             .exact_size(0.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::new());
-        let expanded_panel = egui::Panel::leftr("sidebar")
+        let expanded_panel = egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(260.0)
             .size_range(200.0..=420.0)
@@ -831,7 +831,7 @@ impl ApatraApp {
                     TEXT_SECONDARY,
                 ));
                 egui::ScrollArea::vertical()
-                    .id_saltr("sessions")
+                    .id_salt("sessions")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let active = self.sidebar.active_id.clone();
@@ -843,7 +843,7 @@ impl ApatraApp {
                             } else {
                                 entry.preview.chars().take(28).collect::<String>()
                             };
-                            let selected = active.as_deref() == Some(entry.id.as_str());
+                            let selected = active.as_deref() == Some(entry.id.as_st());
                             let label = format!("{title}  ·  {}", age_label(entry.updated_at));
                             if ui.selectable_label(selected, label).clicked() {
                                 self.resume_session(entry.id.clone());
@@ -863,12 +863,12 @@ impl ApatraApp {
     }
 
     fn right_panel_ui(&mut self, root: &mut egui::Ui) {
-        let collapsed = egui::Panel::rightr("panel_collapsed")
+        let collapsed = egui::Panel::right("panel_collapsed")
             .exact_size(0.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::new());
-        let expanded_panel = egui::Panel::rightr("panel")
+        let expanded_panel = egui::Panel::right("panel")
             .resizable(true)
             .default_size(340.0)
             .size_range(280.0..=560.0)
@@ -932,7 +932,7 @@ impl ApatraApp {
             return;
         }
         egui::ScrollArea::vertical()
-            .id_saltr("changes")
+            .id_salt("changes")
             .show(ui, |ui| {
                 let files: Vec<FileChange> = self.changes.files.clone();
                 for file in files {
@@ -1020,7 +1020,7 @@ impl ApatraApp {
             return;
         }
         egui::ScrollArea::vertical()
-            .id_saltr("terminal")
+            .id_salt("terminal")
             .show(ui, |ui| {
                 for entry in &self.terminal.entries {
                     Frame::new()
@@ -1088,7 +1088,7 @@ impl ApatraApp {
             return;
         }
         egui::ScrollArea::vertical()
-            .id_saltr("files")
+            .id_salt("files")
             .show(ui, |ui| {
                 let entries = self.files.entries.clone();
                 for path in entries {
@@ -1168,25 +1168,23 @@ impl ApatraApp {
             ));
             return;
         }
-        egui::ScrollArea::vertical()
-            .id_saltr("find")
-            .show(ui, |ui| {
-                let hits = self.find.hits.clone();
-                for hit in hits {
-                    let label = format!("{}:{}  {}", hit.path, hit.line, hit.text);
-                    if ui
-                        .selectable_label(false, theme::mono(label, 12.0, TEXT_PRIMARY))
-                        .clicked()
-                    {
-                        let start = hit.line.saturating_sub(6).max(1);
-                        self.call_read(
-                            "read_file",
-                            json!({"path": hit.path, "start_line": start, "limit": 24}),
-                            RespKind::FindPreview { path: hit.path },
-                        );
-                    }
+        egui::ScrollArea::vertical().id_salt("find").show(ui, |ui| {
+            let hits = self.find.hits.clone();
+            for hit in hits {
+                let label = format!("{}:{}  {}", hit.path, hit.line, hit.text);
+                if ui
+                    .selectable_label(false, theme::mono(label, 12.0, TEXT_PRIMARY))
+                    .clicked()
+                {
+                    let start = hit.line.saturating_sub(6).max(1);
+                    self.call_read(
+                        "read_file",
+                        json!({"path": hit.path, "start_line": start, "limit": 24}),
+                        RespKind::FindPreview { path: hit.path },
+                    );
                 }
-            });
+            }
+        });
     }
 
     fn timeline_ui(&mut self, ui: &mut egui::Ui) {
@@ -1226,7 +1224,7 @@ impl ApatraApp {
             return;
         }
         egui::ScrollArea::vertical()
-            .id_saltr("timeline")
+            .id_salt("timeline")
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1328,7 +1326,7 @@ impl ApatraApp {
                                                 Some(false) => ERROR,
                                                 None => self.pulse_color(),
                                             };
-                                            ui.label(theme::textr("●", 12.0, dot_color));
+                                            ui.label(theme::text("●", 12.0, dot_color));
                                             ui.label(theme::mono(tool.clone(), 12.0, TEXT_PRIMARY));
                                             ui.label(theme::mono(
                                                 preview.clone(),
@@ -1423,7 +1421,7 @@ impl ApatraApp {
                 for (index, path) in self.attached.iter().enumerate() {
                     let name = Path::new(path)
                         .file_name()
-                        .and_then(|n| n.to_str())
+                        .and_then(|n| n.to_st())
                         .unwrap_or(path)
                         .to_string();
                     if ui.small_button(format!("{name} ✕")).clicked() {
@@ -1479,10 +1477,10 @@ impl ApatraApp {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(theme::textr("✦", 12.0, ACCENT2));
+                    ui.label(theme::text("✦", 12.0, ACCENT2));
                     ui.label(theme::mono(self.model.clone(), 12.0, TEXT_PRIMARY))
                         .on_hover_text(tr("Model (APATRACODE_MODEL)"));
-                    ui.label(theme::textr("🛡", 12.0, TEXT_SECONDARY))
+                    ui.label(theme::text("🛡", 12.0, TEXT_SECONDARY))
                         .on_hover_text(tr("Writes and commands always ask for approval"));
                     let mode_label = if self.mode == "spark" {
                         "⚖ Spark"
