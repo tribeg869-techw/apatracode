@@ -278,6 +278,17 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Kosongkan untuk mempertahankan kunci yang ada",
     ),
     ("Theme", "Tema"),
+    ("Skills", "Skill"),
+    (
+        "Use: /skill <name> [message]",
+        "Pakai: /skill <nama> [pesan]",
+    ),
+    (
+        "Skills from .apatracode/skills/<name>/SKILL.md; use /skill <name>.",
+        "Skill dari .apatracode/skills/<name>/SKILL.md; pakai /skill <nama>.",
+    ),
+    ("Use skill", "Pakai skill"),
+    ("No skills found", "Tidak ada skill"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

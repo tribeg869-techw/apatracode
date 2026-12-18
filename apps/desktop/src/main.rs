@@ -67,6 +67,7 @@ enum RespKind {
     McpAction,
     ProviderTest,
     Compact,
+    SkillGet { name: String },
 }
 
 enum Msg {
@@ -250,11 +251,15 @@ impl ApatraApp {
                 .map_err(|e| e.to_string())?;
             let config = client.request(rpc::CONFIG_GET, json!({})).await.ok();
             let mcp = client.request(rpc::MCP_LIST, json!({})).await.ok();
-            Ok::<_, String>((client, session, sessions, config, mcp))
+            let skills = client
+                .request(rpc::SKILLS_LIST, json!({"cwd": cwd}))
+                .await
+                .ok();
+            Ok::<_, String>((client, session, sessions, config, mcp, skills))
         });
 
         match setup {
-            Ok((mut client, session, sessions, config, mcp)) => {
+            Ok((mut client, session, sessions, config, mcp, skills)) => {
                 app.session_id = session["session_id"]
                     .as_str()
                     .unwrap_or_default()
@@ -277,6 +282,9 @@ impl ApatraApp {
                 }
                 if let Some(mcp) = mcp {
                     app.settings.apply_mcp_status(&mcp["servers"]);
+                }
+                if let Some(skills) = skills {
+                    app.settings.apply_skills(&skills);
                 }
                 if let Some(mut notes) = client.take_notifications() {
                     let tx = app.tx.clone();
@@ -598,6 +606,21 @@ impl ApatraApp {
                     }
                     (RespKind::McpAction, Err(err)) => {
                         self.settings.set_test_result(false, err);
+                    }
+                    (RespKind::SkillGet { name }, Ok(value)) => {
+                        let content = value["content"].as_str().unwrap_or_default();
+                        let block = format!("<skill name=\"{name}\">\n{content}\n</skill>");
+                        self.input = if self.input.trim().is_empty() {
+                            format!("{block}\n\n")
+                        } else {
+                            format!("{block}\n\n{}", self.input)
+                        };
+                        self.settings_open = false;
+                    }
+                    (RespKind::SkillGet { .. }, Err(err)) => {
+                        self.timeline.cards.push(Card::Notice {
+                            text: format!("{}: {err}", tr("error")),
+                        });
                     }
                     (RespKind::Sessions, Ok(value)) => self.sidebar.apply_sessions(&value),
                     (RespKind::FilesList, Ok(value)) => {
@@ -1748,6 +1771,7 @@ impl ApatraApp {
         let mut remove_provider: Option<String> = None;
         let mut save_compaction = false;
         let mut compact_now = false;
+        let mut use_skill: Option<String> = None;
         let mut new_theme: Option<&'static str> = None;
         let mut new_permission: Option<String> = None;
         let mut new_language: Option<&'static str> = None;
@@ -1761,6 +1785,7 @@ impl ApatraApp {
                     for (tab, label) in [
                         (SettingsTab::Models, tr("Models")),
                         (SettingsTab::Mcp, "MCP".to_string()),
+                        (SettingsTab::Skills, tr("Skills")),
                         (SettingsTab::General, tr("General")),
                     ] {
                         if ui
@@ -1918,6 +1943,45 @@ impl ApatraApp {
                                 self.settings.server_form = None;
                             }
                         }
+                    }
+                    SettingsTab::Skills => {
+                        ui.label(theme::bold(tr("Skills"), 13.0, text_primary()));
+                        let groups = self.settings.skills_by_topic();
+                        if groups.is_empty() {
+                            ui.label(theme::text(
+                                tr("No skills found"),
+                                12.0,
+                                text_secondary(),
+                            ));
+                        }
+                        for (topic, skills) in groups {
+                            ui.label(theme::bold(topic, 12.0, accent2()));
+                            for skill in skills {
+                                ui.horizontal(|ui| {
+                                    ui.label(theme::mono(
+                                        skill.name.clone(),
+                                        12.0,
+                                        text_primary(),
+                                    ));
+                                    if !skill.description.is_empty() {
+                                        ui.label(theme::text(
+                                            skill.description.clone(),
+                                            11.0,
+                                            text_secondary(),
+                                        ));
+                                    }
+                                    if ui.button(tr("Use skill")).clicked() {
+                                        use_skill = Some(skill.name.clone());
+                                    }
+                                });
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.label(theme::text(
+                            tr("Skills from .apatracode/skills/<name>/SKILL.md; use /skill <name>."),
+                            11.0,
+                            text_secondary(),
+                        ));
                     }
                     SettingsTab::General => {
                         ui.label(theme::bold(tr("Permission preset"), 13.0, text_primary()));
@@ -2154,6 +2218,13 @@ impl ApatraApp {
                 RespKind::McpAction,
                 rpc::MCP_REMOVE_SERVER,
                 json!({"name": name}),
+            );
+        }
+        if let Some(name) = use_skill {
+            self.request(
+                RespKind::SkillGet { name: name.clone() },
+                rpc::SKILLS_GET,
+                json!({"cwd": self.cwd, "name": name}),
             );
         }
         if let Some(preset) = new_permission {

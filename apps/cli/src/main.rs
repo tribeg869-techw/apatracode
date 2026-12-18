@@ -113,6 +113,7 @@ struct ToolsColumn {
     read: Vec<String>,
     write: Vec<String>,
     shell: Vec<String>,
+    skills: Vec<(String, String)>,
 }
 
 struct ScreenCtx<'a> {
@@ -122,6 +123,7 @@ struct ScreenCtx<'a> {
     read_tools: &'a [String],
     write_tools: &'a [String],
     shell_tools: &'a [String],
+    skills: &'a [(String, String)],
 }
 
 struct AnimState {
@@ -358,6 +360,18 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
         write_tools = vec!["write_file".into(), "edit_file".into()];
         shell_tools = vec!["run_command".into()];
     }
+    let mut skills = Vec::new();
+    if let Ok(value) = engine.request(rpc::SKILLS_LIST, json!({"cwd": cwd})).await
+        && let Some(items) = value["skills"].as_array()
+    {
+        for item in items {
+            let Some(name) = item["name"].as_str() else {
+                continue;
+            };
+            let topic = item["topic"].as_str().unwrap_or("General");
+            skills.push((topic.to_string(), name.to_string()));
+        }
+    }
 
     let mut terminal = ratatui::init();
     let result = tui_loop(
@@ -371,6 +385,7 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
             read: read_tools,
             write: write_tools,
             shell: shell_tools,
+            skills,
         },
     )
     .await;
@@ -403,6 +418,7 @@ async fn tui_loop(
         read_tools: &tools.read,
         write_tools: &tools.write,
         shell_tools: &tools.shell,
+        skills: &tools.skills,
     };
     let mut state = AnimState::new();
     state
@@ -520,6 +536,40 @@ async fn tui_loop(
                                         }
                                         Err(err) => {
                                             app.transcript.push(Block::Notice(format!("{}: {err}", t("error"))));
+                                        }
+                                    }
+                                }
+                                CliCommand::Skill { name, rest } => {
+                                    if name.is_empty() {
+                                        app.transcript
+                                            .push(Block::Notice(t("Use: /skill <name> [message]")));
+                                    } else {
+                                        match engine
+                                            .request(
+                                                rpc::SKILLS_GET,
+                                                json!({"cwd": cwd, "name": name}),
+                                            )
+                                            .await
+                                        {
+                                            Ok(result) => {
+                                                let content = result["content"]
+                                                    .as_str()
+                                                    .unwrap_or_default();
+                                                let block = format!(
+                                                    "<skill name=\"{name}\">\n{content}\n</skill>"
+                                                );
+                                                app.input = if rest.is_empty() {
+                                                    format!("{block}\n\n")
+                                                } else {
+                                                    format!("{block}\n\n{rest}")
+                                                };
+                                            }
+                                            Err(err) => {
+                                                app.transcript.push(Block::Notice(format!(
+                                                    "{}: {err}",
+                                                    t("error")
+                                                )));
+                                            }
                                         }
                                     }
                                 }
@@ -723,7 +773,11 @@ fn draw_welcome(
 
     let columns = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .constraints([
+            Constraint::Percentage(33),
+            Constraint::Percentage(34),
+            Constraint::Percentage(33),
+        ])
         .split(rows[1]);
 
     let join_tools = |tools: &[String]| {
@@ -756,6 +810,32 @@ fn draw_welcome(
         columns[0],
     );
 
+    let mut skill_lines: Vec<Line> = Vec::new();
+    let mut current_topic = "";
+    for (topic, name) in screen.skills {
+        if topic != current_topic {
+            current_topic = topic;
+            skill_lines.push(Line::from(Span::styled(
+                topic.clone(),
+                Style::default().fg(Color::Cyan),
+            )));
+        }
+        skill_lines.push(Line::from(format!("  {name}")));
+    }
+    if skill_lines.is_empty() {
+        skill_lines.push(Line::from("—"));
+    }
+    skill_lines.push(Line::from(""));
+    skill_lines.push(Line::from(t(
+        "Skills from .apatracode/skills/<name>/SKILL.md; use /skill <name>.",
+    )));
+    frame.render_widget(
+        Paragraph::new(Text::from(skill_lines))
+            .wrap(Wrap { trim: false })
+            .block(WidgetBlock::bordered().title(t("Skills"))),
+        columns[1],
+    );
+
     let short_session: String = screen.session_id.chars().take(8).collect();
     let info_lines = vec![
         Line::from(vec![
@@ -785,7 +865,7 @@ fn draw_welcome(
         Paragraph::new(Text::from(info_lines))
             .wrap(Wrap { trim: false })
             .block(WidgetBlock::bordered().title(t("session"))),
-        columns[1],
+        columns[2],
     );
 }
 

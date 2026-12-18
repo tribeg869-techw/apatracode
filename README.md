@@ -128,6 +128,25 @@ Three columns, all animated:
 - Motion: panel slide open/close, card fade+slide, pulsing approval border and running dot,
   logo glow; Reduce motion turns them off.
 
+## Skills
+
+Skills are Markdown instruction packs in `.apatracode/skills/<name>/SKILL.md` inside a workspace
+(and `skills/<name>/SKILL.md` in the data directory for user-wide skills; workspace skills win on
+name clashes). Optional frontmatter sets `name`, `description` and `topic`; the body is the skill
+content. In the TUI, skills appear grouped by topic in the welcome panel and `/skill <name>
+[message]` inserts `<skill name="...">…</skill>` followed by your message into the prompt input.
+In the desktop, Settings → Skills lists them grouped by topic and `Use skill` inserts the same
+block at the start of the composer.
+
+```markdown
+---
+name: demo
+description: Short explanation
+topic: Rust
+---
+Instructions inserted into the prompt.
+```
+
 ## Assets and fonts
 
 - Font: **Spline Sans Mono** (SIL Open Font License 1.1) in `assets/fonts/` with `OFL.txt`,

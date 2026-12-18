@@ -575,6 +575,7 @@ pub enum SettingsTab {
     #[default]
     Models,
     Mcp,
+    Skills,
     General,
 }
 
@@ -627,6 +628,13 @@ pub struct ServerForm {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillRow {
+    pub name: String,
+    pub description: String,
+    pub topic: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestResult {
     pub ok: bool,
     pub message: String,
@@ -640,6 +648,7 @@ pub struct SettingsState {
     pub provider_form: Option<ProviderForm>,
     pub server_form: Option<ServerForm>,
     pub test_result: Option<TestResult>,
+    pub skills: Vec<SkillRow>,
     pub permission: String,
     pub language: String,
     pub theme: String,
@@ -776,6 +785,35 @@ impl SettingsState {
                 row.error = status["error"].as_str().map(str::to_string);
             }
         }
+    }
+
+    pub fn apply_skills(&mut self, result: &Value) {
+        let mut skills = Vec::new();
+        if let Some(items) = result["skills"].as_array() {
+            for item in items {
+                let Some(name) = item["name"].as_str() else {
+                    continue;
+                };
+                skills.push(SkillRow {
+                    name: name.to_string(),
+                    description: item["description"].as_str().unwrap_or_default().to_string(),
+                    topic: item["topic"].as_str().unwrap_or("General").to_string(),
+                });
+            }
+        }
+        self.skills = skills;
+    }
+
+    /// Skills grouped by topic in first-seen order.
+    pub fn skills_by_topic(&self) -> Vec<(String, Vec<SkillRow>)> {
+        let mut groups: Vec<(String, Vec<SkillRow>)> = Vec::new();
+        for skill in &self.skills {
+            match groups.iter_mut().find(|(topic, _)| *topic == skill.topic) {
+                Some((_, rows)) => rows.push(skill.clone()),
+                None => groups.push((skill.topic.clone(), vec![skill.clone()])),
+            }
+        }
+        groups
     }
 
     pub fn open_provider_form(&mut self) {

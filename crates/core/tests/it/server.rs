@@ -976,3 +976,64 @@ async fn tools_list_reports_registered_tools_and_risk() {
         .expect("run_command listed");
     assert_eq!(run["risk"], "execute");
 }
+
+#[tokio::test]
+async fn skills_list_and_get_rpc() {
+    let dir = temp_dir("rpc-skills");
+    let skill_file = dir
+        .join(".apatracode")
+        .join("skills")
+        .join("demo")
+        .join("SKILL.md");
+    std::fs::create_dir_all(skill_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &skill_file,
+        "---\nname: demo\ndescription: Demo skill\ntopic: Rust\n---\nUse demo rules.",
+    )
+    .unwrap();
+    let mut state = apatracode_core::ConfigState::default();
+    state.config_path = dir.join("config.jsonc");
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "skills/list", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["skills"][0]["name"], "demo",
+        "{response}"
+    );
+    assert_eq!(
+        response["result"]["skills"][0]["topic"], "Rust",
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "skills/get", "params": {"cwd": dir, "name": "demo"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["content"], "Use demo rules.",
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "skills/get", "params": {"cwd": dir, "name": "nope"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["error"]["code"], -32000, "{response}");
+}

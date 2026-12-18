@@ -30,6 +30,7 @@ pub struct App {
 pub enum CliCommand {
     None,
     Compact,
+    Skill { name: String, rest: String },
     Turn(String),
 }
 
@@ -119,6 +120,15 @@ impl App {
         self.input.clear();
         if text == "/compact" {
             CliCommand::Compact
+        } else if let Some(rest) = text.strip_prefix("/skill")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            let rest = rest.trim_start();
+            let (name, rest) = match rest.split_once(char::is_whitespace) {
+                Some((name, rest)) => (name.to_string(), rest.trim_start().to_string()),
+                None => (rest.to_string(), String::new()),
+            };
+            CliCommand::Skill { name, rest }
         } else {
             CliCommand::Turn(text)
         }
@@ -204,6 +214,42 @@ mod tests {
         });
         assert!(
             matches!(&app.transcript[0], Block::Notice(text) if text.contains("100 → 20") && text.contains("short"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod skill_tests {
+    use super::*;
+
+    #[test]
+    fn slash_skill_splits_name_and_rest() {
+        let mut app = App::new();
+        app.input = "/skill demo explain this".into();
+        assert_eq!(
+            app.command(),
+            CliCommand::Skill {
+                name: "demo".into(),
+                rest: "explain this".into()
+            }
+        );
+        app.input = "/skill demo".into();
+        assert_eq!(
+            app.command(),
+            CliCommand::Skill {
+                name: "demo".into(),
+                rest: String::new()
+            }
+        );
+        app.input = "/skilldemo".into();
+        assert_eq!(app.command(), CliCommand::Turn("/skilldemo".into()));
+        app.input = "/skill".into();
+        assert_eq!(
+            app.command(),
+            CliCommand::Skill {
+                name: String::new(),
+                rest: String::new()
+            }
         );
     }
 }

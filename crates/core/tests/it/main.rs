@@ -3,6 +3,7 @@ mod engine;
 mod engine_helpers;
 mod permissions;
 mod server;
+mod skills;
 
 use std::io::Write;
 use std::path::PathBuf;

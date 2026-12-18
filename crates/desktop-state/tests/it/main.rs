@@ -550,3 +550,23 @@ fn settings_apply_config_reads_theme() {
     defaulted.apply_config(&json!({}));
     assert_eq!(defaulted.theme, "dark");
 }
+
+#[test]
+fn settings_skills_apply_and_group_by_topic() {
+    let mut settings = SettingsState::default();
+    settings.apply_skills(&json!({
+        "skills": [
+            {"name": "zeta", "description": "Z", "topic": "Rust"},
+            {"name": "alpha", "description": "A", "topic": "General"},
+            {"name": "beta", "description": "B", "topic": "Rust"}
+        ]
+    }));
+    assert_eq!(settings.skills.len(), 3);
+    let groups = settings.skills_by_topic();
+    assert_eq!(groups[0].0, "Rust");
+    assert_eq!(groups[0].1.len(), 2);
+    assert_eq!(groups[1].0, "General");
+    assert_eq!(settings.tab, SettingsTab::Models);
+    settings.tab = SettingsTab::Skills;
+    assert_eq!(settings.tab, SettingsTab::Skills);
+}

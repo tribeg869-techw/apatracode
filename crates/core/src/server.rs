@@ -164,6 +164,8 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::MCP_SET_SERVER
         | rpc::MCP_REMOVE_SERVER
         | rpc::MCP_RECONNECT
+        | rpc::SKILLS_LIST
+        | rpc::SKILLS_GET
         | rpc::SESSION_LATEST
         | rpc::SESSION_LIST
         | rpc::TOOL_CALL
@@ -644,6 +646,61 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 })
                 .collect();
             write_line(writer, &Response::ok(id, json!({ "tools": tools }))).await?;
+        }
+        rpc::SKILLS_LIST => {
+            let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
+                    .await;
+            };
+            let data_dir = engine.lock().await.config_state().data_dir();
+            let skills = crate::skills::list_skills(Path::new(&cwd), data_dir.as_deref());
+            let items: Vec<Value> = skills
+                .into_iter()
+                .map(|skill| {
+                    json!({
+                        "name": skill.name,
+                        "description": skill.description,
+                        "topic": skill.topic,
+                    })
+                })
+                .collect();
+            write_line(writer, &Response::ok(id, json!({ "skills": items }))).await?;
+        }
+        rpc::SKILLS_GET => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let name = request.params["name"].as_str().map(str::to_string);
+            let (Some(cwd), Some(name)) = (cwd, name) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `cwd` or `name`"),
+                )
+                .await;
+            };
+            let data_dir = engine.lock().await.config_state().data_dir();
+            match crate::skills::get_skill(Path::new(&cwd), data_dir.as_deref(), &name) {
+                Some(skill) => {
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            id,
+                            json!({
+                                "name": skill.name,
+                                "description": skill.description,
+                                "topic": skill.topic,
+                                "content": skill.content,
+                            }),
+                        ),
+                    )
+                    .await?;
+                }
+                None => {
+                    write_line(
+                        writer,
+                        &Response::error(Some(id), -32000, format!("unknown skill `{name}`")),
+                    )
+                    .await?;
+                }
+            }
         }
         rpc::SESSION_LIST => {
             let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {

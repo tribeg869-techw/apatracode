@@ -4,6 +4,7 @@ pub mod config_state;
 pub mod engine;
 pub mod server;
 pub mod session;
+pub mod skills;
 
 pub use config_state::ConfigState;
 pub use engine::{Approver, CompactionInfo, DenyAll, Engine, EngineError, MAX_STEPS, Mode};
