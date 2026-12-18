@@ -33,7 +33,7 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 pub struct EngineClient {
     _child: Option<tokio::process::Child>,
     writer_tx: mpsc::UnboundedSender<String>,
-    notifications: mpsc::UnboundedReceiver<Notification>,
+    notifications: Option<mpsc::UnboundedReceiver<Notification>>,
     pending: Pending,
     next_id: u64,
 }
@@ -96,7 +96,7 @@ impl EngineClient {
         EngineClient {
             _child: None,
             writer_tx,
-            notifications: notif_rx,
+            notifications: Some(notif_rx),
             pending,
             next_id: 1,
         }
@@ -149,7 +149,16 @@ impl EngineClient {
     }
 
     pub async fn next_notification(&mut self) -> Option<Notification> {
-        self.notifications.recv().await
+        match self.notifications.as_mut() {
+            Some(receiver) => receiver.recv().await,
+            None => None,
+        }
+    }
+
+    /// Hands the notification stream to a background task (the desktop keeps
+    /// requests and notifications on separate tasks).
+    pub fn take_notifications(&mut self) -> Option<mpsc::UnboundedReceiver<Notification>> {
+        self.notifications.take()
     }
 }
 
