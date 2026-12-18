@@ -2073,14 +2073,12 @@ impl ApatraApp {
                     });
                 }
             });
-        if save {
-            if let Some((name, content)) = self.settings.save_skill_editor() {
-                self.request(
-                    RespKind::SkillSaved,
-                    rpc::SKILLS_SAVE,
-                    json!({"cwd": self.cwd, "name": name, "content": content}),
-                );
-            }
+        if save && let Some((name, content)) = self.settings.save_skill_editor() {
+            self.request(
+                RespKind::SkillSaved,
+                rpc::SKILLS_SAVE,
+                json!({"cwd": self.cwd, "name": name, "content": content}),
+            );
         }
         if cancel {
             self.settings.skill_editor = None;
