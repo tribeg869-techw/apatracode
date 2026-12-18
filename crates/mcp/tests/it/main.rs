@@ -506,7 +506,7 @@ async fn legacy_sse_transport_connects_and_lists_tools() {
             let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\n";
             let _ = get_sock.write_all(headers.as_bytes()).await;
             let _ = get_sock
-                .write_all(format!("event: endpoint\ndata: /messages?sessionId=s1\n\n").as_bytes())
+                .write_all("event: endpoint\ndata: /messages?sessionId=s1\n\n".as_bytes())
                 .await;
             let (mut post_sock, _) = listener.accept().await.unwrap();
             let (_phead, body) = read_request(&mut post_sock).await;
