@@ -693,6 +693,14 @@ async fn git_tools_work_inside_repo_and_refuse_outside() {
     use apatracode_tools::{
         GitBranch, GitCheckout, GitCommit, GitDiff, GitLog, GitShow, GitStatus,
     };
+    let git_ok = std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+    if !git_ok {
+        return;
+    }
     let dir = temp_dir("git-tools");
     run_git_setup(&dir, &["init", "-q"]);
     run_git_setup(&dir, &["config", "user.email", "test@example.com"]);
