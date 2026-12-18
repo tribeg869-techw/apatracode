@@ -44,7 +44,7 @@ pub struct ServerStatus {
 }
 
 pub enum Transport {
-    Stdio(stdio::StdioTransport),
+    Stdio(Box<stdio::StdioTransport>),
     Http(http::HttpTransport),
 }
 
@@ -77,7 +77,10 @@ impl McpClient {
                 command,
                 environment,
                 ..
-            } => Transport::Stdio(stdio::StdioTransport::spawn(command, environment)?),
+            } => Transport::Stdio(Box::new(stdio::StdioTransport::spawn(
+                command,
+                environment,
+            )?)),
             McpServerConfig::Remote { url, headers, .. } => {
                 Transport::Http(http::HttpTransport::new(url, headers))
             }
