@@ -1681,3 +1681,284 @@ async fn automation_and_goal_rpc_round_trip() {
     let response = read_value(&mut r).await;
     assert!(response["result"]["goal"].is_null(), "{response}");
 }
+
+#[tokio::test]
+async fn memory_rpcs_list_save_replace_and_remove() {
+    let (engine, _store, _dir) = setup(Scripted::new(vec![]), "rpc-memory");
+    let (mut w, mut r) = start(engine).await;
+    let cwd = temp_dir("rpc-memory-cwd");
+    let cwd_text = cwd.to_string_lossy().to_string();
+
+    send(
+        &mut w,
+        json!({"id": 1, "method": "memory/save", "params": {
+            "cwd": cwd, "content": "Prefer cargo test --locked", "folder": "core"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["entry"]["folder"], "core", "{response}");
+    assert_eq!(
+        response["result"]["entry"]["content"],
+        "Prefer cargo test --locked"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "memory/save", "params": {
+            "cwd": cwd, "content": "Always strip ANSI codes", "folder": "build",
+            "keywords": ["ansi", "logs"], "trigger_only": true
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["entry"]["folder"], "build", "{response}");
+    assert_eq!(response["result"]["entry"]["trigger_only"], true);
+    assert_eq!(response["result"]["entry"]["keywords"][0], "ansi");
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "memory/list", "params": {"cwd": cwd, "folder": "build"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let entries = response["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{response}");
+    assert_eq!(entries[0]["content"], "Always strip ANSI codes");
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "memory/save", "params": {
+            "cwd": cwd, "content": "Strip ANSI codes before diffing", "folder": "build",
+            "keywords": ["ansi"],
+            "replace": {"folder": "build", "content": "Always strip ANSI codes"}
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["entry"]["content"], "Strip ANSI codes before diffing",
+        "{response}"
+    );
+    assert!(response["result"]["entry"].get("trigger_only") == Some(&json!(false)));
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "memory/list", "params": {"cwd": cwd, "folder": "build"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let entries = response["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{response}");
+    assert_eq!(entries[0]["content"], "Strip ANSI codes before diffing");
+    assert_eq!(entries[0]["keywords"], json!(["ansi"]));
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "memory/save", "params": {
+            "cwd": cwd, "content": "x", "folder": "build",
+            "replace": {"folder": "build", "content": "not there"}
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not found"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 7, "method": "memory/remove", "params": {
+            "cwd": cwd, "folder": "build", "content": "Strip ANSI codes before diffing"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["removed"], true, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 8, "method": "memory/list", "params": {"cwd": cwd}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let entries = response["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{response}");
+    assert_eq!(entries[0]["folder"], "core");
+
+    // Disabled memory refuses saves.
+    let dir = temp_dir("rpc-memory-disabled");
+    let mut state = ConfigState::default();
+    state.config.memory.enabled = false;
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        SessionStore::new(dir.join("sessions")),
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    send(
+        &mut w,
+        json!({"id": 9, "method": "memory/save", "params": {"cwd": cwd_text, "content": "nope"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("memory is disabled"),
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn queue_and_agent_rpcs_round_trip() {
+    use apatracode_config::{AgentConfig, ToolFilter};
+
+    let dir = temp_dir("rpc-queue-agent");
+    let mut state = ConfigState::default();
+    state.config.agents.insert(
+        "reviewer".into(),
+        AgentConfig {
+            description: "Reviewer".into(),
+            instructions: "Review only".into(),
+            tools: ToolFilter::default(),
+            model: None,
+            read_only: true,
+        },
+    );
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        SessionStore::new(dir.join("sessions")),
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let cwd = temp_dir("rpc-queue-agent-cwd");
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "queue/add", "params": {"session_id": session_id, "content": "first"}}),
+    )
+    .await;
+    let first = read_value(&mut r).await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    send(
+        &mut w,
+        json!({"id": 3, "method": "queue/add", "params": {"session_id": session_id, "content": "second"}}),
+    )
+    .await;
+    let second = read_value(&mut r).await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "queue/update", "params": {
+            "session_id": session_id, "id": first, "content": "first edited"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["content"], "first edited", "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "queue/reorder", "params": {
+            "session_id": session_id, "ids": [second, first]
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let order: Vec<&str> = response["result"]["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, vec![second.as_str(), first.as_str()]);
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "queue/reorder", "params": {"session_id": session_id, "ids": [first]}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(!response["error"].is_null(), "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 7, "method": "queue/send_now", "params": {"session_id": session_id, "id": second}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["content"], "second", "{response}");
+    assert_eq!(response["result"]["id"], second.as_str());
+
+    send(
+        &mut w,
+        json!({"id": 8, "method": "queue/list", "params": {"session_id": session_id}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let items = response["result"]["queue"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{response}");
+    assert_eq!(items[0]["content"], "first edited");
+
+    send(
+        &mut w,
+        json!({"id": 9, "method": "session/set_agent", "params": {"session_id": session_id, "agent": "reviewer"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["agent"], "reviewer", "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 10, "method": "session/set_agent", "params": {"session_id": session_id, "agent": "missing"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("unknown agent"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 11, "method": "session/resume", "params": {"session_id": session_id}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["agent"], "reviewer", "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 12, "method": "session/list", "params": {"cwd": cwd}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["sessions"][0]["agent"], "reviewer");
+
+    send(
+        &mut w,
+        json!({"id": 13, "method": "session/set_agent", "params": {"session_id": session_id, "agent": null}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["result"]["agent"].is_null(), "{response}");
+}

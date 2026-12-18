@@ -48,6 +48,17 @@ pub enum Record {
     QueueRemove {
         id: String,
     },
+    QueueUpdate {
+        id: String,
+        content: String,
+    },
+    QueueReorder {
+        ids: Vec<String>,
+    },
+    Agent {
+        #[serde(default)]
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +74,7 @@ pub struct Session {
     pub messages: Vec<Message>,
     pub pinned: bool,
     pub queue: Vec<QueuedMessage>,
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +84,7 @@ pub struct SessionSummary {
     pub updated_at: u64,
     pub preview: String,
     pub pinned: bool,
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +145,7 @@ impl SessionStore {
             messages: Vec::new(),
             pinned: false,
             queue: Vec::new(),
+            agent: None,
         })
     }
 
@@ -218,6 +232,7 @@ impl SessionStore {
                 updated_at,
                 preview,
                 pinned: session.pinned,
+                agent: session.agent,
             });
         }
         out.sort_by(|a, b| {
@@ -247,6 +262,7 @@ impl SessionStore {
         let mut messages = Vec::new();
         let mut pinned = false;
         let mut queue: Vec<QueuedMessage> = Vec::new();
+        let mut agent: Option<String> = None;
 
         for (index, line) in lines.iter().enumerate() {
             if line.trim().is_empty() {
@@ -286,6 +302,22 @@ impl SessionStore {
                 Record::Pin { pinned: value } => pinned = value,
                 Record::QueueAdd { id, content } => queue.push(QueuedMessage { id, content }),
                 Record::QueueRemove { id } => queue.retain(|item| item.id != id),
+                Record::QueueUpdate { id, content } => {
+                    if let Some(item) = queue.iter_mut().find(|item| item.id == id) {
+                        item.content = content;
+                    }
+                }
+                Record::QueueReorder { ids } => {
+                    let mut reordered = Vec::new();
+                    for id in &ids {
+                        if let Some(pos) = queue.iter().position(|item| &item.id == id) {
+                            reordered.push(queue.remove(pos));
+                        }
+                    }
+                    reordered.append(&mut queue);
+                    queue = reordered;
+                }
+                Record::Agent { name } => agent = name,
                 Record::TurnEnd { .. } => {}
             }
         }
@@ -298,6 +330,7 @@ impl SessionStore {
             messages,
             pinned,
             queue,
+            agent,
         })
     }
 }

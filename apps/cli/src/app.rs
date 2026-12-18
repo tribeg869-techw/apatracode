@@ -29,6 +29,10 @@ pub struct App {
     pub pending_question: Option<QuestionRequest>,
     pub todo_done: u32,
     pub todo_total: u32,
+    pub agent: Option<String>,
+    pub goal_active: bool,
+    pub goal_turns: u32,
+    pub goal_max_turns: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +47,7 @@ pub enum CliCommand {
     Cost,
     Doctor,
     Goal { rest: String },
+    Agent { rest: String },
     Turn(String),
 }
 
@@ -62,6 +67,10 @@ impl Default for App {
             pending_question: None,
             todo_done: 0,
             todo_total: 0,
+            agent: None,
+            goal_active: false,
+            goal_turns: 0,
+            goal_max_turns: 0,
         }
     }
 }
@@ -94,6 +103,9 @@ impl App {
                 turns,
                 max_turns,
             } => {
+                self.goal_active = *active;
+                self.goal_turns = *turns;
+                self.goal_max_turns = *max_turns;
                 self.transcript.push(Block::Notice(format!(
                     "{}: {message} ({turns}/{max_turns}){}",
                     apatracode_i18n::t("Goal"),
@@ -196,6 +208,12 @@ impl App {
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
             CliCommand::Goal {
+                rest: rest.trim().to_string(),
+            }
+        } else if let Some(rest) = text.strip_prefix("/agent")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            CliCommand::Agent {
                 rest: rest.trim().to_string(),
             }
         } else if let Some(rest) = text.strip_prefix("/skill")
@@ -403,6 +421,18 @@ mod command_tests {
             parse("/goal ship it | test -f x"),
             CliCommand::Goal {
                 rest: "ship it | test -f x".into()
+            }
+        );
+        assert_eq!(
+            parse("/agent reviewer"),
+            CliCommand::Agent {
+                rest: "reviewer".into()
+            }
+        );
+        assert_eq!(
+            parse("/agent"),
+            CliCommand::Agent {
+                rest: String::new()
             }
         );
         assert_eq!(parse("/planning"), CliCommand::Turn("/planning".into()));

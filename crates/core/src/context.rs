@@ -174,6 +174,14 @@ pub fn discover_instructions(cwd: &Path, config: &Config) -> Vec<InstructionFile
 
 /// Builds the system prompt from instructions, active agent, references catalog and memory.
 pub fn build_system_prompt(cwd: &Path, config: &Config) -> Option<String> {
+    build_system_prompt_for(cwd, config, None)
+}
+
+pub fn build_system_prompt_for(
+    cwd: &Path,
+    config: &Config,
+    agent_override: Option<&str>,
+) -> Option<String> {
     let mut sections = Vec::new();
     let instructions = discover_instructions(cwd, config);
     if !instructions.is_empty() {
@@ -183,7 +191,7 @@ pub fn build_system_prompt(cwd: &Path, config: &Config) -> Option<String> {
         }
         sections.push(section.trim_end().to_string());
     }
-    if let Some(agent_name) = &config.default_agent
+    if let Some(agent_name) = agent_override.or(config.default_agent.as_deref())
         && let Some(agent) = config.agents.get(agent_name)
     {
         let mut section = format!("# Agent: {agent_name}\n");

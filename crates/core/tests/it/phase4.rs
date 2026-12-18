@@ -406,3 +406,133 @@ fn absolute_instruction_patterns_from_global_config_are_loaded() {
     let prompt = build_system_prompt(&cwd, &config).unwrap_or_default();
     assert!(!prompt.contains("Global instruction body"));
 }
+
+#[tokio::test]
+async fn session_agent_overrides_default_agent_and_persists() {
+    let cwd = temp_dir("session-agent-cwd");
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "write_file",
+            serde_json::json!({"path": "x.txt", "content": "no"}),
+        ),
+        text_reply("done"),
+    ]);
+    let mut state = ConfigState::default();
+    state.config.permission = PermissionPreset::Blaze;
+    state.config.default_model = Some("openai:base-model".into());
+    state.config.agents.insert(
+        "reviewer".into(),
+        AgentConfig {
+            description: "Reviewer".into(),
+            instructions: "Review only".into(),
+            tools: ToolFilter::default(),
+            model: Some("openai:review-model".into()),
+            read_only: true,
+        },
+    );
+    let (engine, store) = make_engine(provider.clone(), "session-agent");
+    let mut engine = engine.with_config(state);
+    let session_id = engine.new_session(&cwd).unwrap();
+    assert!(
+        engine
+            .set_agent(&session_id, Some("missing".into()))
+            .is_err()
+    );
+    assert_eq!(
+        engine
+            .set_agent(&session_id, Some("reviewer".into()))
+            .unwrap(),
+        Some("reviewer".into())
+    );
+    let events = run_turn_text(&mut engine, &session_id, "go").await;
+    let calls = provider.calls();
+    assert_eq!(calls[0].model, "review-model");
+    assert!(
+        calls[0]
+            .system
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Review only")
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        TurnEvent::ToolResult { ok: false, content, .. } if content.contains("not allowed for this agent")
+    )), "{events:?}");
+    assert!(!cwd.join("x.txt").exists());
+    assert_eq!(
+        store.load(&session_id).unwrap().agent,
+        Some("reviewer".to_string())
+    );
+
+    // Clearing the agent falls back to the default model and all tools.
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "write_file",
+            serde_json::json!({"path": "y.txt", "content": "ok"}),
+        ),
+        text_reply("done"),
+    ]);
+    let mut state = ConfigState::default();
+    state.config.permission = PermissionPreset::Blaze;
+    state.config.default_model = Some("openai:base-model".into());
+    let (engine, _store) = make_engine(provider.clone(), "session-agent-clear");
+    let mut engine = engine.with_config(state);
+    let session_id = engine.new_session(&cwd).unwrap();
+    assert!(engine.set_agent(&session_id, None).is_ok());
+    run_turn_text(&mut engine, &session_id, "go").await;
+    let calls = provider.calls();
+    assert_eq!(calls[0].model, "test-model");
+    assert!(calls[0].tools.iter().any(|tool| tool.name == "write_file"));
+}
+
+#[test]
+fn queued_messages_update_reorder_and_take_survive_reload() {
+    let cwd = temp_dir("queue-reload-cwd");
+    let dir = temp_dir("queue-reload");
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store.clone(),
+        "test-model".into(),
+    )
+    .with_config(ConfigState::default());
+    let mut engine = engine;
+    let session_id = engine.new_session(&cwd).unwrap();
+    let a = engine.enqueue(&session_id, "first").unwrap();
+    let b = engine.enqueue(&session_id, "second").unwrap();
+    let c = engine.enqueue(&session_id, "third").unwrap();
+    let updated = engine
+        .update_queued(&session_id, &b.id, "second edited")
+        .unwrap();
+    assert_eq!(updated.content, "second edited");
+    assert!(engine.update_queued(&session_id, &b.id, "  ").is_err());
+    assert!(engine.update_queued(&session_id, "missing", "x").is_err());
+    let order = vec![c.id.clone(), a.id.clone(), b.id.clone()];
+    let reordered = engine.reorder_queued(&session_id, &order).unwrap();
+    assert_eq!(
+        reordered
+            .iter()
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>(),
+        order
+    );
+    assert!(engine.reorder_queued(&session_id, &[a.id.clone()]).is_err());
+    let taken = engine.take_queued(&session_id, &c.id).unwrap();
+    assert_eq!(taken.content, "third");
+    assert!(engine.take_queued(&session_id, &c.id).is_err());
+    let loaded = store.load(&session_id).unwrap();
+    assert_eq!(
+        loaded
+            .queue
+            .iter()
+            .map(|item| (item.id.clone(), item.content.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (a.id.clone(), "first".to_string()),
+            (b.id.clone(), "second edited".to_string()),
+        ]
+    );
+}

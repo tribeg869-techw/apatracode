@@ -84,6 +84,14 @@ enum RespKind {
     LogsCleared,
     LogExport,
     Todos,
+    MemoryList,
+    MemorySaved,
+    MemoryRemoved,
+    QueueList,
+    QueueChanged,
+    QueueSent,
+    AgentSet,
+    Goal,
 }
 
 enum Msg {
@@ -193,6 +201,13 @@ struct ApatraApp {
     pending_question: Option<QuestionRequest>,
     todos: TodoState,
     verification: VerificationState,
+    memory: MemoryState,
+    queue: QueueState,
+    agents: AgentState,
+    goal_active: bool,
+    goal_turns: u32,
+    goal_max_turns: u32,
+    goal_message: String,
 }
 
 impl ApatraApp {
@@ -276,6 +291,13 @@ impl ApatraApp {
             pending_question: None,
             todos: TodoState::default(),
             verification: VerificationState::default(),
+            memory: MemoryState::default(),
+            queue: QueueState::default(),
+            agents: AgentState::default(),
+            goal_active: false,
+            goal_turns: 0,
+            goal_max_turns: 0,
+            goal_message: String::new(),
         };
 
         let setup = app.rt.block_on(async {
@@ -325,10 +347,12 @@ impl ApatraApp {
                     .as_str()
                     .unwrap_or_default()
                     .to_string();
+                app.agents.apply_session(&session);
                 app.sidebar.apply_sessions(&sessions);
                 app.sidebar.set_active(Some(app.session_id.clone()));
                 if let Some(config) = config {
                     app.settings.apply_config(&config);
+                    app.agents.apply_config(&config);
                     if let Some(permission) = config["permission"].as_str() {
                         app.permission = permission.to_string();
                     }
@@ -367,6 +391,11 @@ impl ApatraApp {
                     });
                 }
                 app.client = Some(Arc::new(tokio::sync::Mutex::new(client)));
+                app.request(
+                    RespKind::QueueList,
+                    rpc::QUEUE_LIST,
+                    json!({"session_id": app.session_id}),
+                );
             }
             Err(err) => {
                 app.engine_error = Some(err);
@@ -491,6 +520,23 @@ impl ApatraApp {
         self.input = format!("{next}\n\n");
     }
 
+    fn start_turn_text(&mut self, content: String) {
+        if self.client.is_none() || self.session_id.is_empty() || self.running {
+            return;
+        }
+        if content.trim().is_empty() {
+            return;
+        }
+        self.input.clear();
+        self.timeline.push_user(content.clone());
+        self.timeline.start_running(now_ms());
+        self.running = true;
+        self.started = Instant::now();
+        self.turn_id = None;
+        let params = json!({"session_id": self.session_id, "prompt": content});
+        self.request(RespKind::TurnStart, rpc::TURN_START, params);
+    }
+
     fn send_prompt(&mut self) {
         if self.running {
             let text = self.input.trim().to_string();
@@ -499,11 +545,10 @@ impl ApatraApp {
             }
             self.input.clear();
             self.request(
-                RespKind::Plain,
+                RespKind::QueueChanged,
                 rpc::QUEUE_ADD,
                 json!({"session_id": self.session_id, "content": text}),
             );
-            self.notice(tr("Queued"));
             return;
         }
         if self.client.is_none() {
@@ -627,7 +672,48 @@ impl ApatraApp {
                 }
                 "/goal" => {
                     self.input.clear();
-                    self.notice(tr("Goal tracking is not available yet"));
+                    if session_id.is_empty() {
+                        self.notice(tr("Session is not ready"));
+                        return;
+                    }
+                    if rest.is_empty() || rest == "status" {
+                        self.request(
+                            RespKind::Goal,
+                            rpc::SESSION_GOAL,
+                            json!({"session_id": session_id}),
+                        );
+                        return;
+                    }
+                    if rest == "clear" || rest == "off" {
+                        self.request(
+                            RespKind::Goal,
+                            rpc::SESSION_SET_GOAL,
+                            json!({"session_id": session_id, "goal": null}),
+                        );
+                        return;
+                    }
+                    let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+                    if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() {
+                        self.notice(tr("Use: /goal <goal> | <check command> [| max=N]"));
+                        return;
+                    }
+                    let mut max_turns = 5u32;
+                    if let Some(extra) = parts.get(2)
+                        && let Some(value) = extra.strip_prefix("max=")
+                        && let Ok(parsed) = value.trim().parse::<u32>()
+                    {
+                        max_turns = parsed;
+                    }
+                    self.request(
+                        RespKind::Goal,
+                        rpc::SESSION_SET_GOAL,
+                        json!({
+                            "session_id": session_id,
+                            "goal": parts[0],
+                            "check_command": parts[1],
+                            "max_turns": max_turns
+                        }),
+                    );
                     return;
                 }
                 _ => {}
@@ -693,6 +779,20 @@ impl ApatraApp {
     fn handle_event(&mut self, event: TurnEvent) {
         let now = now_ms();
         self.verification.record_event(&event);
+        if let TurnEvent::GoalStatus {
+            active,
+            turns,
+            max_turns,
+            message,
+        } = &event
+        {
+            self.goal_active = *active;
+            self.goal_turns = *turns;
+            self.goal_max_turns = *max_turns;
+            if self.goal_message.is_empty() {
+                self.goal_message = message.clone();
+            }
+        }
         let refresh_todos = matches!(
             &event,
             TurnEvent::ToolResult { .. } | TurnEvent::TurnFinished { .. }
@@ -728,6 +828,11 @@ impl ApatraApp {
                 self.request(
                     RespKind::SessionUsage,
                     rpc::SESSION_COST,
+                    json!({"session_id": self.session_id}),
+                );
+                self.request(
+                    RespKind::QueueList,
+                    rpc::QUEUE_LIST,
                     json!({"session_id": self.session_id}),
                 );
             }
@@ -775,6 +880,8 @@ impl ApatraApp {
                         self.approval.pending = None;
                         self.running = false;
                         self.mode = "inferno".to_string();
+                        self.agents.apply_session(&value);
+                        self.queue.apply(&json!({"queue": []}));
                         self.refresh_sessions();
                     }
                     (RespKind::Resumed, Ok(value)) => {
@@ -791,9 +898,16 @@ impl ApatraApp {
                         self.terminal = TerminalState::default();
                         self.running = false;
                         self.mode = "inferno".to_string();
+                        self.agents.apply_session(&value);
+                        self.request(
+                            RespKind::QueueList,
+                            rpc::QUEUE_LIST,
+                            json!({"session_id": self.session_id}),
+                        );
                     }
                     (RespKind::Config, Ok(value)) | (RespKind::ConfigSet, Ok(value)) => {
                         self.settings.apply_config(&value);
+                        self.agents.apply_config(&value);
                         if let Some(permission) = value["permission"].as_str() {
                             self.permission = permission.to_string();
                         }
@@ -1000,6 +1114,66 @@ impl ApatraApp {
                         self.todos.apply_todos(&value);
                     }
                     (RespKind::Todos, Err(_)) => {}
+                    (RespKind::MemoryList, Ok(value)) => self.memory.apply(&value),
+                    (RespKind::MemorySaved, Ok(_)) => {
+                        self.memory.save_error = None;
+                        self.notice(tr("Memory saved"));
+                        self.request(
+                            RespKind::MemoryList,
+                            rpc::MEMORY_LIST,
+                            json!({"cwd": self.cwd}),
+                        );
+                    }
+                    (RespKind::MemorySaved, Err(err)) => self.memory.save_error = Some(err),
+                    (RespKind::MemoryRemoved, Ok(_)) => {
+                        self.request(
+                            RespKind::MemoryList,
+                            rpc::MEMORY_LIST,
+                            json!({"cwd": self.cwd}),
+                        );
+                    }
+                    (RespKind::QueueList, Ok(value)) => self.queue.apply(&value),
+                    (RespKind::QueueChanged, Ok(_)) => {
+                        if !self.session_id.is_empty() {
+                            self.request(
+                                RespKind::QueueList,
+                                rpc::QUEUE_LIST,
+                                json!({"session_id": self.session_id}),
+                            );
+                        }
+                    }
+                    (RespKind::QueueSent, Ok(value)) => {
+                        if let Some(content) = self.queue.apply_sent(&value) {
+                            self.start_turn_text(content);
+                        }
+                    }
+                    (RespKind::AgentSet, Ok(value)) => self.agents.apply_session(&value),
+                    (RespKind::Goal, Ok(value)) => {
+                        let goal = &value["goal"];
+                        if goal.is_null() {
+                            self.goal_active = false;
+                            self.goal_turns = 0;
+                            self.goal_max_turns = 0;
+                            self.goal_message.clear();
+                            self.notice(tr("Goal cleared"));
+                        } else {
+                            self.goal_active = goal["active"].as_bool().unwrap_or(false);
+                            self.goal_turns = goal["turns"].as_u64().unwrap_or(0) as u32;
+                            self.goal_max_turns = goal["max_turns"].as_u64().unwrap_or(0) as u32;
+                            self.goal_message =
+                                goal["goal"].as_str().unwrap_or_default().to_string();
+                            self.notice(format!("{}: {}", tr("Goal"), self.goal_message));
+                        }
+                    }
+                    (RespKind::MemoryList, Err(err))
+                    | (RespKind::MemoryRemoved, Err(err))
+                    | (RespKind::QueueList, Err(err))
+                    | (RespKind::QueueChanged, Err(err))
+                    | (RespKind::QueueSent, Err(err))
+                    | (RespKind::AgentSet, Err(err))
+                    | (RespKind::Goal, Err(err)) => {
+                        self.notice(format!("{}: {err}", tr("error")));
+                    }
                     (RespKind::Sessions, Ok(value)) => self.sidebar.apply_sessions(&value),
                     (RespKind::FilesList, Ok(value)) => {
                         if value["ok"] == true {
@@ -2040,6 +2214,116 @@ impl ApatraApp {
     }
 
     fn composer_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if self.goal_active && !self.goal_message.is_empty() {
+            Frame::new()
+                .fill(theme::accent_soft())
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(theme::text(format!("🎯 {}", tr("Goal")), 11.5, accent()));
+                        ui.label(theme::text(
+                            self.goal_message.chars().take(70).collect::<String>(),
+                            11.5,
+                            text_primary(),
+                        ));
+                        ui.label(theme::mono(
+                            format!("{}/{}", self.goal_turns, self.goal_max_turns),
+                            11.0,
+                            text_secondary(),
+                        ));
+                    });
+                });
+            ui.add_space(4.0);
+        }
+        if !self.queue.items.is_empty() {
+            let items = self.queue.items.clone();
+            let editing = self.queue.editing_id.clone();
+            let running = self.running;
+            let session_id = self.session_id.clone();
+            Frame::new()
+                .fill(bg_surface())
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.label(theme::text(
+                        format!("{} ({})", tr("Queued"), items.len()),
+                        11.0,
+                        text_secondary(),
+                    ));
+                    let mut move_item: Option<(String, i32)> = None;
+                    let mut edit_item: Option<String> = None;
+                    let mut commit_edit = false;
+                    let mut cancel_edit = false;
+                    let mut remove_item: Option<String> = None;
+                    let mut send_item: Option<String> = None;
+                    let count = items.len();
+                    for (index, item) in items.iter().enumerate() {
+                        let is_editing = editing.as_deref() == Some(item.id.as_str());
+                        ui.horizontal(|ui| {
+                            if is_editing {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.queue.draft)
+                                        .desired_width(240.0),
+                                );
+                                if ui.small_button(tr("Save")).clicked() {
+                                    commit_edit = true;
+                                }
+                                if ui.small_button(tr("Cancel")).clicked() {
+                                    cancel_edit = true;
+                                }
+                            } else {
+                                ui.label(theme::text(
+                                    item.content.chars().take(70).collect::<String>(),
+                                    12.0,
+                                    text_primary(),
+                                ));
+                                if index > 0 && ui.small_button("↑").clicked() {
+                                    move_item = Some((item.id.clone(), -1));
+                                }
+                                if index + 1 < count && ui.small_button("↓").clicked() {
+                                    move_item = Some((item.id.clone(), 1));
+                                }
+                                if ui.small_button(tr("Edit")).clicked() {
+                                    edit_item = Some(item.id.clone());
+                                }
+                                if !running && ui.small_button(tr("Send now")).clicked() {
+                                    send_item = Some(item.id.clone());
+                                }
+                                if ui.small_button(tr("Remove")).clicked() {
+                                    remove_item = Some(item.id.clone());
+                                }
+                            }
+                        });
+                    }
+                    if session_id.is_empty() {
+                        return;
+                    }
+                    if let Some(id) = edit_item {
+                        self.queue.begin_edit(&id);
+                    }
+                    if cancel_edit {
+                        self.queue.cancel_edit();
+                    }
+                    if commit_edit && let Some(params) = self.queue.edit_patch(&session_id) {
+                        self.request(RespKind::QueueChanged, rpc::QUEUE_UPDATE, params);
+                    }
+                    if let Some((id, delta)) = move_item
+                        && let Some(params) = self.queue.move_patch(&session_id, &id, delta)
+                    {
+                        self.request(RespKind::QueueChanged, rpc::QUEUE_REORDER, params);
+                    }
+                    if let Some(id) = remove_item {
+                        let params = self.queue.remove_params(&session_id, &id);
+                        self.request(RespKind::QueueChanged, rpc::QUEUE_REMOVE, params);
+                    }
+                    if let Some(id) = send_item {
+                        let params = self.queue.send_now_params(&session_id, &id);
+                        self.request(RespKind::QueueSent, rpc::QUEUE_SEND_NOW, params);
+                    }
+                });
+            ui.add_space(4.0);
+        }
         if !self.attached.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 let mut remove = None;
@@ -2162,6 +2446,41 @@ impl ApatraApp {
                         .clicked()
                     {
                         self.toggle_mode();
+                    }
+                    let current_agent = self.agents.current.clone();
+                    let available_agents = self.agents.available.clone();
+                    let agent_label = current_agent.clone().unwrap_or_else(|| tr("Default agent"));
+                    let mut chosen_agent: Option<Option<String>> = None;
+                    egui::ComboBox::from_id_salt("composer_agent")
+                        .selected_text(theme::mono(
+                            format!("👤 {agent_label}"),
+                            12.0,
+                            text_secondary(),
+                        ))
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(current_agent.is_none(), tr("Default agent"))
+                                .clicked()
+                            {
+                                chosen_agent = Some(None);
+                            }
+                            for name in &available_agents {
+                                if ui
+                                    .selectable_label(
+                                        current_agent.as_deref() == Some(name.as_str()),
+                                        name.clone(),
+                                    )
+                                    .clicked()
+                                {
+                                    chosen_agent = Some(Some(name.clone()));
+                                }
+                            }
+                        });
+                    if let Some(agent) = chosen_agent
+                        && !self.session_id.is_empty()
+                    {
+                        let params = self.agents.set_params(&self.session_id, agent.as_deref());
+                        self.request(RespKind::AgentSet, rpc::SESSION_SET_AGENT, params);
                     }
                     if ui
                         .small_button("📁")
@@ -2448,6 +2767,10 @@ impl ApatraApp {
         let mut toggle_key_pool: Option<(String, String)> = None;
         let mut remove_key_pool: Option<(String, String)> = None;
         let mut test_key_pool: Option<(String, String)> = None;
+        let mut load_memory = false;
+        let mut save_memory = false;
+        let mut cancel_memory_edit = false;
+        let mut memory_remove: Option<(String, String)> = None;
         egui::Window::new(tr("Settings"))
             .open(&mut open)
             .collapsible(false)
@@ -2460,6 +2783,7 @@ impl ApatraApp {
                         (SettingsTab::Mcp, "MCP".to_string()),
                         (SettingsTab::Skills, tr("Skills")),
                         (SettingsTab::General, tr("General")),
+                        (SettingsTab::Memory, tr("Memory")),
                         (SettingsTab::Logs, tr("Provider logs")),
                     ] {
                         if ui
@@ -2467,6 +2791,9 @@ impl ApatraApp {
                             .clicked()
                         {
                             self.settings.tab = tab;
+                            if tab == SettingsTab::Memory {
+                                load_memory = true;
+                            }
                         }
                     }
                 });
@@ -3043,6 +3370,123 @@ impl ApatraApp {
                             text_secondary(),
                         ));
                     }
+                    SettingsTab::Memory => {
+                        ui.label(theme::bold(tr("Memory"), 13.0, text_primary()));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.memory.filter)
+                                    .hint_text(tr("Filter memory"))
+                                    .desired_width(140.0),
+                            );
+                            let folders = self.memory.folders();
+                            let selected = self
+                                .memory
+                                .folder
+                                .clone()
+                                .unwrap_or_else(|| tr("All folders"));
+                            egui::ComboBox::from_id_salt("memory_folder_filter")
+                                .selected_text(selected)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.memory.folder,
+                                        None,
+                                        tr("All folders"),
+                                    );
+                                    for folder in &folders {
+                                        ui.selectable_value(
+                                            &mut self.memory.folder,
+                                            Some(folder.clone()),
+                                            folder.clone(),
+                                        );
+                                    }
+                                });
+                        });
+                        let rows: Vec<MemoryRow> = self
+                            .memory
+                            .visible()
+                            .into_iter()
+                            .cloned()
+                            .collect();
+                        let mut edit_row: Option<(String, String)> = None;
+                        for row in rows {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(theme::mono(
+                                    format!("[{}]", row.folder),
+                                    11.0,
+                                    text_secondary(),
+                                ));
+                                if row.trigger_only {
+                                    ui.label(theme::text(tr("trigger"), 10.5, text_secondary()));
+                                }
+                                if !row.keywords.is_empty() {
+                                    ui.label(theme::mono(
+                                        row.keywords.join(", "),
+                                        10.5,
+                                        text_secondary(),
+                                    ));
+                                }
+                                let mut job = theme::text(row.content.clone(), 12.0, text_primary());
+                                job.wrap.max_width = ui.available_width();
+                                ui.label(job);
+                                if ui.small_button(tr("Edit")).clicked() {
+                                    edit_row = Some((row.folder.clone(), row.content.clone()));
+                                }
+                                if ui.small_button(tr("Remove")).clicked() {
+                                    memory_remove =
+                                        Some((row.folder.clone(), row.content.clone()));
+                                }
+                            });
+                        }
+                        if let Some((folder, content)) = edit_row {
+                            self.memory.begin_edit(&folder, &content);
+                        }
+                        ui.separator();
+                        if let Some(edit) = &self.memory.editing {
+                            ui.label(theme::text(
+                                format!(
+                                    "{}: {}",
+                                    tr("Editing"),
+                                    edit.content.chars().take(50).collect::<String>()
+                                ),
+                                11.0,
+                                text_secondary(),
+                            ));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Folder"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.memory.draft.folder)
+                                    .hint_text("general")
+                                    .desired_width(90.0),
+                            );
+                            ui.checkbox(&mut self.memory.draft.trigger_only, tr("Trigger only"));
+                        });
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.memory.draft.content)
+                                .hint_text(tr("Memory text"))
+                                .desired_rows(2)
+                                .desired_width(380.0),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Keywords"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.memory.draft.keywords)
+                                    .hint_text("comma separated")
+                                    .desired_width(180.0),
+                            );
+                        });
+                        if let Some(err) = &self.memory.save_error {
+                            ui.label(theme::text(err.clone(), 11.0, error()));
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Save memory")).clicked() {
+                                save_memory = true;
+                            }
+                            if self.memory.editing.is_some() && ui.button(tr("Cancel")).clicked() {
+                                cancel_memory_edit = true;
+                            }
+                        });
+                    }
                     SettingsTab::Logs => {
                         ui.label(theme::bold(tr("Provider logs"), 13.0, text_primary()));
                         ui.checkbox(
@@ -3533,6 +3977,25 @@ impl ApatraApp {
                 self.settings
                     .set_test_result(false, tr("No models configured"));
             }
+        }
+        if load_memory {
+            self.request(
+                RespKind::MemoryList,
+                rpc::MEMORY_LIST,
+                json!({"cwd": self.cwd}),
+            );
+        }
+        if cancel_memory_edit {
+            self.memory.cancel_edit();
+        }
+        if save_memory {
+            if let Some(params) = self.memory.save_params(&self.cwd) {
+                self.request(RespKind::MemorySaved, rpc::MEMORY_SAVE, params);
+            }
+        }
+        if let Some((folder, content)) = memory_remove {
+            let params = self.memory.remove_params(&self.cwd, &folder, &content);
+            self.request(RespKind::MemoryRemoved, rpc::MEMORY_REMOVE, params);
         }
         self.provider_modal(ctx);
         self.skill_preview_modal(ctx);

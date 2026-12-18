@@ -980,3 +980,129 @@ fn settings_request_log_include_headers_round_trip() {
     let patch = settings.request_log_patch();
     assert_eq!(patch["requestLog"]["includeHeaders"], true);
 }
+
+#[test]
+fn memory_state_filters_edits_replaces_and_removes() {
+    let mut memory = MemoryState::default();
+    memory.apply(&json!({"entries": [
+        {"folder": "core", "content": "Use cargo test", "keywords": [], "trigger_only": false},
+        {"folder": "build", "content": "Strip ANSI codes", "keywords": ["ansi", "logs"], "trigger_only": true}
+    ]}));
+    assert_eq!(
+        memory.folders(),
+        vec!["build".to_string(), "core".to_string()]
+    );
+    assert_eq!(memory.visible().len(), 2);
+    memory.folder = Some("build".into());
+    assert_eq!(memory.visible().len(), 1);
+    memory.filter = "ansi".into();
+    assert_eq!(memory.visible().len(), 1);
+    memory.filter = "missing".into();
+    assert!(memory.visible().is_empty());
+    memory.filter.clear();
+    memory.folder = None;
+
+    assert!(memory.begin_edit("build", "Strip ANSI codes"));
+    assert_eq!(memory.draft.keywords, "ansi, logs");
+    assert!(memory.draft.trigger_only);
+    memory.draft.content = "Strip ANSI before diffing".into();
+    memory.draft.keywords = "ansi".into();
+    let params = memory.save_params("/w").expect("params");
+    assert_eq!(params["content"], "Strip ANSI before diffing");
+    assert_eq!(params["keywords"], json!(["ansi"]));
+    assert_eq!(params["trigger_only"], true);
+    assert_eq!(
+        params["replace"],
+        json!({"folder": "build", "content": "Strip ANSI codes"})
+    );
+    assert!(memory.editing.is_none());
+    assert!(memory.draft.content.is_empty());
+
+    // New entry without a replace block; blank content is refused.
+    memory.draft.content = "  ".into();
+    assert!(memory.save_params("/w").is_none());
+    assert!(memory.save_error.is_some());
+    memory.draft.content = "New note".into();
+    memory.draft.folder = "notes".into();
+    let params = memory.save_params("/w").expect("params");
+    assert!(params.get("replace").is_none());
+    assert_eq!(params["folder"], "notes");
+
+    let remove = memory.remove_params("/w", "core", "Use cargo test");
+    assert_eq!(remove["folder"], "core");
+    assert_eq!(remove["content"], "Use cargo test");
+}
+
+#[test]
+fn queue_state_edit_moves_removes_and_sends_now() {
+    let mut queue = QueueState::default();
+    queue.apply(&json!({"queue": [
+        {"id": "a", "content": "first"},
+        {"id": "b", "content": "second"},
+        {"id": "c", "content": "third"}
+    ]}));
+    assert_eq!(queue.items.len(), 3);
+    assert!(queue.begin_edit("b"));
+    queue.draft = "second edited".into();
+    let patch = queue.edit_patch("s1").expect("update patch");
+    assert_eq!(
+        patch,
+        json!({"session_id": "s1", "id": "b", "content": "second edited"})
+    );
+    assert_eq!(queue.items[1].content, "second edited");
+    assert!(queue.edit_patch("s1").is_none());
+
+    let patch = queue.move_patch("s1", "c", -2).expect("reorder patch");
+    assert_eq!(patch["ids"], json!(["c", "b", "a"]));
+    assert!(queue.move_patch("s1", "c", -1).is_none());
+    assert!(queue.move_patch("s1", "a", 1).is_none());
+    let patch = queue.move_patch("s1", "c", 1).expect("reorder patch");
+    assert_eq!(patch["ids"], json!(["b", "c", "a"]));
+
+    assert_eq!(
+        queue.remove_params("s1", "a"),
+        json!({"session_id": "s1", "id": "a"})
+    );
+    assert_eq!(
+        queue.send_now_params("s1", "b"),
+        json!({"session_id": "s1", "id": "b"})
+    );
+    let content = queue
+        .apply_sent(&json!({"id": "b", "content": "second edited"}))
+        .expect("sent");
+    assert_eq!(content, "second edited");
+    assert_eq!(
+        queue
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["c", "a"]
+    );
+    queue.apply(&json!({"queue": []}));
+    assert!(queue.items.is_empty());
+}
+
+#[test]
+fn agent_state_reads_config_and_sets_params() {
+    let mut agent = AgentState::default();
+    agent.apply_config(&json!({"agents": {
+        "reviewer": {"description": "Strict", "instructions": "Review"},
+        "coder": {"description": "Builds", "instructions": "Code"}
+    }}));
+    assert_eq!(
+        agent.available,
+        vec!["coder".to_string(), "reviewer".to_string()]
+    );
+    assert!(agent.current.is_none());
+    agent.apply_session(&json!({"agent": "reviewer"}));
+    assert_eq!(agent.current.as_deref(), Some("reviewer"));
+    let params = agent.set_params("s1", Some("coder"));
+    assert_eq!(params, json!({"session_id": "s1", "agent": "coder"}));
+    assert_eq!(agent.current.as_deref(), Some("coder"));
+    let params = agent.set_params("s1", None);
+    assert!(params["agent"].is_null());
+    assert!(agent.current.is_none());
+    agent.apply_session(&json!({"agent": "  "}));
+    assert!(agent.current.is_none());
+}

@@ -710,6 +710,7 @@ pub enum SettingsTab {
     Mcp,
     Skills,
     General,
+    Memory,
     Logs,
 }
 
@@ -1722,6 +1723,298 @@ impl SettingsState {
             ok,
             message: message.into(),
         });
+    }
+}
+
+// ---------- Memory ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MemoryRow {
+    pub folder: String,
+    pub content: String,
+    pub keywords: Vec<String>,
+    pub trigger_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MemoryDraft {
+    pub folder: String,
+    pub content: String,
+    pub keywords: String,
+    pub trigger_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryEdit {
+    pub folder: String,
+    pub content: String,
+}
+
+#[derive(Debug, Default)]
+pub struct MemoryState {
+    pub entries: Vec<MemoryRow>,
+    pub filter: String,
+    pub folder: Option<String>,
+    pub draft: MemoryDraft,
+    pub editing: Option<MemoryEdit>,
+    pub save_error: Option<String>,
+}
+
+impl MemoryState {
+    pub fn apply(&mut self, value: &Value) {
+        let mut entries = Vec::new();
+        if let Some(items) = value["entries"].as_array() {
+            for item in items {
+                let Some(folder) = item["folder"].as_str() else {
+                    continue;
+                };
+                entries.push(MemoryRow {
+                    folder: folder.to_string(),
+                    content: item["content"].as_str().unwrap_or_default().to_string(),
+                    keywords: item["keywords"]
+                        .as_array()
+                        .map(|keywords| {
+                            keywords
+                                .iter()
+                                .filter_map(|keyword| keyword.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    trigger_only: item["trigger_only"].as_bool().unwrap_or(false),
+                });
+            }
+        }
+        self.entries = entries;
+        if let Some(folder) = &self.folder
+            && !self.entries.iter().any(|row| &row.folder == folder)
+        {
+            self.folder = None;
+        }
+    }
+
+    pub fn folders(&self) -> Vec<String> {
+        let mut folders: Vec<String> = self.entries.iter().map(|row| row.folder.clone()).collect();
+        folders.sort();
+        folders.dedup();
+        folders
+    }
+
+    pub fn visible(&self) -> Vec<&MemoryRow> {
+        let needle = self.filter.trim().to_lowercase();
+        self.entries
+            .iter()
+            .filter(|row| {
+                self.folder
+                    .as_deref()
+                    .is_none_or(|folder| row.folder == folder)
+            })
+            .filter(|row| {
+                needle.is_empty()
+                    || row.content.to_lowercase().contains(&needle)
+                    || row.folder.to_lowercase().contains(&needle)
+                    || row
+                        .keywords
+                        .iter()
+                        .any(|keyword| keyword.to_lowercase().contains(&needle))
+            })
+            .collect()
+    }
+
+    pub fn begin_edit(&mut self, folder: &str, content: &str) -> bool {
+        let Some(row) = self
+            .entries
+            .iter()
+            .find(|row| row.folder == folder && row.content == content)
+        else {
+            return false;
+        };
+        self.draft = MemoryDraft {
+            folder: row.folder.clone(),
+            content: row.content.clone(),
+            keywords: row.keywords.join(", "),
+            trigger_only: row.trigger_only,
+        };
+        self.editing = Some(MemoryEdit {
+            folder: row.folder.clone(),
+            content: row.content.clone(),
+        });
+        self.save_error = None;
+        true
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.editing = None;
+        self.draft = MemoryDraft::default();
+        self.save_error = None;
+    }
+
+    /// Params for `memory/save` from the draft; clears the draft on success.
+    pub fn save_params(&mut self, cwd: &str) -> Option<Value> {
+        let content = self.draft.content.trim().to_string();
+        if content.is_empty() {
+            self.save_error = Some("Memory text is required".to_string());
+            return None;
+        }
+        let keywords: Vec<String> = self
+            .draft
+            .keywords
+            .split(',')
+            .map(str::trim)
+            .filter(|keyword| !keyword.is_empty())
+            .map(str::to_string)
+            .collect();
+        let mut params = json!({
+            "cwd": cwd,
+            "content": content,
+            "keywords": keywords,
+            "trigger_only": self.draft.trigger_only,
+        });
+        let folder = self.draft.folder.trim();
+        if !folder.is_empty() {
+            params["folder"] = Value::String(folder.to_string());
+        }
+        if let Some(edit) = &self.editing {
+            params["replace"] = json!({"folder": edit.folder, "content": edit.content});
+        }
+        self.editing = None;
+        self.draft = MemoryDraft::default();
+        self.save_error = None;
+        Some(params)
+    }
+
+    pub fn remove_params(&self, cwd: &str, folder: &str, content: &str) -> Value {
+        json!({"cwd": cwd, "folder": folder, "content": content})
+    }
+}
+
+// ---------- Queue ----------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedItem {
+    pub id: String,
+    pub content: String,
+}
+
+#[derive(Debug, Default)]
+pub struct QueueState {
+    pub items: Vec<QueuedItem>,
+    pub editing_id: Option<String>,
+    pub draft: String,
+}
+
+impl QueueState {
+    pub fn apply(&mut self, value: &Value) {
+        let mut items = Vec::new();
+        if let Some(array) = value["queue"].as_array() {
+            for item in array {
+                let Some(id) = item["id"].as_str() else {
+                    continue;
+                };
+                items.push(QueuedItem {
+                    id: id.to_string(),
+                    content: item["content"].as_str().unwrap_or_default().to_string(),
+                });
+            }
+        }
+        self.items = items;
+        if let Some(editing) = &self.editing_id
+            && !self.items.iter().any(|item| &item.id == editing)
+        {
+            self.editing_id = None;
+            self.draft.clear();
+        }
+    }
+
+    pub fn begin_edit(&mut self, id: &str) -> bool {
+        let Some(item) = self.items.iter().find(|item| item.id == id) else {
+            return false;
+        };
+        self.editing_id = Some(id.to_string());
+        self.draft = item.content.clone();
+        true
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.editing_id = None;
+        self.draft.clear();
+    }
+
+    /// Params for `queue/update`; updates the local copy immediately.
+    pub fn edit_patch(&mut self, session_id: &str) -> Option<Value> {
+        let id = self.editing_id.clone()?;
+        let content = self.draft.trim().to_string();
+        if content.is_empty() {
+            return None;
+        }
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.content = content.clone();
+        }
+        self.editing_id = None;
+        self.draft.clear();
+        Some(json!({"session_id": session_id, "id": id, "content": content}))
+    }
+
+    /// Params for `queue/reorder` after swapping one item with its neighbour.
+    pub fn move_patch(&mut self, session_id: &str, id: &str, delta: i32) -> Option<Value> {
+        let index = self.items.iter().position(|item| item.id == id)?;
+        let target = index as i32 + delta;
+        if target < 0 || target as usize >= self.items.len() {
+            return None;
+        }
+        self.items.swap(index, target as usize);
+        let ids: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
+        Some(json!({"session_id": session_id, "ids": ids}))
+    }
+
+    pub fn remove_params(&self, session_id: &str, id: &str) -> Value {
+        json!({"session_id": session_id, "id": id})
+    }
+
+    pub fn send_now_params(&self, session_id: &str, id: &str) -> Value {
+        json!({"session_id": session_id, "id": id})
+    }
+
+    /// Applies the response of `queue/send_now` and returns its content.
+    pub fn apply_sent(&mut self, value: &Value) -> Option<String> {
+        let id = value["id"].as_str()?;
+        let content = value["content"].as_str()?.to_string();
+        self.items.retain(|item| item.id != id);
+        if self.editing_id.as_deref() == Some(id) {
+            self.cancel_edit();
+        }
+        Some(content)
+    }
+}
+
+// ---------- Agent ----------
+
+#[derive(Debug, Default)]
+pub struct AgentState {
+    pub available: Vec<String>,
+    pub current: Option<String>,
+}
+
+impl AgentState {
+    pub fn apply_config(&mut self, config: &Value) {
+        self.available = config["agents"]
+            .as_object()
+            .map(|agents| agents.keys().cloned().collect())
+            .unwrap_or_default();
+        self.available.sort();
+    }
+
+    pub fn apply_session(&mut self, value: &Value) {
+        self.current = value["agent"]
+            .as_str()
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty())
+            .map(str::to_string);
+    }
+
+    pub fn set_params(&mut self, session_id: &str, agent: Option<&str>) -> Value {
+        let agent = agent.map(str::trim).filter(|name| !name.is_empty());
+        self.current = agent.map(str::to_string);
+        json!({"session_id": session_id, "agent": agent})
     }
 }
 

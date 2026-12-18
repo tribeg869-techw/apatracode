@@ -12,7 +12,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block as WidgetBlock, Paragraph, Wrap};
-use serde_json::json;
+use serde_json::{Value, json};
 use tachyonfx::{EffectManager, Interpolation, fx};
 
 const USAGE: &str = "\
@@ -277,17 +277,18 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
     if let Some(notice) = config_notice {
         app.transcript.push(Block::Notice(notice));
     }
-    let session_result: Result<String, String> = async {
+    let session_result: Result<(String, Option<String>), String> = async {
         match resume {
             Resume::New => {
                 let session = engine
                     .request(rpc::SESSION_NEW, json!({"cwd": cwd}))
                     .await
                     .map_err(|err| err.to_string())?;
-                session["session_id"]
+                let id = session["session_id"]
                     .as_str()
                     .map(str::to_string)
-                    .ok_or_else(|| t("session/new returned no session_id"))
+                    .ok_or_else(|| t("session/new returned no session_id"))?;
+                Ok((id, None))
             }
             Resume::Latest => {
                 let latest = engine
@@ -299,10 +300,11 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
                         .request(rpc::SESSION_NEW, json!({"cwd": cwd}))
                         .await
                         .map_err(|err| err.to_string())?;
-                    session["session_id"]
+                    let id = session["session_id"]
                         .as_str()
                         .map(str::to_string)
-                        .ok_or_else(|| t("session/new returned no session_id"))
+                        .ok_or_else(|| t("session/new returned no session_id"))?;
+                    Ok((id, None))
                 } else {
                     app.load_history(
                         latest["session"]["messages"]
@@ -310,10 +312,12 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
                             .map(Vec::as_slice)
                             .unwrap_or_default(),
                     );
-                    latest["session"]["session_id"]
+                    let id = latest["session"]["session_id"]
                         .as_str()
                         .map(str::to_string)
-                        .ok_or_else(|| t("session/latest returned no session_id"))
+                        .ok_or_else(|| t("session/latest returned no session_id"))?;
+                    let agent = latest["session"]["agent"].as_str().map(str::to_string);
+                    Ok((id, agent))
                 }
             }
             Resume::Session(id) => {
@@ -327,16 +331,21 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
                         .map(Vec::as_slice)
                         .unwrap_or_default(),
                 );
-                session["session_id"]
+                let id = session["session_id"]
                     .as_str()
                     .map(str::to_string)
-                    .ok_or_else(|| t("session/resume returned no session_id"))
+                    .ok_or_else(|| t("session/resume returned no session_id"))?;
+                let agent = session["agent"].as_str().map(str::to_string);
+                Ok((id, agent))
             }
         }
     }
     .await;
     let session_id = match session_result {
-        Ok(id) => id,
+        Ok((id, agent)) => {
+            app.agent = agent;
+            id
+        }
         Err(err) => {
             app.transcript
                 .push(Block::Notice(format!("{}: {err}", t("error"))));
@@ -1006,6 +1015,49 @@ async fn tui_loop(
                                         }
                                     }
                                 }
+                                CliCommand::Agent { rest } => {
+                                    if session_id.is_empty() {
+                                        app.transcript
+                                            .push(Block::Notice(t("Session is not ready")));
+                                    } else {
+                                        let agent_value =
+                                            if rest.is_empty()
+                                                || rest == "default"
+                                                || rest == "clear"
+                                            {
+                                                Value::Null
+                                            } else {
+                                                Value::String(rest.clone())
+                                            };
+                                        match engine
+                                            .request(
+                                                rpc::SESSION_SET_AGENT,
+                                                json!({
+                                                    "session_id": session_id,
+                                                    "agent": agent_value
+                                                }),
+                                            )
+                                            .await
+                                        {
+                                            Ok(result) => {
+                                                app.agent = result["agent"]
+                                                    .as_str()
+                                                    .map(str::to_string);
+                                                let label = app
+                                                    .agent
+                                                    .clone()
+                                                    .unwrap_or_else(|| t("default"));
+                                                app.transcript.push(Block::Notice(format!(
+                                                    "{}: {label}",
+                                                    t("Agent")
+                                                )));
+                                            }
+                                            Err(err) => app.transcript.push(Block::Notice(
+                                                format!("{}: {err}", t("error")),
+                                            )),
+                                        }
+                                    }
+                                }
                                 CliCommand::Turn(prompt) => {
                             match engine
                                 .request(
@@ -1438,6 +1490,15 @@ fn draw_statusline(
         Span::styled(permission_label, permission_style),
         Span::raw(if app.todo_total > 0 {
             format!(" · todo {}/{}", app.todo_done, app.todo_total)
+        } else {
+            String::new()
+        }),
+        Span::raw(match &app.agent {
+            Some(agent) => format!(" · {} {agent}", t("Agent")),
+            None => String::new(),
+        }),
+        Span::raw(if app.goal_active {
+            format!(" · {} {}/{}", t("Goal"), app.goal_turns, app.goal_max_turns)
         } else {
             String::new()
         }),

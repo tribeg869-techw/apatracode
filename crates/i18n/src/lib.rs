@@ -427,6 +427,21 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Provider, key name and key value are required",
         "Penyedia, nama kunci dan nilai kunci wajib diisi",
     ),
+    ("Agent", "Agen"),
+    ("default", "bawaan"),
+    ("Memory", "Memori"),
+    ("Filter memory", "Saring memori"),
+    ("All folders", "Semua folder"),
+    ("trigger", "pemicu"),
+    ("Editing", "Mengubah"),
+    ("Folder", "Folder"),
+    ("Trigger only", "Hanya pemicu"),
+    ("Memory text", "Teks memori"),
+    ("Keywords", "Kata kunci"),
+    ("Save memory", "Simpan memori"),
+    ("Memory saved", "Memori disimpan"),
+    ("Default agent", "Agen bawaan"),
+    ("Send now", "Kirim sekarang"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

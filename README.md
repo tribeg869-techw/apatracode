@@ -172,7 +172,8 @@ Goals (`session/set_goal`, `session/goal`; TUI `/goal <goal> | <check command> [
 `/goal status`, `/goal clear`): after each final answer the engine runs the check command; a
 passing check ends the goal, a failing check injects a "continue improving" prompt until
 `max_turns` (1–50) or optional `max_budget_tokens` is reached. `GoalStatus` events show status
-in TUI notices and desktop timeline cards.
+in TUI notices, the TUI statusline goal indicator and desktop timeline cards; the desktop also
+supports `/goal` and shows an active goal banner above the composer.
 
 Auto-continue (`autoContinue {enabled, maxRetries}`) retries a failed provider step (without
 partial output) by injecting a continue message, up to `maxRetries` (0–5).
@@ -202,7 +203,11 @@ the system prompt), `readOnly` (hides non-read tools), `model` (`provider:model`
 primary model target), and `tools.allow` / `tools.deny` patterns (`read`, `write`, `delete`,
 `shell`, `network`, exact ids or globs; deny wins). `permissions` categories
 (`read`/`edit`/`delete`/`shell`/`network`) refine presets when no `permissionRules` entry matches:
-`deny` blocks, `ask` always asks, `allow` preserves the preset's normal checks.
+`deny` blocks, `ask` always asks, `allow` preserves the preset's normal checks. A session can
+pick its own agent with `session/set_agent` (`agent` name or `null` returns to `defaultAgent`);
+the choice persists in the session JSONL, shapes the next run's prompt, model target and tool
+filter, and appears in `session/resume`, `session/latest` and `session/list`. TUI
+`/agent <name>` / `/agent default` sets it; the desktop composer has an agent picker.
 
 Workspace memory lives in `.apatracode/memory.md` (core, injected into the system prompt when
 `memory.enabled` is true, limited by `maxCoreLines`/`maxCoreChars`) and
@@ -210,13 +215,17 @@ Workspace memory lives in `.apatracode/memory.md` (core, injected into the syste
 keywords, `trigger_only`; per-entry 2000 chars, folder/entry limits), `recall` (query/folder,
 keyword ranking, trigger-only entries require a keyword match) and `forget` (delete matching
 entries). Disabling memory excludes it from prompts and makes the tools unavailable/error.
+RPCs `memory/list`, `memory/save` (optional `replace` with the old `folder` and `content` to
+edit an entry in place) and `memory/remove` expose the same workspace memory; desktop
+Settings → **Memory** lists, filters, adds, edits and removes entries.
 
 Sessions can be pinned (`session/pin`, `session/list` returns `pinned`), forked with cloned
 messages up to a message count (`session/fork`, new session id) and queued while a turn runs
-(`queue/add`, `queue/list`, `queue/remove`). Queue records persist in the session JSONL and are
-removed when dispatched. `steering: "steer"` injects the next queued message after the current
-step's tools; `"after-task"` waits until the final answer. TUI/desktop Enter while a turn runs
-queues the message.
+(`queue/add`, `queue/list`, `queue/remove`, `queue/update`, `queue/reorder`, `queue/send_now`).
+Queue records persist in the session JSONL and are removed when dispatched. `steering: "steer"`
+injects the next queued message after the current step's tools; `"after-task"` waits until the
+final answer. TUI/desktop Enter while a turn runs queues the message; the desktop shows the
+queue above the composer with edit, reorder, remove and Send now controls.
 
 ## Tools
 
@@ -394,7 +403,8 @@ Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills 
 (MCP v2 transports/import/secrets/trust/OAuth incl. interactive sign-in) and Phase 6
 (subagents, automations, goals, auto-continue) are complete. Phase 7 (UI polish) is in progress:
 provider settings forms (fallback chain, thinking levels, named key pools, proxy fields and
-redacted request header capture) are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
+picker and goal status bar are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

@@ -195,6 +195,7 @@ struct CallContext<'a> {
     mode: Mode,
     cancel: &'a CancellationToken,
     turn_id: &'a str,
+    agent: Option<&'a str>,
 }
 
 impl Engine {
@@ -246,6 +247,31 @@ impl Engine {
         Ok(())
     }
 
+    /// Sets the agent profile for one session; `None` falls back to `defaultAgent`.
+    pub fn set_agent(
+        &mut self,
+        session_id: &str,
+        agent: Option<String>,
+    ) -> Result<Option<String>, EngineError> {
+        if let Some(name) = &agent
+            && !self.config.config.agents.contains_key(name)
+        {
+            return Err(EngineError::Config(format!("unknown agent `{name}`")));
+        }
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        session.agent = agent.clone();
+        self.store.append(
+            session_id,
+            Record::Agent {
+                name: agent.clone(),
+            },
+        )?;
+        Ok(agent)
+    }
+
     pub fn fork_session(
         &mut self,
         session_id: &str,
@@ -257,6 +283,15 @@ impl Engine {
             .cloned()
             .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
         let mut fork = self.store.create(&source.cwd)?;
+        if let Some(agent) = &source.agent {
+            self.store.append(
+                &fork.id,
+                Record::Agent {
+                    name: Some(agent.clone()),
+                },
+            )?;
+            fork.agent = Some(agent.clone());
+        }
         let count = up_to
             .unwrap_or(source.messages.len())
             .min(source.messages.len());
@@ -326,6 +361,99 @@ impl Engine {
                 .append(session_id, Record::QueueRemove { id: id.to_string() })?;
         }
         Ok(removed)
+    }
+
+    /// Replaces the text of one queued message.
+    pub fn update_queued(
+        &mut self,
+        session_id: &str,
+        id: &str,
+        content: &str,
+    ) -> Result<QueuedMessage, EngineError> {
+        let content = content.trim();
+        if content.is_empty() {
+            return Err(EngineError::Config(
+                "queued message must not be empty".into(),
+            ));
+        }
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        let item = session
+            .queue
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or_else(|| EngineError::Config(format!("unknown queued message `{id}`")))?;
+        item.content = content.to_string();
+        let updated = item.clone();
+        self.store.append(
+            session_id,
+            Record::QueueUpdate {
+                id: updated.id.clone(),
+                content: updated.content.clone(),
+            },
+        )?;
+        Ok(updated)
+    }
+
+    /// Reorders the queue; `ids` must list every queued message exactly once.
+    pub fn reorder_queued(
+        &mut self,
+        session_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<QueuedMessage>, EngineError> {
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        if ids.len() != session.queue.len() {
+            return Err(EngineError::Config(
+                "reorder must list every queued message once".into(),
+            ));
+        }
+        let mut seen: HashSet<&str> = HashSet::new();
+        for id in ids {
+            if !seen.insert(id.as_str()) {
+                return Err(EngineError::Config(format!(
+                    "reorder lists queued message `{id}` twice"
+                )));
+            }
+            if !session.queue.iter().any(|item| &item.id == id) {
+                return Err(EngineError::Config(format!(
+                    "reorder lists unknown queued message `{id}`"
+                )));
+            }
+        }
+        let reordered: Vec<QueuedMessage> = ids
+            .iter()
+            .filter_map(|id| session.queue.iter().find(|item| &item.id == id).cloned())
+            .collect();
+        session.queue = reordered.clone();
+        self.store
+            .append(session_id, Record::QueueReorder { ids: ids.to_vec() })?;
+        Ok(reordered)
+    }
+
+    /// Removes one queued message and returns it, for a Send now action.
+    pub fn take_queued(
+        &mut self,
+        session_id: &str,
+        id: &str,
+    ) -> Result<QueuedMessage, EngineError> {
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        let pos = session
+            .queue
+            .iter()
+            .position(|item| item.id == id)
+            .ok_or_else(|| EngineError::Config(format!("unknown queued message `{id}`")))?;
+        let item = session.queue.remove(pos);
+        self.store
+            .append(session_id, Record::QueueRemove { id: id.to_string() })?;
+        Ok(item)
     }
 
     fn pop_queued(&self, session: &mut Session) -> Result<QueuedMessage, EngineError> {
@@ -708,17 +836,16 @@ impl Engine {
         })
     }
 
-    fn active_agent(&self) -> Option<(&str, &apatracode_config::AgentConfig)> {
-        let name = self.config.config.default_agent.as_deref()?;
-        self.config
-            .config
-            .agents
-            .get(name)
-            .map(|agent| (name, agent))
+    fn agent_by_name(&self, name: Option<&str>) -> Option<&apatracode_config::AgentConfig> {
+        self.config.config.agents.get(name?)
     }
 
-    fn tool_allowed_by_agent(&self, spec: &apatracode_tools::ToolSpec) -> bool {
-        let Some((_, agent)) = self.active_agent() else {
+    fn tool_allowed_by_agent(
+        &self,
+        agent_name: Option<&str>,
+        spec: &apatracode_tools::ToolSpec,
+    ) -> bool {
+        let Some(agent) = self.agent_by_name(agent_name) else {
             return true;
         };
         if agent.read_only && spec.risk != Risk::Read {
@@ -1027,7 +1154,7 @@ impl Engine {
         }
     }
 
-    fn candidate_targets(&self) -> Vec<AttemptTarget> {
+    fn candidate_targets(&self, agent_name: Option<&str>) -> Vec<AttemptTarget> {
         let primary_id = self
             .config
             .config
@@ -1042,7 +1169,7 @@ impl Engine {
             provider: self.provider.clone(),
         };
         let mut targets: Vec<AttemptTarget> = Vec::new();
-        if let Some((_, agent)) = self.active_agent()
+        if let Some(agent) = self.agent_by_name(agent_name)
             && let Some(model_spec) = &agent.model
             && let Some((provider_id, model)) = model_spec.split_once(':')
         {
@@ -1284,7 +1411,7 @@ impl Engine {
             return Ok(Some((false, format!("unknown tool `{}`", call.name), None)));
         };
         let spec = tool.spec();
-        if !self.tool_allowed_by_agent(&spec) {
+        if !self.tool_allowed_by_agent(ctx.agent, &spec) {
             return Ok(Some((
                 false,
                 format!("tool `{}` is not allowed for this agent", spec.id),
@@ -1468,6 +1595,10 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let session_id = session.id.clone();
         let turn_id = uuid::Uuid::new_v4().to_string();
+        let active_agent_name = session
+            .agent
+            .clone()
+            .or_else(|| self.config.config.default_agent.clone());
 
         let user = Message::user(prompt);
         session.messages.push(user.clone());
@@ -1477,7 +1608,11 @@ impl Engine {
             return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
         }
 
-        let system_prompt = crate::context::build_system_prompt(&session.cwd, &self.config.config);
+        let system_prompt = crate::context::build_system_prompt_for(
+            &session.cwd,
+            &self.config.config,
+            active_agent_name.as_deref(),
+        );
         let mut context_retries = 0u8;
         let mut auto_continue_retries = 0u8;
         let mut verification: Vec<VerificationEntry> = Vec::new();
@@ -1494,7 +1629,7 @@ impl Engine {
                 .specs()
                 .into_iter()
                 .filter(|spec| !(mode == Mode::Spark && spec.risk == Risk::Write))
-                .filter(|spec| self.tool_allowed_by_agent(spec))
+                .filter(|spec| self.tool_allowed_by_agent(active_agent_name.as_deref(), spec))
                 .map(|spec| ToolSchema {
                     name: spec.id.to_string(),
                     description: spec.description.to_string(),
@@ -1546,7 +1681,7 @@ impl Engine {
                     tokens_after: info.tokens_after,
                 });
             }
-            let candidates = self.candidate_targets();
+            let candidates = self.candidate_targets(active_agent_name.as_deref());
             let retry_cfg = self.config.config.retry.clone();
             let max_retries = retry_cfg.max_retries.min(5) as usize;
             let mut success: Option<(AttemptResult, AttemptTarget)> = None;
@@ -1834,6 +1969,7 @@ impl Engine {
                     mode,
                     cancel,
                     turn_id: &turn_id,
+                    agent: active_agent_name.as_deref(),
                 };
                 let outcome = self.call_tool(call, &ctx, events).await?;
                 let Some((ok, content, change)) = outcome else {

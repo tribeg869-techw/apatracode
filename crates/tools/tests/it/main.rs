@@ -1158,3 +1158,47 @@ async fn absolute_reference_paths_from_global_config_are_readable() {
         .unwrap();
     assert!(read.content.contains("Global reference body"));
 }
+
+#[test]
+fn memory_remove_exact_and_list_keep_other_entries() {
+    use apatracode_config::MemoryConfig;
+    use apatracode_tools::memory::{list_entries, remember, remove_exact};
+
+    let dir = temp_dir("memory-exact");
+    let config = MemoryConfig::default();
+    remember(&dir, &config, "first core fact", Some("core"), &[], false).unwrap();
+    remember(&dir, &config, "second core fact", Some("core"), &[], false).unwrap();
+    remember(
+        &dir,
+        &config,
+        "strip ANSI before diff",
+        Some("build"),
+        &["ansi".into()],
+        true,
+    )
+    .unwrap();
+    remember(
+        &dir,
+        &config,
+        "another build note",
+        Some("build"),
+        &[],
+        false,
+    )
+    .unwrap();
+
+    assert!(!remove_exact(&dir, "build", "missing").unwrap());
+    assert!(remove_exact(&dir, "build", "strip ANSI before diff").unwrap());
+    let build = list_entries(&dir, Some("build"));
+    assert_eq!(build.len(), 1);
+    assert_eq!(build[0].content, "another build note");
+    assert!(!remove_exact(&dir, "build", "strip ANSI before diff").unwrap());
+
+    // Removing one core fact keeps the other.
+    assert!(remove_exact(&dir, "core", "first core fact").unwrap());
+    let core = list_entries(&dir, Some("core"));
+    assert_eq!(core.len(), 1);
+    assert_eq!(core[0].content, "second core fact");
+    assert_eq!(list_entries(&dir, None).len(), 2);
+    assert!(remove_exact(&dir, "core", " ").is_err());
+}

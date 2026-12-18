@@ -249,8 +249,15 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::QUEUE_ADD
         | rpc::QUEUE_LIST
         | rpc::QUEUE_REMOVE
+        | rpc::QUEUE_UPDATE
+        | rpc::QUEUE_REORDER
+        | rpc::QUEUE_SEND_NOW
         | rpc::SESSION_SET_GOAL
         | rpc::SESSION_GOAL
+        | rpc::SESSION_SET_AGENT
+        | rpc::MEMORY_LIST
+        | rpc::MEMORY_SAVE
+        | rpc::MEMORY_REMOVE
         | rpc::AUTOMATION_LIST
         | rpc::AUTOMATION_ADD
         | rpc::AUTOMATION_REMOVE
@@ -346,6 +353,7 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         "session_id": session.id,
                         "cwd": session.cwd,
                         "messages": session.messages,
+                        "agent": session.agent,
                     });
                     write_line(writer, &Response::ok(id, payload)).await?;
                 }
@@ -366,6 +374,7 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                             "session_id": session.id,
                             "cwd": session.cwd,
                             "messages": session.messages,
+                            "agent": session.agent,
                         }
                     });
                     write_line(writer, &Response::ok(id, payload)).await?;
@@ -1690,6 +1699,293 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 }
             }
         }
+        rpc::QUEUE_UPDATE => {
+            let session_id = request.params["session_id"].as_str().map(str::to_string);
+            let item_id = request.params["id"].as_str().map(str::to_string);
+            let content = request.params["content"].as_str().map(str::to_string);
+            let (Some(session_id), Some(item_id), Some(content)) = (session_id, item_id, content)
+            else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`, `id` or `content`"),
+                )
+                .await;
+            };
+            match engine
+                .lock()
+                .await
+                .update_queued(&session_id, &item_id, &content)
+            {
+                Ok(item) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "id": item.id, "content": item.content })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::QUEUE_REORDER => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let ids: Option<Vec<String>> = request.params["ids"].as_array().and_then(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            });
+            let Some(ids) = ids else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "`ids` must be a string list"),
+                )
+                .await;
+            };
+            match engine.lock().await.reorder_queued(&session_id, &ids) {
+                Ok(items) => {
+                    let items: Vec<Value> = items
+                        .into_iter()
+                        .map(|item| json!({ "id": item.id, "content": item.content }))
+                        .collect();
+                    write_line(writer, &Response::ok(id, json!({ "queue": items }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::QUEUE_SEND_NOW => {
+            let session_id = request.params["session_id"].as_str().map(str::to_string);
+            let item_id = request.params["id"].as_str().map(str::to_string);
+            let (Some(session_id), Some(item_id)) = (session_id, item_id) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id` or `id`"),
+                )
+                .await;
+            };
+            match engine.lock().await.take_queued(&session_id, &item_id) {
+                Ok(item) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "id": item.id, "content": item.content })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_SET_AGENT => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let agent = match request.params.get("agent") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(name)) if name.trim().is_empty() => None,
+                Some(Value::String(name)) => Some(name.trim().to_string()),
+                Some(_) => {
+                    return write_line(
+                        writer,
+                        &Response::error(Some(id), -32602, "`agent` must be a string or null"),
+                    )
+                    .await;
+                }
+            };
+            match engine.lock().await.set_agent(&session_id, agent) {
+                Ok(agent) => {
+                    write_line(writer, &Response::ok(id, json!({ "agent": agent }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::MEMORY_LIST => {
+            let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
+                    .await;
+            };
+            let folder = request.params["folder"].as_str();
+            let entries: Vec<Value> =
+                apatracode_tools::memory::list_entries(Path::new(&cwd), folder)
+                    .into_iter()
+                    .map(memory_entry_json)
+                    .collect();
+            write_line(writer, &Response::ok(id, json!({ "entries": entries }))).await?;
+        }
+        rpc::MEMORY_SAVE => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let content = request.params["content"].as_str().map(str::to_string);
+            let (Some(cwd), Some(content)) = (cwd, content) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `cwd` or `content`"),
+                )
+                .await;
+            };
+            let folder = request.params["folder"].as_str().map(str::to_string);
+            let keywords: Vec<String> = match request.params.get("keywords") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(items)) => {
+                    let mut out = Vec::new();
+                    for item in items {
+                        match item.as_str() {
+                            Some(keyword) => out.push(keyword.to_string()),
+                            None => {
+                                return write_line(
+                                    writer,
+                                    &Response::error(
+                                        Some(id),
+                                        -32602,
+                                        "`keywords` must be a string list",
+                                    ),
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                    out
+                }
+                Some(_) => {
+                    return write_line(
+                        writer,
+                        &Response::error(Some(id), -32602, "`keywords` must be a string list"),
+                    )
+                    .await;
+                }
+            };
+            let trigger_only = request.params["trigger_only"]
+                .as_bool()
+                .or_else(|| request.params["triggerOnly"].as_bool())
+                .unwrap_or(false);
+            let memory = engine.lock().await.config_state().config.memory.clone();
+            let cwd_path = Path::new(&cwd);
+            if let Some(value) = request
+                .params
+                .get("replace")
+                .filter(|value| !value.is_null())
+            {
+                let (Some(old_folder), Some(old_content)) = (
+                    value["folder"].as_str().map(str::to_string),
+                    value["content"].as_str().map(str::to_string),
+                ) else {
+                    return write_line(
+                        writer,
+                        &Response::error(
+                            Some(id),
+                            -32602,
+                            "`replace` needs `folder` and `content`",
+                        ),
+                    )
+                    .await;
+                };
+                let target: String = old_content.split_whitespace().collect::<Vec<_>>().join(" ");
+                let Some(old) = apatracode_tools::memory::list_entries(cwd_path, Some(&old_folder))
+                    .into_iter()
+                    .find(|entry| entry.content == target)
+                else {
+                    return write_line(
+                        writer,
+                        &Response::error(Some(id), -32000, "memory entry to replace was not found"),
+                    )
+                    .await;
+                };
+                if let Err(err) =
+                    apatracode_tools::memory::remove_exact(cwd_path, &old.folder, &old.content)
+                {
+                    return write_line(writer, &Response::error(Some(id), -32000, err)).await;
+                }
+                match apatracode_tools::memory::remember(
+                    cwd_path,
+                    &memory,
+                    &content,
+                    folder.as_deref(),
+                    &keywords,
+                    trigger_only,
+                ) {
+                    Ok(entry) => {
+                        write_line(
+                            writer,
+                            &Response::ok(id, json!({ "entry": memory_entry_json(entry) })),
+                        )
+                        .await?;
+                    }
+                    Err(err) => {
+                        let _ = apatracode_tools::memory::remember(
+                            cwd_path,
+                            &memory,
+                            &old.content,
+                            Some(&old.folder),
+                            &old.keywords,
+                            old.trigger_only,
+                        );
+                        write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                    }
+                }
+                return Ok(());
+            }
+            match apatracode_tools::memory::remember(
+                cwd_path,
+                &memory,
+                &content,
+                folder.as_deref(),
+                &keywords,
+                trigger_only,
+            ) {
+                Ok(entry) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "entry": memory_entry_json(entry) })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::MEMORY_REMOVE => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let folder = request.params["folder"].as_str().map(str::to_string);
+            let content = request.params["content"].as_str().map(str::to_string);
+            let (Some(cwd), Some(folder), Some(content)) = (cwd, folder, content) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `cwd`, `folder` or `content`"),
+                )
+                .await;
+            };
+            let memory = engine.lock().await.config_state().config.memory.clone();
+            if !memory.enabled {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "memory is disabled in config"),
+                )
+                .await;
+            }
+            match apatracode_tools::memory::remove_exact(Path::new(&cwd), &folder, &content) {
+                Ok(removed) => {
+                    write_line(writer, &Response::ok(id, json!({ "removed": removed }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
         rpc::SESSION_LIST => {
             let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
                 return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
@@ -1705,6 +2001,7 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         "updated_at": session.updated_at,
                         "preview": session.preview,
                         "pinned": session.pinned,
+                        "agent": session.agent,
                     })
                 })
                 .collect();
@@ -1738,4 +2035,13 @@ fn safe_dir_name(name: &str) -> String {
     } else {
         cleaned
     }
+}
+
+fn memory_entry_json(entry: apatracode_tools::memory::MemoryEntry) -> Value {
+    json!({
+        "folder": entry.folder,
+        "content": entry.content,
+        "keywords": entry.keywords,
+        "trigger_only": entry.trigger_only,
+    })
 }

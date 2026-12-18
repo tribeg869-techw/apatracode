@@ -426,6 +426,77 @@ pub fn forget(
     Ok(removed)
 }
 
+/// All memory entries, optionally limited to one folder (`core` or a topic name).
+pub fn list_entries(cwd: &Path, folder: Option<&str>) -> Vec<MemoryEntry> {
+    all_entries(cwd, folder)
+}
+
+/// Removes the first entry in `folder` whose text equals `content` (single-line normalised).
+pub fn remove_exact(cwd: &Path, folder: &str, content: &str) -> Result<bool, String> {
+    let target = single_line(content);
+    if target.is_empty() {
+        return Err("memory content must not be empty".into());
+    }
+    let folder = sanitize_folder(folder)?;
+    if folder == "core" {
+        let mut removed = false;
+        let kept: Vec<String> = core_lines(cwd)
+            .into_iter()
+            .filter(|line| {
+                if removed {
+                    return true;
+                }
+                match parse_topic_entry(line, "core") {
+                    Some(entry) if entry.content == target => {
+                        removed = true;
+                        false
+                    }
+                    _ => true,
+                }
+            })
+            .collect();
+        if !removed {
+            return Ok(false);
+        }
+        let path = core_path(cwd);
+        if kept.is_empty() {
+            let _ = fs::remove_file(&path);
+        } else {
+            atomic_write(&path, format!("{}\n", kept.join("\n")).as_bytes())?;
+        }
+        return Ok(true);
+    }
+    let path = topic_dir(cwd).join(format!("{folder}.md"));
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let mut removed = false;
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            if removed {
+                return true;
+            }
+            match parse_topic_entry(line, &folder) {
+                Some(entry) if entry.content == target => {
+                    removed = true;
+                    false
+                }
+                _ => true,
+            }
+        })
+        .collect();
+    if !removed {
+        return Ok(false);
+    }
+    if kept.is_empty() {
+        let _ = fs::remove_file(&path);
+    } else {
+        atomic_write(&path, format!("{}\n", kept.join("\n")).as_bytes())?;
+    }
+    Ok(true)
+}
+
 fn format_entries(entries: &[MemoryEntry]) -> String {
     if entries.is_empty() {
         return "No memories found.".into();
