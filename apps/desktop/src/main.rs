@@ -82,6 +82,7 @@ enum RespKind {
     Logs,
     LogsCleared,
     LogExport,
+    Todos,
 }
 
 enum Msg {
@@ -188,6 +189,9 @@ struct ApatraApp {
     usage: UsageState,
     log_entries: Vec<Value>,
     model_choices: Vec<(String, String)>,
+    pending_question: Option<QuestionRequest>,
+    todos: TodoState,
+    verification: VerificationState,
 }
 
 impl ApatraApp {
@@ -268,6 +272,9 @@ impl ApatraApp {
             usage: UsageState::default(),
             log_entries: Vec::new(),
             model_choices: Vec::new(),
+            pending_question: None,
+            todos: TodoState::default(),
+            verification: VerificationState::default(),
         };
 
         let setup = app.rt.block_on(async {
@@ -302,11 +309,17 @@ impl ApatraApp {
                 .await
                 .ok();
             let logs = client.request(rpc::LOG_GET, json!({})).await.ok();
-            Ok::<_, String>((client, session, sessions, config, mcp, skills, usage, logs))
+            let todos = client
+                .request(rpc::SESSION_TODOS, json!({"session_id": session_id}))
+                .await
+                .ok();
+            Ok::<_, String>((
+                client, session, sessions, config, mcp, skills, usage, logs, todos,
+            ))
         });
 
         match setup {
-            Ok((mut client, session, sessions, config, mcp, skills, usage, logs)) => {
+            Ok((mut client, session, sessions, config, mcp, skills, usage, logs, todos)) => {
                 app.session_id = session["session_id"]
                     .as_str()
                     .unwrap_or_default()
@@ -338,6 +351,9 @@ impl ApatraApp {
                 }
                 if let Some(logs) = logs {
                     app.log_entries = logs["entries"].as_array().cloned().unwrap_or_default();
+                }
+                if let Some(todos) = todos {
+                    app.todos.apply_todos(&todos);
                 }
                 if let Some(mut notes) = client.take_notifications() {
                     let tx = app.tx.clone();
@@ -661,6 +677,11 @@ impl ApatraApp {
 
     fn handle_event(&mut self, event: TurnEvent) {
         let now = now_ms();
+        self.verification.record_event(&event);
+        let refresh_todos = matches!(
+            &event,
+            TurnEvent::ToolResult { .. } | TurnEvent::TurnFinished { .. }
+        );
         if let TurnEvent::ContextCompacted {
             tokens_before,
             tokens_after,
@@ -677,6 +698,13 @@ impl ApatraApp {
         self.timeline.apply_event(&event, now);
         self.terminal.apply_event(&event);
         self.changes.apply_event(&event);
+        if refresh_todos && !self.session_id.is_empty() {
+            self.request(
+                RespKind::Todos,
+                rpc::SESSION_TODOS,
+                json!({"session_id": self.session_id}),
+            );
+        }
         if let TurnEvent::TurnFinished { .. } = event {
             self.running = false;
             self.turn_id = None;
@@ -708,25 +736,7 @@ impl ApatraApp {
                     } else if note.method == rpc::QUESTION_REQUEST
                         && let Ok(request) = serde_json::from_value::<QuestionRequest>(note.params)
                     {
-                        let answer = request
-                            .recommended
-                            .clone()
-                            .or_else(|| request.options.first().cloned());
-                        self.notice(format!(
-                            "{}: {} → {} ({})",
-                            tr("Question"),
-                            request.question,
-                            answer.as_deref().unwrap_or("—"),
-                            tr("auto answer")
-                        ));
-                        self.request(
-                            RespKind::Plain,
-                            rpc::QUESTION_RESPOND,
-                            json!({
-                                "question_id": request.question_id,
-                                "answer": answer,
-                            }),
-                        );
+                        self.pending_question = Some(request);
                     }
                 }
                 Msg::Response { kind, result } => match (kind, result) {
@@ -957,6 +967,10 @@ impl ApatraApp {
                     (RespKind::LogsCleared, Err(err)) | (RespKind::LogExport, Err(err)) => {
                         self.notice(format!("{}: {err}", tr("error")));
                     }
+                    (RespKind::Todos, Ok(value)) => {
+                        self.todos.apply_todos(&value);
+                    }
+                    (RespKind::Todos, Err(_)) => {}
                     (RespKind::Sessions, Ok(value)) => self.sidebar.apply_sessions(&value),
                     (RespKind::FilesList, Ok(value)) => {
                         if value["ok"] == true {
@@ -1023,6 +1037,25 @@ impl ApatraApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if let Some(request) = self.pending_question.clone() {
+            let recommended = request
+                .recommended
+                .clone()
+                .or_else(|| request.options.first().cloned());
+            let choice = ctx.input(|input| {
+                if input.key_pressed(egui::Key::Escape) {
+                    Some(None)
+                } else if input.key_pressed(egui::Key::Enter) {
+                    Some(recommended)
+                } else {
+                    None
+                }
+            });
+            if let Some(answer) = choice {
+                self.answer_question(answer);
+                return;
+            }
+        }
         let (ctrl, shift, b, n, k, comma, p, num1, num2, num3, num4, num5) = ctx.input(|i| {
             (
                 i.modifiers.ctrl,
@@ -1598,6 +1631,41 @@ impl ApatraApp {
                 });
             }
         }
+        if self.todos.total() > 0 {
+            ui.add_space(6.0);
+            ui.label(theme::bold(tr("Todos"), 12.0, text_primary()));
+            for item in &self.todos.items {
+                let mark = match item.status.as_str() {
+                    "completed" => "☑",
+                    "in_progress" => "◐",
+                    _ => "☐",
+                };
+                ui.label(theme::text(
+                    format!("{mark} {}", item.content),
+                    12.0,
+                    if item.status == "completed" {
+                        text_secondary()
+                    } else {
+                        text_primary()
+                    },
+                ));
+            }
+        }
+        if self.verification.total() > 0 {
+            ui.add_space(6.0);
+            ui.label(theme::bold(tr("Verification"), 12.0, text_primary()));
+            for (command, ok) in &self.verification.checks {
+                ui.label(theme::mono(
+                    format!(
+                        "{} {} · {command}",
+                        if *ok { "✓" } else { "✗" },
+                        if *ok { tr("passed") } else { tr("failed") }
+                    ),
+                    11.5,
+                    if *ok { success() } else { error() },
+                ));
+            }
+        }
         ui.add_space(6.0);
         if ui.button(tr("Compact now")).clicked() && !self.session_id.is_empty() {
             self.request(
@@ -1901,6 +1969,47 @@ impl ApatraApp {
             });
     }
 
+    fn question_ui(&mut self, ui: &mut egui::Ui, request: &QuestionRequest) {
+        Frame::new()
+            .fill(bg_surface())
+            .stroke(Stroke::new(1.0, warning()))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.label(theme::bold(tr("Question"), 13.0, warning()));
+                ui.label(theme::text(request.question.clone(), 13.0, text_primary()));
+                ui.add_space(6.0);
+                let mut chosen: Option<Option<String>> = None;
+                for option in &request.options {
+                    let recommended = request.recommended.as_deref() == Some(option.as_str());
+                    let label = if recommended {
+                        format!("{option} · {}", tr("recommended"))
+                    } else {
+                        option.clone()
+                    };
+                    if ui.button(label).clicked() {
+                        chosen = Some(Some(option.clone()));
+                    }
+                }
+                if ui.button(tr("Skip")).clicked() {
+                    chosen = Some(None);
+                }
+                if let Some(answer) = chosen {
+                    self.answer_question(answer);
+                }
+            });
+    }
+
+    fn answer_question(&mut self, answer: Option<String>) {
+        if let Some(request) = self.pending_question.take() {
+            self.request(
+                RespKind::Plain,
+                rpc::QUESTION_RESPOND,
+                json!({"question_id": request.question_id, "answer": answer}),
+            );
+        }
+    }
+
     fn composer_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         if !self.attached.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -1976,6 +2085,13 @@ impl ApatraApp {
                         egui::ProgressBar::new(self.context_percent() as f32 / 100.0)
                             .desired_width(72.0),
                     );
+                    if self.todos.total() > 0 {
+                        ui.label(theme::text(
+                            format!("☑ {}/{}", self.todos.completed(), self.todos.total()),
+                            11.5,
+                            text_secondary(),
+                        ));
+                    }
                     let permission_label = tr(match self.permission.as_str() {
                         "guard" => "Guard",
                         "blaze" => "Blaze",
@@ -3039,6 +3155,7 @@ impl eframe::App for ApatraApp {
         self.handle_shortcuts(&ctx);
         if self.running
             || self.approval.pending.is_some()
+            || self.pending_question.is_some()
             || (self.timeline.cards.is_empty() && !self.reduce_motion)
         {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -3068,9 +3185,12 @@ impl eframe::App for ApatraApp {
                     return;
                 }
                 let pending = self.approval.pending.clone();
+                let question = self.pending_question.clone();
                 self.timeline_ui(ui);
                 ui.add_space(8.0);
-                if let Some(request) = &pending {
+                if let Some(request) = &question {
+                    self.question_ui(ui, request);
+                } else if let Some(request) = &pending {
                     self.approval_ui(ui, request);
                 } else {
                     self.composer_ui(&ctx, ui);

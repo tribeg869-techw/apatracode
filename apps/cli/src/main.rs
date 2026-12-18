@@ -455,6 +455,30 @@ async fn tui_loop(
                 }
                 match key.code {
                     KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                    _ if app.pending_question.is_some() => {
+                        let answer = match key.code {
+                            KeyCode::Char(ch) if ch.is_ascii_digit() => {
+                                let index = ch.to_digit(10).unwrap_or(1) as usize;
+                                app.answer_question(Some(index.saturating_sub(1)))
+                            }
+                            KeyCode::Enter => {
+                                let index = app.recommended_question_index();
+                                app.answer_question(index)
+                            }
+                            KeyCode::Esc => app.answer_question(None),
+                            _ => None,
+                        };
+                        if let Some((question_id, answer)) = answer
+                            && let Err(err) = engine
+                                .request(
+                                    rpc::QUESTION_RESPOND,
+                                    json!({"question_id": question_id, "answer": answer}),
+                                )
+                                .await
+                        {
+                            app.transcript.push(Block::Notice(format!("{}: {err}", t("error"))));
+                        }
+                    }
                     _ if app.pending_approval.is_some() => {
                         let choice = match key.code {
                             KeyCode::Char('y') => Some('y'),
@@ -943,6 +967,21 @@ async fn tui_loop(
                                     app.context_window = Some(window as u32);
                                 }
                             }
+                            if matches!(
+                                event,
+                                TurnEvent::TurnFinished { .. } | TurnEvent::ToolResult { .. }
+                            ) && !session_id.is_empty()
+                                && let Ok(todos) = engine
+                                    .request(rpc::SESSION_TODOS, json!({"session_id": session_id}))
+                                    .await
+                            {
+                                let items = todos["todos"].as_array().cloned().unwrap_or_default();
+                                app.todo_total = items.len() as u32;
+                                app.todo_done = items
+                                    .iter()
+                                    .filter(|item| item["status"].as_str() == Some("completed"))
+                                    .count() as u32;
+                            }
                             if animate {
                                 state.main.add_effect(fx::fade_from_fg(
                                     Color::Rgb(140, 140, 200),
@@ -968,26 +1007,15 @@ async fn tui_loop(
                         if let Ok(request) =
                             serde_json::from_value::<QuestionRequest>(note.params)
                         {
-                            let answer = request
-                                .recommended
-                                .clone()
-                                .or_else(|| request.options.first().cloned());
-                            app.transcript.push(Block::Notice(format!(
-                                "{}: {} → {} ({})",
-                                t("Question"),
-                                request.question,
-                                answer.as_deref().unwrap_or("—"),
-                                t("auto answer")
+                            app.set_pending_question(request);
+                            state.approval.add_effect(fx::coalesce((
+                                320,
+                                Interpolation::QuadOut,
                             )));
-                            let _ = engine
-                                .request(
-                                    rpc::QUESTION_RESPOND,
-                                    json!({
-                                        "question_id": request.question_id,
-                                        "answer": answer,
-                                    }),
-                                )
-                                .await;
+                            state.approval.add_effect(fx::fade_from_fg(
+                                Color::Rgb(0, 200, 255),
+                                (260, Interpolation::QuadOut),
+                            ));
                         }
                     }
                     Some(_) => {}
@@ -1005,6 +1033,8 @@ async fn tui_loop(
 fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &mut AnimState) {
     let bottom_height = if app.pending_approval.is_some() {
         14
+    } else if app.pending_question.is_some() {
+        10
     } else {
         3
     };
@@ -1053,7 +1083,27 @@ fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &m
         .main
         .process_effects(delta.into(), frame.buffer_mut(), chunks[1]);
 
-    if let Some(request) = &app.pending_approval {
+    if let Some(request) = &app.pending_question {
+        let mut lines: Vec<Line> = vec![Line::from(request.question.clone())];
+        for (index, option) in request.options.iter().enumerate() {
+            let marker = if request.recommended.as_deref() == Some(option.as_str()) {
+                " (recommended)"
+            } else {
+                ""
+            };
+            lines.push(Line::from(format!(" {}. {option}{marker}", index + 1)));
+        }
+        lines.push(Line::from(t("1-9 choose · Enter recommended · Esc skip")));
+        let paragraph = Paragraph::new(Text::from(lines)).block(
+            WidgetBlock::bordered()
+                .title(t("Question"))
+                .border_style(Style::default().fg(pulse_color(state.tick))),
+        );
+        frame.render_widget(paragraph, chunks[2]);
+        state
+            .approval
+            .process_effects(delta.into(), frame.buffer_mut(), chunks[2]);
+    } else if let Some(request) = &app.pending_approval {
         let mut approval_lines: Vec<Line> = vec![Line::from(format!(
             "{} · {}",
             request.tool, request.summary
@@ -1283,6 +1333,11 @@ fn draw_statusline(
             " · {mode_label} · ctx [{bar}] {pct}% · {activity} · {short_session} · "
         )),
         Span::styled(permission_label, permission_style),
+        Span::raw(if app.todo_total > 0 {
+            format!(" · todo {}/{}", app.todo_done, app.todo_total)
+        } else {
+            String::new()
+        }),
     ]);
     frame.render_widget(Paragraph::new(line), area);
 }

@@ -153,7 +153,9 @@ Three columns, all animated:
 
 Workspace file tools: `read_file`, `write_file` and `edit_file` write atomically (temp file +
 rename, preserving permissions), refuse symlinks and non-UTF-8 files. `apply_patch` accepts
-unified diffs, validates all hunks before writing and rolls back earlier files on failure.
+unified diffs, validates all hunks before writing and rolls back earlier files on failure;
+every file it creates, changes or deletes is recorded in file history (created/deleted files
+have one empty side).
 `move_file` and `delete_file` protect the workspace root and require `overwrite=true` or
 `recursive=true` when needed. `file_history` lists before/after copies recorded for writes under
 `<data_dir>/file-history` (32 MB limit per file) and `file_restore` restores `before`/`after`
@@ -179,13 +181,18 @@ Shell: `run_command` output redacts configured API keys. Background jobs via
 `run_command_background`, `list_background` (status/exit code/log path under the temp dir) and
 `kill_background`.
 
-Agent coordination: `ask_user` sends a question with 2–4 options and a recommended default;
-clients auto-continue with the recommended option when they cannot interact (timeout
-`askUserTimeoutSecs`, default 300s). `todo_write` stores a session-scoped todo list (pending /
-in_progress / completed) retrievable with `session/todos`; after three tool rounds without an
-update the tool result includes a reminder when the list is non-empty. Completed turns with
-verification commands (run after the last write) emit a `verification` turn event showing
-passed/total; writes clear earlier checks.
+Agent coordination: `ask_user` sends a question with 2–4 options and a recommended default.
+The TUI shows a question box (`1`–`9` choose, `Enter` recommended, `Esc` skip) and the desktop
+replaces the composer with a question card (option buttons, recommended marker, Skip). If no
+answer arrives within `askUserTimeoutSecs` (default 300s) the engine continues with the
+recommended option; clients only auto-continue when they cannot show the question.
+`todo_write` stores a session-scoped todo list (pending / in_progress / completed) retrievable
+with `session/todos`; after three tool rounds without an update the tool result includes a
+reminder when the list is non-empty. The desktop shows todos in the Context panel and a
+`☑ done/total` chip in the composer; the TUI shows `todo done/total` in the statusline.
+Completed turns with verification commands (run after the last write) emit a `verification`
+turn event showing passed/total; writes clear earlier checks. The desktop lists the latest
+verification checks in the Context panel; the TUI prints a notice.
 
 ## Skills
 

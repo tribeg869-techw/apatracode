@@ -367,6 +367,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("auto answer", "jawaban otomatis"),
     ("Todos", "Todo"),
     ("No todos", "Tidak ada todo"),
+    (
+        "1-9 choose · Enter recommended · Esc skip",
+        "1-9 pilih · Enter rekomendasi · Esc lewati",
+    ),
+    ("recommended", "rekomendasi"),
+    ("Skip", "Lewati"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

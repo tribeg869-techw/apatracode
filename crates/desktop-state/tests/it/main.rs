@@ -716,3 +716,37 @@ fn desktop_state_verification_notice() {
         other => panic!("expected notice, got {other:?}"),
     }
 }
+
+#[test]
+fn todo_state_and_verification_state_reducers() {
+    let mut todos = TodoState::default();
+    todos.apply_todos(&json!({
+        "todos": [
+            {"content": "a", "status": "completed"},
+            {"content": "b", "status": "in_progress"},
+            {"content": "c", "status": "pending"}
+        ]
+    }));
+    assert_eq!(todos.total(), 3);
+    assert_eq!(todos.completed(), 1);
+    todos.apply_todos(&json!({"todos": []}));
+    assert_eq!(todos.total(), 0);
+
+    let mut verification = VerificationState::default();
+    verification.record_event(&TurnEvent::Verification {
+        commands: vec![
+            apatracode_protocol::VerificationEntry {
+                command: "cargo test".into(),
+                ok: true,
+            },
+            apatracode_protocol::VerificationEntry {
+                command: "clippy".into(),
+                ok: false,
+            },
+        ],
+    });
+    assert_eq!(verification.total(), 2);
+    assert_eq!(verification.passed(), 1);
+    verification.record_event(&TurnEvent::TextDelta { text: "hi".into() });
+    assert_eq!(verification.total(), 2);
+}

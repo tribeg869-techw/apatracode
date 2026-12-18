@@ -794,32 +794,49 @@ impl Engine {
         } else {
             None
         };
-        let write_path = if spec.risk == Risk::Write {
-            call.arguments["path"].as_str().map(str::to_string)
+        let history_paths: Vec<String> = if spec.risk == Risk::Write {
+            if call.name == "apply_patch" {
+                call.arguments["patch"]
+                    .as_str()
+                    .and_then(|patch| apatracode_tools::patch::affected_paths(patch).ok())
+                    .unwrap_or_default()
+            } else {
+                call.arguments["path"]
+                    .as_str()
+                    .map(|path| vec![path.to_string()])
+                    .unwrap_or_default()
+            }
         } else {
-            None
+            Vec::new()
         };
-        let before_bytes = write_path
-            .as_deref()
-            .and_then(|path| apatracode_tools::resolve_in_cwd(ctx.cwd, path).ok())
-            .and_then(|target| std::fs::read(target).ok());
+        let history_before: Vec<(String, Option<Vec<u8>>)> = history_paths
+            .iter()
+            .map(|path| {
+                let bytes = apatracode_tools::resolve_in_cwd(ctx.cwd, path)
+                    .ok()
+                    .and_then(|target| std::fs::read(target).ok());
+                (path.clone(), bytes)
+            })
+            .collect();
         let mut outcome = match tool.execute(call.arguments.clone(), ctx.cwd).await {
             Ok(output) => (true, output.content),
             Err(err) => (false, err.to_string()),
         };
         if outcome.0
-            && let Some(path) = write_path.as_deref()
-            && let Ok(target) = apatracode_tools::resolve_in_cwd(ctx.cwd, path)
-            && let Ok(after) = std::fs::read(&target)
             && let Some(data_dir) = self.config.data_dir()
         {
             let root = apatracode_tools::file_history::history_root(&data_dir);
-            let _ = apatracode_tools::file_history::record(
-                &root,
-                path,
-                before_bytes.as_deref(),
-                Some(&after),
-            );
+            for (path, before) in &history_before {
+                let after = apatracode_tools::resolve_in_cwd(ctx.cwd, path)
+                    .ok()
+                    .and_then(|target| std::fs::read(target).ok());
+                let _ = apatracode_tools::file_history::record(
+                    &root,
+                    path,
+                    before.as_deref(),
+                    after.as_deref(),
+                );
+            }
         }
         // Persist long outputs and point the model at read_tool_output.
         if outcome.0

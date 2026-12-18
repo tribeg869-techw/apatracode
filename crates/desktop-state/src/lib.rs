@@ -580,6 +580,72 @@ impl ApprovalState {
     }
 }
 
+// ---------- Todos and verification ----------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoItemRow {
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TodoState {
+    pub items: Vec<TodoItemRow>,
+}
+
+impl TodoState {
+    pub fn apply_todos(&mut self, value: &Value) {
+        let mut items = Vec::new();
+        if let Some(list) = value["todos"].as_array() {
+            for item in list {
+                let Some(content) = item["content"].as_str() else {
+                    continue;
+                };
+                items.push(TodoItemRow {
+                    content: content.to_string(),
+                    status: item["status"].as_str().unwrap_or("pending").to_string(),
+                });
+            }
+        }
+        self.items = items;
+    }
+
+    pub fn completed(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| item.status == "completed")
+            .count()
+    }
+
+    pub fn total(&self) -> usize {
+        self.items.len()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VerificationState {
+    pub checks: Vec<(String, bool)>,
+}
+
+impl VerificationState {
+    pub fn record_event(&mut self, event: &TurnEvent) {
+        if let TurnEvent::Verification { commands } = event {
+            self.checks = commands
+                .iter()
+                .map(|entry| (entry.command.clone(), entry.ok))
+                .collect();
+        }
+    }
+
+    pub fn passed(&self) -> usize {
+        self.checks.iter().filter(|(_, ok)| *ok).count()
+    }
+
+    pub fn total(&self) -> usize {
+        self.checks.len()
+    }
+}
+
 // ---------- Usage ----------
 
 #[derive(Debug, Clone, Default, PartialEq)]

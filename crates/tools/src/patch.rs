@@ -10,6 +10,14 @@ use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
 
 pub struct ApplyPatch;
 
+/// Paths touched by a unified diff, validated by the same parser as `apply_patch`.
+pub fn affected_paths(patch: &str) -> Result<Vec<String>, ToolError> {
+    Ok(parse_diff(patch)?
+        .into_iter()
+        .map(|file| file.path)
+        .collect())
+}
+
 #[derive(Debug)]
 struct Hunk {
     old_start: usize,

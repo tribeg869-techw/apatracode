@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
+use apatracode_protocol::{ApprovalDecision, ApprovalRequest, QuestionRequest, TurnEnd, TurnEvent};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
@@ -26,6 +26,9 @@ pub struct App {
     pub turn_started: Option<Instant>,
     pub context_tokens: Option<u32>,
     pub context_window: Option<u32>,
+    pub pending_question: Option<QuestionRequest>,
+    pub todo_done: u32,
+    pub todo_total: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +59,9 @@ impl Default for App {
             turn_started: None,
             context_tokens: None,
             context_window: None,
+            pending_question: None,
+            todo_done: 0,
+            todo_total: 0,
         }
     }
 }
@@ -197,6 +203,38 @@ impl App {
         }
         self.input.clear();
         Some(text)
+    }
+
+    pub fn set_pending_question(&mut self, request: QuestionRequest) {
+        self.pending_question = Some(request);
+    }
+
+    /// Answers the pending question with an option index, or None to skip.
+    pub fn answer_question(&mut self, index: Option<usize>) -> Option<(String, Option<String>)> {
+        let request = self.pending_question.as_ref()?;
+        let answer = match index {
+            Some(index) => match request.options.get(index) {
+                Some(option) => Some(option.clone()),
+                None => return None,
+            },
+            None => None,
+        };
+        let question_id = request.question_id.clone();
+        self.pending_question = None;
+        Some((question_id, answer))
+    }
+
+    pub fn recommended_question_index(&self) -> Option<usize> {
+        let request = self.pending_question.as_ref()?;
+        if let Some(recommended) = &request.recommended
+            && let Some(index) = request
+                .options
+                .iter()
+                .position(|option| option == recommended)
+        {
+            return Some(index);
+        }
+        (!request.options.is_empty()).then_some(0)
     }
 
     pub fn set_pending_approval(&mut self, request: ApprovalRequest) {
@@ -344,5 +382,51 @@ mod command_tests {
         assert_eq!(parse("/doctor"), CliCommand::Doctor);
         assert_eq!(parse("/goal"), CliCommand::Goal);
         assert_eq!(parse("/planning"), CliCommand::Turn("/planning".into()));
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+    use apatracode_protocol::QuestionRequest;
+
+    fn request() -> QuestionRequest {
+        QuestionRequest {
+            question_id: "q1".into(),
+            session_id: "s1".into(),
+            question: "Proceed?".into(),
+            options: vec!["Yes".into(), "No".into()],
+            recommended: Some("No".into()),
+        }
+    }
+
+    #[test]
+    fn question_answers_option_recommended_and_skip() {
+        let mut app = App::new();
+        app.set_pending_question(request());
+        assert_eq!(app.recommended_question_index(), Some(1));
+        assert_eq!(
+            app.answer_question(Some(0)),
+            Some(("q1".into(), Some("Yes".into())))
+        );
+        assert!(app.pending_question.is_none());
+
+        app.set_pending_question(request());
+        assert_eq!(
+            app.answer_question(Some(1)),
+            Some(("q1".into(), Some("No".into())))
+        );
+
+        app.set_pending_question(request());
+        assert_eq!(app.answer_question(None), Some(("q1".into(), None)));
+        assert_eq!(app.answer_question(Some(0)), None);
+
+        app.set_pending_question(request());
+        assert_eq!(
+            app.answer_question(Some(9)),
+            None,
+            "out of range keeps pending"
+        );
+        assert!(app.pending_question.is_some());
     }
 }
