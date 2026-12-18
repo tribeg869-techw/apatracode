@@ -142,17 +142,31 @@ pub trait Provider: Send + Sync {
     fn stream(&self, request: ProviderRequest) -> ProviderStream;
 }
 
-/// Builds the adapter for a resolved model configuration.
-pub fn from_resolved(resolved: &apatracode_config::ResolvedModel) -> Arc<dyn Provider> {
+/// Builds the adapter for a resolved model configuration. Hosted services
+/// (Anthropic, Gemini, OpenRouter) require an API key; local OpenAI-compatible
+/// servers may run without one.
+pub fn try_from_resolved(
+    resolved: &apatracode_config::ResolvedModel,
+) -> Result<Arc<dyn Provider>, ProviderError> {
     use apatracode_config::ProviderService;
+    let requires_key = matches!(
+        resolved.service,
+        ProviderService::Anthropic | ProviderService::Gemini | ProviderService::OpenRouter
+    );
+    if requires_key && resolved.api_key.as_deref().is_none_or(str::is_empty) {
+        return Err(ProviderError::Invalid(format!(
+            "missing API key for provider `{}`",
+            resolved.provider_id
+        )));
+    }
     let model = resolved.model.clone();
     let base_url = resolved.base_url.clone();
     let api_key = resolved.api_key.clone();
-    match resolved.service {
+    Ok(match resolved.service {
         ProviderService::Anthropic => Arc::new(Anthropic::new(base_url, api_key, model)),
         ProviderService::Gemini => Arc::new(Gemini::new(base_url, api_key, model)),
         ProviderService::OpenRouter | ProviderService::OpenAiCompatible => {
             Arc::new(OpenAiCompat::new(base_url, api_key, model))
         }
-    }
+    })
 }

@@ -18,7 +18,9 @@ pub enum TurnEnd {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TurnEvent {
-    TextDelta { text: String },
+    TextDelta {
+        text: String,
+    },
     ToolCall {
         call_id: String,
         tool: String,
@@ -29,7 +31,9 @@ pub enum TurnEvent {
         ok: bool,
         content: String,
     },
-    TurnFinished { reason: TurnEnd },
+    TurnFinished {
+        reason: TurnEnd,
+    },
     FileChanged {
         path: String,
         diff: String,

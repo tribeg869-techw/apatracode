@@ -22,6 +22,7 @@ pub const TURN_START: &str = "turn/start";
 pub const TURN_CANCEL: &str = "turn/cancel";
 pub const TURN_EVENT: &str = "turn/event";
 pub const TOOL_CALL: &str = "tool/call";
+pub const TOOLS_LIST: &str = "tools/list";
 pub const APPROVAL_REQUEST: &str = "approval/request";
 pub const APPROVAL_RESPOND: &str = "approval/respond";
 
@@ -56,14 +57,21 @@ pub struct Response {
 
 impl Response {
     pub fn ok(id: u64, result: Value) -> Self {
-        Self { id: Some(id), result: Some(result), error: None }
+        Self {
+            id: Some(id),
+            result: Some(result),
+            error: None,
+        }
     }
 
     pub fn error(id: Option<u64>, code: i64, message: impl Into<String>) -> Self {
         Self {
             id,
             result: None,
-            error: Some(RpcError { code, message: message.into() }),
+            error: Some(RpcError {
+                code,
+                message: message.into(),
+            }),
         }
     }
 }
@@ -88,7 +96,10 @@ pub fn parse_line(line: &str) -> Result<ClientMessage, RpcError> {
     let method = object
         .get("method")
         .and_then(|method| method.as_str())
-        .ok_or_else(|| RpcError { code: -32600, message: "missing `method`".into() })?
+        .ok_or_else(|| RpcError {
+            code: -32600,
+            message: "missing `method`".into(),
+        })?
         .to_string();
     let params = object.get("params").cloned().unwrap_or(Value::Null);
     match object.get("id") {

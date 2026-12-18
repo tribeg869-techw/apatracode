@@ -167,6 +167,7 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::SESSION_LATEST
         | rpc::SESSION_LIST
         | rpc::TOOL_CALL
+        | rpc::TOOLS_LIST
         | rpc::TURN_START => {
             let engine = engine.clone();
             let writer = writer.clone();
@@ -625,6 +626,24 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                     .await?;
                 }
             }
+        }
+        rpc::TOOLS_LIST => {
+            let specs = engine.lock().await.tool_specs();
+            let tools: Vec<Value> = specs
+                .into_iter()
+                .map(|spec| {
+                    json!({
+                        "id": spec.id,
+                        "description": spec.description,
+                        "risk": match spec.risk {
+                            apatracode_tools::Risk::Read => "read",
+                            apatracode_tools::Risk::Write => "write",
+                            apatracode_tools::Risk::Execute => "execute",
+                        },
+                    })
+                })
+                .collect();
+            write_line(writer, &Response::ok(id, json!({ "tools": tools }))).await?;
         }
         rpc::SESSION_LIST => {
             let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {

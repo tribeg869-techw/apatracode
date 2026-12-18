@@ -948,3 +948,27 @@ async fn mcp_server_rpcs_persist_list_reconnect_and_remove() {
         .collect();
     assert_eq!(names, vec!["local-off"], "{response}");
 }
+
+#[tokio::test]
+async fn tools_list_reports_registered_tools_and_risk() {
+    let provider = Scripted::new(vec![]);
+    let (engine, _store, _cwd) = setup(provider, "rpc-tools-list");
+    let (mut w, mut r) = start(engine).await;
+    send(
+        &mut w,
+        json!({"id": 2, "method": "tools/list", "params": {}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let tools = response["result"]["tools"].as_array().expect("tools array");
+    let read_file = tools
+        .iter()
+        .find(|tool| tool["id"] == "read_file")
+        .expect("read_file listed");
+    assert_eq!(read_file["risk"], "read");
+    let run = tools
+        .iter()
+        .find(|tool| tool["id"] == "run_command")
+        .expect("run_command listed");
+    assert_eq!(run["risk"], "execute");
+}

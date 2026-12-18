@@ -1,5 +1,6 @@
 use apatracode_providers::{
-    Anthropic, Gemini, Message, OpenAiCompat, Provider, ProviderEvent, ProviderRequest, StopReason,
+    Anthropic, Gemini, Message, OpenAiCompat, Provider, ProviderError, ProviderEvent,
+    ProviderRequest, StopReason,
 };
 use futures_util::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -187,4 +188,68 @@ async fn gemini_stream_parses_text_tool_calls_and_finish() {
             },
         ]
     );
+}
+
+const ANTHROPIC_TRUNCATED: &str = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n";
+
+const GEMINI_TRUNCATED: &str = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"partial\"}]}}]}\n\n";
+
+#[tokio::test]
+async fn anthropic_truncated_stream_reports_error() {
+    let base = serve_once(ANTHROPIC_TRUNCATED).await;
+    let provider = Anthropic::new(base, Some("key".into()), "claude-test".into());
+    let mut stream = provider.stream(request());
+    let mut saw_error = false;
+    while let Some(item) = stream.next().await {
+        if matches!(item, Err(ProviderError::Truncated)) {
+            saw_error = true;
+        }
+    }
+    assert!(saw_error, "truncated anthropic stream must report an error");
+}
+
+#[tokio::test]
+async fn gemini_truncated_stream_reports_error() {
+    let base = serve_once(GEMINI_TRUNCATED).await;
+    let provider = Gemini::new(base, Some("key".into()), "gemini-test".into());
+    let mut stream = provider.stream(request());
+    let mut saw_error = false;
+    while let Some(item) = stream.next().await {
+        if matches!(item, Err(ProviderError::Truncated)) {
+            saw_error = true;
+        }
+    }
+    assert!(saw_error, "truncated gemini stream must report an error");
+}
+
+#[test]
+fn factory_requires_keys_for_hosted_services_but_not_local() {
+    use apatracode_config::{ProviderService, ResolvedModel};
+
+    for service in [
+        ProviderService::Anthropic,
+        ProviderService::Gemini,
+        ProviderService::OpenRouter,
+    ] {
+        let resolved = ResolvedModel {
+            provider_id: "p".into(),
+            service,
+            model: "m".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            api_key: None,
+        };
+        let error = apatracode_providers::try_from_resolved(&resolved)
+            .err()
+            .expect("missing key must fail");
+        assert!(error.to_string().contains("missing API key"));
+    }
+
+    let local = ResolvedModel {
+        provider_id: "local".into(),
+        service: ProviderService::OpenAiCompatible,
+        model: "m".into(),
+        base_url: "http://127.0.0.1:1/v1".into(),
+        api_key: None,
+    };
+    assert!(apatracode_providers::try_from_resolved(&local).is_ok());
 }

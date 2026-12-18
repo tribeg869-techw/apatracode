@@ -221,7 +221,8 @@ pub async fn engine_from_config() -> Result<Engine, ClientError> {
     let registry = build_registry();
     let mcp = Arc::new(apatracode_mcp::McpManager::new(registry.clone()));
     mcp.connect_servers(&loaded.config.mcp.servers).await;
-    let provider: Arc<dyn Provider> = apatracode_providers::from_resolved(&resolved);
+    let provider: Arc<dyn Provider> = apatracode_providers::try_from_resolved(&resolved)
+        .map_err(|error| ClientError::Config(error.to_string()))?;
     let state = apatracode_core::ConfigState {
         config: loaded.config,
         credentials: loaded.credentials,
@@ -230,20 +231,4 @@ pub async fn engine_from_config() -> Result<Engine, ClientError> {
     Ok(Engine::new(provider, registry, store, model)
         .with_config(state)
         .with_mcp(mcp))
-}
-
-/// Synchronous variant kept for callers that do not connect MCP servers.
-pub fn engine_from_env() -> Result<Engine, ClientError> {
-    let (loaded, resolved) = load_model()?;
-    let model = resolved.model.clone();
-    let dir = data_dir();
-    let store = SessionStore::new(dir.join("sessions"));
-    let registry = build_registry();
-    let provider: Arc<dyn Provider> = apatracode_providers::from_resolved(&resolved);
-    let state = apatracode_core::ConfigState {
-        config: loaded.config,
-        credentials: loaded.credentials,
-        config_path: loaded.config_path,
-    };
-    Ok(Engine::new(provider, registry, store, model).with_config(state))
 }

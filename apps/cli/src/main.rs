@@ -113,6 +113,9 @@ struct ScreenCtx<'a> {
     model: &'a str,
     session_id: &'a str,
     cwd: &'a str,
+    read_tools: &'a [String],
+    write_tools: &'a [String],
+    shell_tools: &'a [String],
 }
 
 struct AnimState {
@@ -260,57 +263,95 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
     if let Some(notice) = config_notice {
         app.transcript.push(Block::Notice(notice));
     }
-    let session_id = match resume {
-        Resume::New => {
-            let session = engine
-                .request(rpc::SESSION_NEW, json!({"cwd": cwd}))
-                .await?;
-            session["session_id"]
-                .as_str()
-                .ok_or_else(|| t("session/new returned no session_id"))?
-                .to_string()
-        }
-        Resume::Latest => {
-            let latest = engine
-                .request(rpc::SESSION_LATEST, json!({"cwd": cwd}))
-                .await?;
-            if latest["session"].is_null() {
+    let session_result: Result<String, String> = async {
+        match resume {
+            Resume::New => {
                 let session = engine
                     .request(rpc::SESSION_NEW, json!({"cwd": cwd}))
-                    .await?;
+                    .await
+                    .map_err(|err| err.to_string())?;
                 session["session_id"]
                     .as_str()
-                    .ok_or_else(|| t("session/new returned no session_id"))?
-                    .to_string()
-            } else {
+                    .map(str::to_string)
+                    .ok_or_else(|| t("session/new returned no session_id"))
+            }
+            Resume::Latest => {
+                let latest = engine
+                    .request(rpc::SESSION_LATEST, json!({"cwd": cwd}))
+                    .await
+                    .map_err(|err| err.to_string())?;
+                if latest["session"].is_null() {
+                    let session = engine
+                        .request(rpc::SESSION_NEW, json!({"cwd": cwd}))
+                        .await
+                        .map_err(|err| err.to_string())?;
+                    session["session_id"]
+                        .as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| t("session/new returned no session_id"))
+                } else {
+                    app.load_history(
+                        latest["session"]["messages"]
+                            .as_array()
+                            .map(Vec::as_slice)
+                            .unwrap_or_default(),
+                    );
+                    latest["session"]["session_id"]
+                        .as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| t("session/latest returned no session_id"))
+                }
+            }
+            Resume::Session(id) => {
+                let session = engine
+                    .request(rpc::SESSION_RESUME, json!({"session_id": id}))
+                    .await
+                    .map_err(|err| err.to_string())?;
                 app.load_history(
-                    latest["session"]["messages"]
+                    session["messages"]
                         .as_array()
                         .map(Vec::as_slice)
                         .unwrap_or_default(),
                 );
-                latest["session"]["session_id"]
+                session["session_id"]
                     .as_str()
-                    .ok_or_else(|| t("session/latest returned no session_id"))?
-                    .to_string()
+                    .map(str::to_string)
+                    .ok_or_else(|| t("session/resume returned no session_id"))
             }
         }
-        Resume::Session(id) => {
-            let session = engine
-                .request(rpc::SESSION_RESUME, json!({"session_id": id}))
-                .await?;
-            app.load_history(
-                session["messages"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-            );
-            session["session_id"]
-                .as_str()
-                .ok_or_else(|| t("session/resume returned no session_id"))?
-                .to_string()
+    }
+    .await;
+    let session_id = match session_result {
+        Ok(id) => id,
+        Err(err) => {
+            app.transcript
+                .push(Block::Notice(format!("{}: {err}", t("error"))));
+            String::new()
         }
     };
+
+    let mut read_tools = Vec::new();
+    let mut write_tools = Vec::new();
+    let mut shell_tools = Vec::new();
+    if let Ok(value) = engine.request(rpc::TOOLS_LIST, json!({})).await {
+        if let Some(tools) = value["tools"].as_array() {
+            for tool in tools {
+                let Some(id) = tool["id"].as_str() else {
+                    continue;
+                };
+                match tool["risk"].as_str() {
+                    Some("read") => read_tools.push(id.to_string()),
+                    Some("write") => write_tools.push(id.to_string()),
+                    _ => shell_tools.push(id.to_string()),
+                }
+            }
+        }
+    }
+    if read_tools.is_empty() && write_tools.is_empty() && shell_tools.is_empty() {
+        read_tools = vec!["read_file".into(), "list_files".into(), "grep".into()];
+        write_tools = vec!["write_file".into(), "edit_file".into()];
+        shell_tools = vec!["run_command".into()];
+    }
 
     let mut terminal = ratatui::init();
     let result = tui_loop(
@@ -320,6 +361,9 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
         &session_id,
         &model,
         &cwd_text,
+        &read_tools,
+        &write_tools,
+        &shell_tools,
     )
     .await;
     ratatui::restore();
@@ -333,6 +377,9 @@ async fn tui_loop(
     session_id: &str,
     model: &str,
     cwd: &str,
+    read_tools: &[String],
+    write_tools: &[String],
+    shell_tools: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     std::thread::spawn(move || {
@@ -347,6 +394,9 @@ async fn tui_loop(
         model,
         session_id,
         cwd,
+        read_tools,
+        write_tools,
+        shell_tools,
     };
     let mut state = AnimState::new();
     state
@@ -669,18 +719,25 @@ fn draw_welcome(
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(rows[1]);
 
+    let join_tools = |tools: &[String]| {
+        if tools.is_empty() {
+            "—".to_string()
+        } else {
+            tools.join(", ")
+        }
+    };
     let tool_lines = vec![
         Line::from(vec![
             Span::styled(t("read  "), Style::default().fg(Color::Green)),
-            Span::raw("read_file"),
+            Span::raw(join_tools(screen.read_tools)),
         ]),
         Line::from(vec![
             Span::styled(t("write "), Style::default().fg(Color::Yellow)),
-            Span::raw("write_file, edit_file"),
+            Span::raw(join_tools(screen.write_tools)),
         ]),
         Line::from(vec![
             Span::styled(t("shell "), Style::default().fg(Color::Red)),
-            Span::raw("run_command"),
+            Span::raw(join_tools(screen.shell_tools)),
         ]),
         Line::from(""),
         Line::from(t("Tab switches plan/build; plan hides the write tools.")),

@@ -448,6 +448,7 @@ pub struct ProviderForm {
     pub service: String,
     pub base_url: String,
     pub api_key: String,
+    pub models: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -618,6 +619,7 @@ impl SettingsState {
                 service: row.service.clone(),
                 base_url: row.base_url.clone(),
                 api_key: String::new(),
+                models: row.models.join(", "),
             });
         }
     }
@@ -639,11 +641,18 @@ impl SettingsState {
         } else {
             form.service.trim()
         };
+        let models: Vec<Value> = form
+            .models
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| json!({ "id": id }))
+            .collect();
         let mut value = json!({
             "name": name,
             "service": service,
             "baseUrl": form.base_url.trim(),
-            "models": [],
+            "models": models,
         });
         if !form.api_key.trim().is_empty() {
             value["apiKey"] = Value::String(form.api_key.trim().to_string());
@@ -653,6 +662,52 @@ impl SettingsState {
         let mut patch = serde_json::Map::new();
         patch.insert("providers".to_string(), Value::Object(providers));
         Some(Value::Object(patch))
+    }
+
+    /// `config/set` patch that makes `provider_id`'s model the default.
+    pub fn set_default_patch(&mut self, provider_id: &str) -> Option<Value> {
+        let row = self.providers.iter().find(|row| row.id == provider_id)?;
+        let current_model = self
+            .default_model
+            .split_once(':')
+            .filter(|(provider, _)| *provider == provider_id)
+            .map(|(_, model)| model.to_string());
+        let model = current_model.or_else(|| row.models.first().cloned())?;
+        let target = format!("{provider_id}:{model}");
+        self.default_model = target.clone();
+        Some(json!({ "defaultModel": target }))
+    }
+
+    /// `config/set` patch that removes a provider and its stored key.
+    pub fn remove_provider_patch(&self, provider_id: &str) -> Value {
+        let mut providers = serde_json::Map::new();
+        providers.insert(provider_id.to_string(), Value::Null);
+        let mut patch = serde_json::Map::new();
+        patch.insert("providers".to_string(), Value::Object(providers));
+        Value::Object(patch)
+    }
+
+    /// Provider and model to use for this provider's Test button.
+    pub fn test_target(&self, provider_id: &str) -> Option<(String, String)> {
+        let row = self.providers.iter().find(|row| row.id == provider_id)?;
+        let current_model = self
+            .default_model
+            .split_once(':')
+            .filter(|(provider, _)| *provider == provider_id)
+            .map(|(_, model)| model.to_string());
+        let model = current_model.or_else(|| row.models.first().cloned())?;
+        Some((provider_id.to_string(), model))
+    }
+
+    /// `config/set` patch for the compaction fields in the General tab.
+    pub fn compaction_patch(&self) -> Value {
+        json!({
+            "compaction": {
+                "auto": self.compact_auto,
+                "triggerPercent": self.trigger_percent,
+                "keepTokens": self.keep_tokens,
+            }
+        })
     }
 
     pub fn open_server_form(&mut self) {

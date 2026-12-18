@@ -165,3 +165,28 @@ fn config_file_credentials_and_env_precedence() {
     assert_eq!(overridden.api_key.as_deref(), Some("env-key"));
     assert!(overridden.base_url.contains("anthropic.com"));
 }
+
+#[test]
+fn unknown_keys_are_ignored() {
+    let dir = temp_dir("unknown");
+    std::fs::write(
+        dir.join("config.jsonc"),
+        r#"{
+            "permission": "guard",
+            "futureOption": { "anything": true },
+            "providers": {
+                "openrouter": {
+                    "name": "OpenRouter",
+                    "service": "openrouter",
+                    "baseUrl": "https://openrouter.ai/api/v1",
+                    "models": [{ "id": "m", "futureField": 1 }],
+                    "extra": "ignored"
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    let loaded = load(&dir).unwrap();
+    assert_eq!(loaded.config.permission, PermissionPreset::Guard);
+    assert_eq!(loaded.config.providers["openrouter"].models[0].id, "m");
+}

@@ -308,3 +308,56 @@ fn settings_edit_server_preserves_headers_environment_and_disabled() {
     assert_eq!(config["environment"]["LOG"], "info");
     assert_eq!(config["disabled"], false);
 }
+
+#[test]
+fn settings_provider_models_default_remove_test_and_compaction() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "defaultModel": "local:a",
+        "compaction": {"auto": true, "triggerPercent": 80, "keepTokens": 15000},
+        "providers": {
+            "local": {
+                "name": "Local",
+                "service": "openai-compatible",
+                "baseUrl": "http://x",
+                "models": [{"id": "a"}, {"id": "b"}]
+            },
+            "other": {
+                "name": "Other",
+                "service": "anthropic",
+                "baseUrl": "https://api.anthropic.com",
+                "models": [{"id": "c", "contextWindow": 200000}]
+            }
+        },
+        "hasKey": {"other": true}
+    }));
+
+    settings.edit_provider("local");
+    let form = settings.provider_form.as_ref().unwrap();
+    assert_eq!(form.models, "a, b");
+    let patch = settings.save_provider_form().unwrap();
+    assert_eq!(patch["providers"]["local"]["models"][1]["id"], "b");
+
+    assert_eq!(
+        settings.test_target("local"),
+        Some(("local".into(), "a".into()))
+    );
+    let patch = settings.set_default_patch("other").unwrap();
+    assert_eq!(patch["defaultModel"], "other:c");
+    assert_eq!(settings.default_model, "other:c");
+    assert_eq!(
+        settings.test_target("other"),
+        Some(("other".into(), "c".into()))
+    );
+
+    let patch = settings.remove_provider_patch("local");
+    assert!(patch["providers"]["local"].is_null());
+
+    settings.compact_auto = false;
+    settings.trigger_percent = 70;
+    settings.keep_tokens = 9000;
+    let patch = settings.compaction_patch();
+    assert_eq!(patch["compaction"]["auto"], false);
+    assert_eq!(patch["compaction"]["triggerPercent"], 70);
+    assert_eq!(patch["compaction"]["keepTokens"], 9000);
+}

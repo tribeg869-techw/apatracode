@@ -1484,12 +1484,38 @@ impl ApatraApp {
                     ui.label(theme::text("✦", 12.0, ACCENT2));
                     ui.label(theme::mono(self.model.clone(), 12.0, TEXT_PRIMARY))
                         .on_hover_text(tr("Model (APATRACODE_MODEL)"));
-                    ui.label(theme::text("🛡", 12.0, TEXT_SECONDARY))
-                        .on_hover_text(tr("Writes and commands always ask for approval"));
-                    let mode_label = if self.mode == "spark" {
-                        "⚖ Spark"
+                    let permission_label = tr(match self.permission.as_str() {
+                        "guard" => "Guard",
+                        "blaze" => "Blaze",
+                        _ => "Forge",
+                    });
+                    let permission_color = if self.permission == "blaze" {
+                        WARNING
                     } else {
-                        "⚖ Inferno"
+                        TEXT_SECONDARY
+                    };
+                    if ui
+                        .add(egui::Button::new(theme::text(
+                            format!("🛡 {permission_label}"),
+                            12.0,
+                            permission_color,
+                        )))
+                        .on_hover_text(tr("Permission preset"))
+                        .clicked()
+                    {
+                        self.cycle_permission();
+                    }
+                    if self.permission == "blaze" {
+                        ui.label(theme::text(
+                            format!("⚠ {}", tr("Blaze — all tools run without asking")),
+                            10.0,
+                            WARNING,
+                        ));
+                    }
+                    let mode_label = if self.mode == "spark" {
+                        format!("⚖ {}", tr("Spark"))
+                    } else {
+                        format!("⚖ {}", tr("Inferno"))
                     };
                     if ui
                         .add(
@@ -1528,6 +1554,12 @@ impl ApatraApp {
         let mut reconnect: Option<String> = None;
         let mut edit_server: Option<String> = None;
         let mut remove_server: Option<String> = None;
+        let mut edit_provider: Option<String> = None;
+        let mut make_default: Option<String> = None;
+        let mut test_provider: Option<String> = None;
+        let mut remove_provider: Option<String> = None;
+        let mut save_compaction = false;
+        let mut compact_now = false;
         let mut new_permission: Option<String> = None;
         let mut new_language: Option<&'static str> = None;
         egui::Window::new(tr("Settings"))
@@ -1583,19 +1615,47 @@ impl ApatraApp {
                                 }
                             });
                             ui.label(theme::mono(row.base_url.clone(), 11.0, TEXT_SECONDARY));
+                            ui.horizontal(|ui| {
+                                if ui.button(tr("Make default")).clicked() {
+                                    make_default = Some(row.id.clone());
+                                }
+                                if ui.button(tr("Test")).clicked() {
+                                    test_provider = Some(row.id.clone());
+                                }
+                                if ui.button(tr("Edit")).clicked() {
+                                    edit_provider = Some(row.id.clone());
+                                }
+                                if ui.button(tr("Remove")).clicked() {
+                                    remove_provider = Some(row.id.clone());
+                                }
+                            });
                         }
                         if ui.button(tr("Add provider")).clicked() {
                             self.settings.open_provider_form();
                         }
                         if self.settings.provider_form.is_some() {
                             ui.separator();
-                            ui.label(theme::bold(tr("Add provider"), 12.0, TEXT_PRIMARY));
+                            let form_title = if self
+                                .settings
+                                .provider_form
+                                .as_ref()
+                                .is_some_and(|form| form.original_id.is_some())
+                            {
+                                tr("Edit")
+                            } else {
+                                tr("Add provider")
+                            };
+                            ui.label(theme::bold(form_title, 12.0, TEXT_PRIMARY));
                             let mut save = false;
                             let mut cancel = false;
                             if let Some(form) = &mut self.settings.provider_form {
                                 ui.horizontal(|ui| {
-                                    ui.label(tr("Name"));
+                                    ui.label(tr("ID"));
                                     ui.text_edit_singleline(&mut form.id);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(tr("Name"));
+                                    ui.text_edit_singleline(&mut form.name);
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label(tr("Service"));
@@ -1611,6 +1671,10 @@ impl ApatraApp {
                                         egui::TextEdit::singleline(&mut form.api_key)
                                             .password(true),
                                     );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(tr("Model IDs (comma separated)"));
+                                    ui.text_edit_singleline(&mut form.models);
                                 });
                                 ui.horizontal(|ui| {
                                     save = ui.button(tr("Save")).clicked();
@@ -1762,6 +1826,31 @@ impl ApatraApp {
                             }
                         });
                         ui.separator();
+                        ui.label(theme::bold(tr("Compaction"), 13.0, TEXT_PRIMARY));
+                        ui.checkbox(&mut self.settings.compact_auto, tr("Automatic compaction"));
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Trigger at %"));
+                            ui.add(egui::Slider::new(
+                                &mut self.settings.trigger_percent,
+                                1..=99,
+                            ));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Keep tokens"));
+                            ui.add(egui::Slider::new(
+                                &mut self.settings.keep_tokens,
+                                1_000..=200_000,
+                            ));
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Save")).clicked() {
+                                save_compaction = true;
+                            }
+                            if ui.button(tr("Compact now")).clicked() {
+                                compact_now = true;
+                            }
+                        });
+                        ui.separator();
                         ui.label(theme::bold(tr("Appearance"), 13.0, TEXT_PRIMARY));
                         ui.horizontal_wrapped(|ui| {
                             let swatches = [
@@ -1833,6 +1922,44 @@ impl ApatraApp {
                 RespKind::ProviderTest,
                 rpc::PROVIDER_TEST,
                 json!({"providerId": provider_id, "model": model}),
+            );
+        }
+        if let Some(id) = edit_provider {
+            self.settings.edit_provider(&id);
+        }
+        if let Some(id) = make_default {
+            if let Some(patch) = self.settings.set_default_patch(&id) {
+                self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+            } else {
+                self.settings
+                    .set_test_result(false, tr("No models configured"));
+            }
+        }
+        if let Some(id) = test_provider {
+            if let Some((provider_id, model)) = self.settings.test_target(&id) {
+                self.request(
+                    RespKind::ProviderTest,
+                    rpc::PROVIDER_TEST,
+                    json!({"providerId": provider_id, "model": model}),
+                );
+            } else {
+                self.settings
+                    .set_test_result(false, tr("No models configured"));
+            }
+        }
+        if let Some(id) = remove_provider {
+            let patch = self.settings.remove_provider_patch(&id);
+            self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+        }
+        if save_compaction {
+            let patch = self.settings.compaction_patch();
+            self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+        }
+        if compact_now && !self.session_id.is_empty() {
+            self.request(
+                RespKind::Compact,
+                rpc::SESSION_COMPACT,
+                json!({"session_id": self.session_id}),
             );
         }
         if let Some(patch) = provider_patch {

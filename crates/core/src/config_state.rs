@@ -287,7 +287,8 @@ pub async fn test_provider(
     let Some(resolved) = state.resolved_for(provider_id, model) else {
         return Err(format!("unknown provider `{provider_id}`"));
     };
-    let provider = apatracode_providers::from_resolved(&resolved);
+    let provider =
+        apatracode_providers::try_from_resolved(&resolved).map_err(|error| error.to_string())?;
     let request = ProviderRequest {
         model: model.to_string(),
         messages: vec![Message::user("ping")],

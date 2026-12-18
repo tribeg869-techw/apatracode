@@ -54,8 +54,10 @@ Environment variables still win over both: `APATRACODE_MODEL` (`provider:model` 
 
 API keys go in `credentials.json` as `{ "keys": { "openrouter": "..." } }`, never in `config.jsonc`.
 Built-in providers: **Anthropic**, **Gemini**, **OpenRouter** and any **OpenAI-compatible** endpoint.
+Hosted providers require an API key; a local OpenAI-compatible server may run without one.
 MCP servers (stdio and Streamable HTTP) register their tools as `mcp_<server>_<tool>`; read-only
-annotated tools need no approval, others follow the preset.
+annotated tools need no approval, others follow the preset. `mcp_*` tools also appear in the TUI
+tools column and can be edited, removed, reconnected or disabled from desktop Settings → MCP.
 
 Permission presets are approval policies, not sandboxes:
 
@@ -110,11 +112,14 @@ Three columns, all animated:
   history and output), **Files** (`list_files`, click a file to read it), **Context** (session,
   cwd, model, mode, estimated context and a `Compact now` button), **Find** (`grep`, click a hit to read around it).
 - Approval requests replace the composer with a pulsing diff card: `y`/`a`/`n` or the buttons.
-- Settings (`Ctrl+,`): **Models** (default model, provider list, add provider, test), **MCP**
-  (server status, reconnect, add server) and **General** (Guard/Forge/Blaze, English/Indonesian,
+- Settings (`Ctrl+,`): **Models** (default model and test, provider cards with Make default, Test,
+  Edit, Remove, add provider with model IDs and API key), **MCP** (server status, reconnect, edit,
+  remove, add local/remote server, disabled flag, headers/environment) and **General**
+  (Guard/Forge/Blaze, English/Indonesian, compaction auto/trigger/keep with Save and Compact now,
   palette swatches, Reduce motion, read-only Environment).
-- UI text is English with a complete Indonesian translation via `apatracode-i18n`, selected by the
-  `language` config value.
+- UI labels and messages use `apatracode-i18n` (English keys, Indonesian translation) selected by
+  the `language` config value; `--help` usage text and underlying provider/engine error strings
+  remain English.
 - Motion: panel slide open/close, card fade+slide, pulsing approval border and running dot,
   logo glow; Reduce motion turns them off.
 
@@ -130,11 +135,18 @@ Three columns, all animated:
 Sessions are stored as append-only JSONL under the platform data directory
 (`%APPDATA%\Apatracode` on Windows, `$XDG_DATA_HOME/apatracode` otherwise), overridable with
 `APATRACODE_DATA_DIR`. Commands run with your own permissions — there is no OS sandbox; the
-guardrails are approval, plan mode and the per-session allowlist. Shell used by the agent:
+guardrails are approval presets, Spark mode and the per-session allowlist. Shell used by the agent:
 `sh -c` on Linux and macOS, `powershell -NoProfile -Command` on Windows.
 
 Windows: use Windows Terminal for the TUI. Truecolor terminals give the best result. The context
-bar is an estimate (transcript characters / 4 tokens of a 128k window).
+bar is an estimate (transcript characters / 4 tokens of the configured context window, default
+128k).
+
+## Status
+
+Milestones M1–M5 are implemented (walking skeleton, working agent, terminal identity, desktop
+client, and config/permissions/providers/MCP/compaction/i18n). M6 (packaging and publishing
+unsigned release artifacts with a release workflow) is next.
 
 ## License
 

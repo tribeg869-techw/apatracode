@@ -173,6 +173,10 @@ impl Engine {
         &self.store
     }
 
+    pub fn tool_specs(&self) -> Vec<apatracode_tools::ToolSpec> {
+        self.tools.specs()
+    }
+
     pub fn new_session(&mut self, cwd: &Path) -> Result<String, EngineError> {
         let session = self.store.create(cwd)?;
         let id = session.id.clone();
