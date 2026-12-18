@@ -7,6 +7,8 @@ pub mod session;
 pub mod skills;
 
 pub use config_state::ConfigState;
-pub use engine::{Approver, CompactionInfo, DenyAll, Engine, EngineError, MAX_STEPS, Mode};
+pub use engine::{
+    Approver, Asker, AutoAsker, CompactionInfo, DenyAll, Engine, EngineError, MAX_STEPS, Mode,
+};
 pub use server::{ServeError, serve};
 pub use session::{Record, Session, SessionStore, SessionSummary, StoreError};

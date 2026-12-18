@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use apatracode_config::{PermissionEffect, PermissionPreset};
 use apatracode_mcp::McpManager;
-use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
+use apatracode_protocol::{
+    ApprovalDecision, ApprovalRequest, QuestionRequest, TurnEnd, TurnEvent, VerificationEntry,
+};
 use apatracode_providers::{
     Message, Provider, ProviderEvent, ProviderRequest, Role, ToolCall, ToolSchema,
 };
@@ -128,6 +130,22 @@ pub trait Approver: Send + Sync {
     async fn approve(&self, request: ApprovalRequest) -> ApprovalDecision;
 }
 
+#[async_trait::async_trait]
+pub trait Asker: Send + Sync {
+    async fn ask(&self, request: QuestionRequest) -> Option<String>;
+}
+
+pub struct AutoAsker;
+
+#[async_trait::async_trait]
+impl Asker for AutoAsker {
+    async fn ask(&self, request: QuestionRequest) -> Option<String> {
+        request
+            .recommended
+            .or_else(|| request.options.first().cloned())
+    }
+}
+
 /// Default approver: every write or command is denied until a client can ask.
 pub struct DenyAll;
 
@@ -152,6 +170,7 @@ pub struct Engine {
     mcp: Arc<McpManager>,
     autocompact: HashMap<String, Option<u32>>,
     usage: HashMap<String, SessionUsage>,
+    asker: Arc<dyn Asker>,
 }
 
 struct CallContext<'a> {
@@ -184,12 +203,24 @@ impl Engine {
             mcp,
             autocompact: HashMap::new(),
             usage: HashMap::new(),
+            asker: Arc::new(AutoAsker),
         }
     }
 
     pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
         self.approver = approver;
         self
+    }
+
+    pub fn with_asker(mut self, asker: Arc<dyn Asker>) -> Self {
+        self.asker = asker;
+        self
+    }
+
+    pub fn session_cwd(&self, session_id: &str) -> Option<std::path::PathBuf> {
+        self.sessions
+            .get(session_id)
+            .map(|session| session.cwd.clone())
     }
 
     pub fn with_config(mut self, config: ConfigState) -> Self {
@@ -646,6 +677,50 @@ impl Engine {
         ctx: &CallContext<'_>,
         events: &UnboundedSender<TurnEvent>,
     ) -> Result<Option<(bool, String, Option<TurnEvent>)>, EngineError> {
+        if call.name == "ask_user" {
+            let question = call.arguments["question"]
+                .as_str()
+                .map(str::trim)
+                .filter(|question| !question.is_empty())
+                .unwrap_or("Please choose:")
+                .to_string();
+            let options: Vec<String> = call.arguments["options"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let recommended = call.arguments["recommended"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| options.first().cloned());
+            let request = QuestionRequest {
+                question_id: uuid::Uuid::new_v4().to_string(),
+                session_id: ctx.session_id.to_string(),
+                question,
+                options,
+                recommended: recommended.clone(),
+            };
+            let asker = self.asker.clone();
+            let timeout_secs = self.config.config.ask_user_timeout_secs.max(1);
+            let answer = tokio::select! {
+                result = tokio::time::timeout(Duration::from_secs(timeout_secs), asker.ask(request)) => {
+                    result.ok().flatten()
+                }
+                _ = ctx.cancel.cancelled() => {
+                    self.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)?;
+                    return Ok(None);
+                }
+            };
+            let answer = answer
+                .filter(|answer| !answer.trim().is_empty())
+                .or(recommended)
+                .unwrap_or_else(|| "(no answer)".to_string());
+            return Ok(Some((true, format!("User answered: {answer}"), None)));
+        }
         let Some(tool) = self.tools.get(&call.name) else {
             return Ok(Some((false, format!("unknown tool `{}`", call.name), None)));
         };
@@ -719,10 +794,61 @@ impl Engine {
         } else {
             None
         };
-        let outcome = match tool.execute(call.arguments.clone(), ctx.cwd).await {
+        let write_path = if spec.risk == Risk::Write {
+            call.arguments["path"].as_str().map(str::to_string)
+        } else {
+            None
+        };
+        let before_bytes = write_path
+            .as_deref()
+            .and_then(|path| apatracode_tools::resolve_in_cwd(ctx.cwd, path).ok())
+            .and_then(|target| std::fs::read(target).ok());
+        let mut outcome = match tool.execute(call.arguments.clone(), ctx.cwd).await {
             Ok(output) => (true, output.content),
             Err(err) => (false, err.to_string()),
         };
+        if outcome.0
+            && let Some(path) = write_path.as_deref()
+            && let Ok(target) = apatracode_tools::resolve_in_cwd(ctx.cwd, path)
+            && let Ok(after) = std::fs::read(&target)
+            && let Some(data_dir) = self.config.data_dir()
+        {
+            let root = apatracode_tools::file_history::history_root(&data_dir);
+            let _ = apatracode_tools::file_history::record(
+                &root,
+                path,
+                before_bytes.as_deref(),
+                Some(&after),
+            );
+        }
+        // Persist long outputs and point the model at read_tool_output.
+        if outcome.0
+            && outcome.1.chars().count() > 4000
+            && let Some(data_dir) = self.config.data_dir()
+        {
+            let root = data_dir.join("tool-outputs");
+            if std::fs::create_dir_all(&root).is_ok() {
+                let safe: String = call
+                    .id
+                    .chars()
+                    .map(|ch| {
+                        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                            ch
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                if std::fs::write(root.join(format!("{safe}.txt")), &outcome.1).is_ok() {
+                    let preview: String = outcome.1.chars().take(3000).collect();
+                    outcome.1 = format!(
+                        "{preview}\n… output truncated ({} chars); call read_tool_output with call_id \"{}\" to page it",
+                        outcome.1.chars().count(),
+                        call.id
+                    );
+                }
+            }
+        }
         let change = if outcome.0 {
             preview_before_write.and_then(|diff| {
                 let path = call.arguments["path"].as_str()?.to_string();
@@ -759,6 +885,9 @@ impl Engine {
         }
 
         let mut context_retries = 0u8;
+        let mut verification: Vec<VerificationEntry> = Vec::new();
+        let mut rounds_without_todo = 0u8;
+        let mut todo_reminded = false;
         'steps: for _ in 0..MAX_STEPS {
             if cancel.is_cancelled() {
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
@@ -986,6 +1115,11 @@ impl Engine {
                     session.messages.push(reply.clone());
                     self.persist(&session_id, &reply)?;
                 }
+                if !verification.is_empty() {
+                    let _ = events.send(TurnEvent::Verification {
+                        commands: verification.clone(),
+                    });
+                }
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Completed, events);
             }
 
@@ -1005,6 +1139,33 @@ impl Engine {
                 let Some((ok, content, change)) = outcome else {
                     return Ok(());
                 };
+                if call.name == "run_command" {
+                    let command = call.arguments["command"].as_str().unwrap_or("").to_string();
+                    verification.push(VerificationEntry { command, ok });
+                } else if ok
+                    && matches!(
+                        call.name.as_str(),
+                        "write_file" | "edit_file" | "apply_patch" | "move_file" | "delete_file"
+                    )
+                {
+                    verification.clear();
+                }
+                let mut content = content;
+                if call.name == "todo_write" {
+                    rounds_without_todo = 0;
+                    todo_reminded = false;
+                } else {
+                    rounds_without_todo = rounds_without_todo.saturating_add(1);
+                    if rounds_without_todo >= 3
+                        && !todo_reminded
+                        && !apatracode_tools::todo::snapshot(ctx.cwd).is_empty()
+                    {
+                        content.push_str(
+                            "\n\n[todo reminder: update the task list with todo_write when steps finish]",
+                        );
+                        todo_reminded = true;
+                    }
+                }
                 let _ = events.send(TurnEvent::ToolResult {
                     call_id: call.id.clone(),
                     ok,

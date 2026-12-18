@@ -9,7 +9,13 @@ use std::sync::{Arc, Mutex};
 use apatracode_core::{Engine, SessionStore};
 use apatracode_protocol::rpc::Notification;
 use apatracode_providers::Provider;
-use apatracode_tools::{EditFile, Grep, ListFiles, ReadFile, Registry, RunCommand, WriteFile};
+use apatracode_tools::{
+    ApplyPatch, BackgroundKillTool, BackgroundListTool, BackgroundShell, BackgroundStartTool,
+    DeleteFile, EditFile, FileHistoryTool, FileRestoreTool, GitBranch, GitCheckout, GitCommit,
+    GitDiff, GitLog, GitPull, GitPush, GitShow, GitStatus, Grep, HttpRequestTool, ListFiles,
+    MoveFile, ReadFile, ReadToolOutputTool, RedactingRunCommand, Registry, TodoWriteTool,
+    WebFetchTool, WebSearchTool, WriteFile,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -188,15 +194,53 @@ pub fn data_dir() -> PathBuf {
 
 fn build_registry(
     skills: &apatracode_config::SkillsConfig,
+    web_search: &apatracode_config::WebSearchConfig,
+    secrets: Vec<String>,
     data_dir: Option<std::path::PathBuf>,
 ) -> Arc<Registry> {
     let registry = Registry::new();
     registry.register(Arc::new(ReadFile));
     registry.register(Arc::new(WriteFile));
     registry.register(Arc::new(EditFile));
-    registry.register(Arc::new(RunCommand));
+    registry.register(Arc::new(RedactingRunCommand::new(secrets)));
     registry.register(Arc::new(ListFiles));
     registry.register(Arc::new(Grep));
+    registry.register(Arc::new(GitStatus));
+    registry.register(Arc::new(GitDiff));
+    registry.register(Arc::new(GitLog));
+    registry.register(Arc::new(GitShow));
+    registry.register(Arc::new(GitBranch));
+    registry.register(Arc::new(GitCommit));
+    registry.register(Arc::new(GitCheckout));
+    registry.register(Arc::new(GitPush));
+    registry.register(Arc::new(GitPull));
+    registry.register(Arc::new(WebFetchTool));
+    registry.register(Arc::new(HttpRequestTool));
+    registry.register(Arc::new(WebSearchTool {
+        config: web_search.clone(),
+    }));
+    let shell = BackgroundShell::new();
+    registry.register(Arc::new(BackgroundStartTool {
+        shell: shell.clone(),
+    }));
+    registry.register(Arc::new(BackgroundListTool {
+        shell: shell.clone(),
+    }));
+    registry.register(Arc::new(BackgroundKillTool { shell }));
+    registry.register(Arc::new(TodoWriteTool));
+    registry.register(Arc::new(ApplyPatch));
+    registry.register(Arc::new(MoveFile));
+    registry.register(Arc::new(DeleteFile));
+    if let Some(data_dir) = &data_dir {
+        let history = apatracode_tools::file_history::history_root(data_dir);
+        registry.register(Arc::new(FileHistoryTool {
+            root: history.clone(),
+        }));
+        registry.register(Arc::new(FileRestoreTool { root: history }));
+        registry.register(Arc::new(ReadToolOutputTool {
+            root: data_dir.join("tool-outputs"),
+        }));
+    }
     let catalog = apatracode_tools::SkillCatalog::new(data_dir, skills.clone());
     registry.register(Arc::new(apatracode_tools::SkillsListTool::new(
         catalog.clone(),
@@ -229,7 +273,23 @@ pub async fn engine_from_config() -> Result<Engine, ClientError> {
     let model = resolved.model.clone();
     let dir = data_dir();
     let store = SessionStore::new(dir.join("sessions"));
-    let registry = build_registry(&loaded.config.skills, Some(dir.clone()));
+    let mut secrets: Vec<String> = loaded.credentials.keys.values().cloned().collect();
+    for pool in loaded.credentials.pools.values() {
+        for entry in pool {
+            if entry.enabled && !entry.key.is_empty() {
+                secrets.push(entry.key.clone());
+            }
+        }
+    }
+    if let Ok(key) = std::env::var("APATRACODE_API_KEY") {
+        secrets.push(key);
+    }
+    let registry = build_registry(
+        &loaded.config.skills,
+        &loaded.config.web_search,
+        secrets,
+        Some(dir.clone()),
+    );
     let mcp = Arc::new(apatracode_mcp::McpManager::new(registry.clone()));
     mcp.connect_servers(&loaded.config.mcp.servers).await;
     let provider: Arc<dyn Provider> = apatracode_providers::try_from_resolved(&resolved)

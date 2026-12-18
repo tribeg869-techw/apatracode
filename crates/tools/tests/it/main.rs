@@ -447,3 +447,506 @@ async fn skill_tools_list_view_and_read_without_disabled_skills() {
             == Risk::Read
     );
 }
+
+#[test]
+fn sha256_matches_known_vector_and_atomic_write_replaces() {
+    use apatracode_tools::file_util::{atomic_write, sha256_hex};
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let dir = temp_dir("atomic");
+    let target = dir.join("a.txt");
+    std::fs::write(&target, "old").unwrap();
+    atomic_write(&target, b"new content").unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new content");
+    let leftovers = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+        .count();
+    assert_eq!(leftovers, 0);
+}
+
+#[tokio::test]
+async fn write_and_edit_refuse_non_utf8_and_symlinks() {
+    let dir = temp_dir("utf8");
+    std::fs::write(dir.join("bin.dat"), [0xff, 0xfe, 0x00]).unwrap();
+    let write = WriteFile
+        .execute(
+            serde_json::json!({"path": "bin.dat", "content": "text"}),
+            &dir,
+        )
+        .await;
+    assert!(write.unwrap_err().to_string().contains("not UTF-8"));
+    let edit = EditFile
+        .execute(
+            serde_json::json!({"path": "bin.dat", "old_string": "a", "new_string": "b"}),
+            &dir,
+        )
+        .await;
+    assert!(edit.unwrap_err().to_string().contains("not UTF-8"));
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("outside.txt"), dir.join("link.txt")).unwrap();
+        let out = WriteFile
+            .execute(
+                serde_json::json!({"path": "link.txt", "content": "x"}),
+                &dir,
+            )
+            .await;
+        assert!(out.unwrap_err().to_string().contains("symlink"));
+        let read = ReadFile
+            .execute(serde_json::json!({"path": "link.txt"}), &dir)
+            .await;
+        assert!(read.unwrap_err().to_string().contains("symlink"));
+    }
+}
+
+#[tokio::test]
+async fn apply_patch_applies_and_validates_atomically() {
+    use apatracode_tools::ApplyPatch;
+    let dir = temp_dir("patch");
+    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "alpha\n").unwrap();
+    let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-alpha\n+ALPHA\n";
+    ApplyPatch
+        .execute(serde_json::json!({"patch": patch}), &dir)
+        .await
+        .expect("patch applies");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "one\nTWO\nthree\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+        "ALPHA\n"
+    );
+
+    let bad = "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-TWO\n+TWO\n three\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-WRONG\n+CHANGED\n";
+    let error = ApplyPatch
+        .execute(serde_json::json!({"patch": bad}), &dir)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("mismatch"), "{error}");
+    // First file was valid but nothing may be written when any hunk fails.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "one\nTWO\nthree\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+        "ALPHA\n"
+    );
+
+    let escape = "--- a/../outside.txt\n+++ b/../outside.txt\n@@ -1 +1 @@\n-a\n+b\n";
+    assert!(
+        ApplyPatch
+            .execute(serde_json::json!({"patch": escape}), &dir)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn file_history_lists_and_restores_with_sha_check() {
+    use apatracode_tools::file_history::{
+        FileHistoryTool, FileRestoreTool, history_root, list, record,
+    };
+    use apatracode_tools::file_util::sha256_hex;
+    let dir = temp_dir("history-cwd");
+    let data = temp_dir("history-data");
+    let root = history_root(&data);
+    let target = dir.join("a.txt");
+    std::fs::write(&target, "v1").unwrap();
+    let entry = record(&root, "a.txt", Some(b"v1"), Some(b"v2")).unwrap();
+    std::fs::write(&target, "v2").unwrap();
+    assert_eq!(list(&root, None).len(), 1);
+    let listed = FileHistoryTool { root: root.clone() }
+        .execute(serde_json::json!({}), &dir)
+        .await
+        .unwrap();
+    assert!(listed.content.contains(&entry.id));
+
+    let restore = FileRestoreTool { root: root.clone() };
+    // Existing file without hash/overwrite is refused.
+    assert!(
+        restore
+            .execute(serde_json::json!({"id": entry.id}), &dir)
+            .await
+            .is_err()
+    );
+    // Stale hash is refused.
+    let stale = restore
+        .execute(
+            serde_json::json!({"id": entry.id, "expected_sha256": sha256_hex(b"other")}),
+            &dir,
+        )
+        .await;
+    assert!(stale.unwrap_err().to_string().contains("stale"));
+    restore
+        .execute(
+            serde_json::json!({"id": entry.id, "version": "before", "expected_sha256": sha256_hex(b"v2")}),
+            &dir,
+        )
+        .await
+        .expect("restore");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "v1");
+
+    // Missing file restores without a hash.
+    std::fs::remove_file(&target).unwrap();
+    restore
+        .execute(
+            serde_json::json!({"id": entry.id, "version": "after"}),
+            &dir,
+        )
+        .await
+        .expect("restore missing");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "v2");
+}
+
+#[tokio::test]
+async fn move_delete_paging_and_tool_output() {
+    use apatracode_tools::{DeleteFile, MoveFile, ReadToolOutputTool};
+    let dir = temp_dir("file-ops");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    std::fs::write(dir.join("sub/b.txt"), "b").unwrap();
+    let out = ListFiles
+        .execute(serde_json::json!({"offset": 1, "limit": 1}), &dir)
+        .await
+        .unwrap();
+    assert!(out.content.starts_with("sub/b.txt"), "got: {}", out.content);
+    let pages = Grep
+        .execute(serde_json::json!({"query": "b", "limit": 1}), &dir)
+        .await
+        .unwrap();
+    assert!(pages.content.contains("sub/b.txt"));
+
+    MoveFile
+        .execute(
+            serde_json::json!({"path": "a.txt", "destination": "sub/a.txt"}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert!(dir.join("sub/a.txt").exists());
+    let conflict = MoveFile
+        .execute(
+            serde_json::json!({"path": "sub/b.txt", "destination": "sub/a.txt"}),
+            &dir,
+        )
+        .await;
+    assert!(conflict.unwrap_err().to_string().contains("already exists"));
+    MoveFile
+        .execute(
+            serde_json::json!({"path": "sub/b.txt", "destination": "sub/a.txt", "overwrite": true}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("sub/a.txt")).unwrap(), "b");
+
+    assert!(
+        DeleteFile
+            .execute(serde_json::json!({"path": "sub"}), &dir)
+            .await
+            .is_err()
+    );
+    assert!(
+        DeleteFile
+            .execute(serde_json::json!({"path": "."}), &dir)
+            .await
+            .is_err()
+    );
+    DeleteFile
+        .execute(serde_json::json!({"path": "sub", "recursive": true}), &dir)
+        .await
+        .unwrap();
+    assert!(!dir.join("sub").exists());
+
+    let output_root = temp_dir("tool-output");
+    std::fs::write(output_root.join("c1.txt"), "l1\nl2\nl3\nl4\n").unwrap();
+    let read = ReadToolOutputTool { root: output_root }
+        .execute(
+            serde_json::json!({"call_id": "c1", "offset": 1, "limit": 2}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert!(read.content.contains("l2\nl3"), "got: {}", read.content);
+    assert!(read.content.contains("next_offset=3"));
+}
+
+fn run_git_setup(dir: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .expect("git available");
+    assert!(status.success(), "git {:?} failed", args);
+}
+
+#[tokio::test]
+async fn git_tools_work_inside_repo_and_refuse_outside() {
+    use apatracode_tools::{
+        GitBranch, GitCheckout, GitCommit, GitDiff, GitLog, GitShow, GitStatus,
+    };
+    let dir = temp_dir("git-tools");
+    run_git_setup(&dir, &["init", "-q"]);
+    run_git_setup(&dir, &["config", "user.email", "test@example.com"]);
+    run_git_setup(&dir, &["config", "user.name", "Test"]);
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    let commit = GitCommit
+        .execute(
+            serde_json::json!({"message": "initial", "paths": ["a.txt"]}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert!(commit.content.contains("initial"));
+    let status = GitStatus
+        .execute(serde_json::json!({}), &dir)
+        .await
+        .unwrap();
+    assert!(status.content.contains("##"));
+    let log = GitLog
+        .execute(serde_json::json!({"limit": 5}), &dir)
+        .await
+        .unwrap();
+    assert!(log.content.contains("initial"));
+    let show = GitShow.execute(serde_json::json!({}), &dir).await.unwrap();
+    assert!(show.content.contains("a.txt"));
+    std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+    let diff = GitDiff.execute(serde_json::json!({}), &dir).await.unwrap();
+    assert!(diff.content.contains("-one") && diff.content.contains("+two"));
+    GitCheckout
+        .execute(
+            serde_json::json!({"branch": "feature", "create": true}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    let branches = GitBranch
+        .execute(serde_json::json!({}), &dir)
+        .await
+        .unwrap();
+    assert!(branches.content.contains("feature"));
+    assert!(
+        GitCheckout
+            .execute(serde_json::json!({"branch": "--bad"}), &dir)
+            .await
+            .is_err()
+    );
+    assert!(
+        GitShow
+            .execute(serde_json::json!({"rev": "HEAD;rm"}), &dir)
+            .await
+            .is_err()
+    );
+
+    let plain = temp_dir("not-git");
+    assert!(
+        GitStatus
+            .execute(serde_json::json!({}), &plain)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn background_jobs_start_list_and_kill() {
+    use apatracode_tools::{
+        BackgroundKillTool, BackgroundListTool, BackgroundShell, BackgroundStartTool,
+    };
+    let dir = temp_dir("background");
+    let shell = BackgroundShell::new();
+    #[cfg(windows)]
+    let quick = "Write-Output bg-ok";
+    #[cfg(not(windows))]
+    let quick = "echo bg-ok";
+    let started = BackgroundStartTool {
+        shell: shell.clone(),
+    }
+    .execute(serde_json::json!({"command": quick}), &dir)
+    .await
+    .unwrap();
+    assert!(started.content.contains("bg-1"), "{}", started.content);
+    #[cfg(windows)]
+    let long = "Start-Sleep -Seconds 30";
+    #[cfg(not(windows))]
+    let long = "sleep 30";
+    let second = BackgroundStartTool {
+        shell: shell.clone(),
+    }
+    .execute(serde_json::json!({"command": long}), &dir)
+    .await
+    .unwrap();
+    assert!(second.content.contains("bg-2"));
+    let listed = BackgroundListTool {
+        shell: shell.clone(),
+    }
+    .execute(serde_json::json!({}), &dir)
+    .await
+    .unwrap();
+    assert!(
+        listed.content.contains("bg-1") && listed.content.contains("bg-2"),
+        "{}",
+        listed.content
+    );
+    let killed = BackgroundKillTool {
+        shell: shell.clone(),
+    }
+    .execute(serde_json::json!({"id": "bg-2"}), &dir)
+    .await
+    .unwrap();
+    assert!(killed.content.contains("killed"), "{}", killed.content);
+    let missing = BackgroundKillTool { shell }
+        .execute(serde_json::json!({"id": "bg-99"}), &dir)
+        .await;
+    assert!(missing.is_err());
+}
+
+#[test]
+fn ssrf_validation_and_html_extraction() {
+    use apatracode_tools::net::{extract_html_text, extract_image_urls, is_public_ip};
+    use std::net::IpAddr;
+    for blocked in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.1.1",
+        "::1",
+        "fc00::1",
+        "fe80::1",
+    ] {
+        let ip: IpAddr = blocked.parse().unwrap();
+        assert!(!is_public_ip(ip), "{blocked} must not be public");
+    }
+    let public: IpAddr = "93.184.216.34".parse().unwrap();
+    assert!(is_public_ip(public));
+
+    let text = extract_html_text(
+        "<html><head><style>.x{}</style><script>alert(1)</script></head><body><h1>Hello</h1><p>World &amp; friends</p></body></html>",
+    );
+    assert!(text.contains("Hello"));
+    assert!(text.contains("World & friends"));
+    assert!(!text.contains("alert"));
+    let html = "<img src=\"https://x/a.png\"><img src='/b.jpg'><img src=\"c.txt\">";
+    assert_eq!(extract_image_urls(html), vec!["https://x/a.png", "/b.jpg"]);
+}
+
+#[tokio::test]
+async fn ssrf_validate_url_rejects_private_and_plain_http_schemes() {
+    use apatracode_tools::net::validate_url;
+    assert!(validate_url("http://127.0.0.1:8080/").await.is_err());
+    assert!(validate_url("http://localhost/").await.is_err());
+    assert!(validate_url("http://10.0.0.5/").await.is_err());
+    assert!(validate_url("file:///etc/passwd").await.is_err());
+    assert!(validate_url("https://93.184.216.34/path").await.is_ok());
+}
+
+#[tokio::test]
+async fn web_search_falls_through_providers() {
+    use apatracode_config::{WebSearchConfig, WebSearchKind, WebSearchProvider};
+    use apatracode_tools::WebSearchTool;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        for index in 0..2 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let (status, body) = if index == 0 {
+                ("500 Internal Server Error", "{}")
+            } else {
+                (
+                    "200 OK",
+                    "{\"results\":[{\"title\":\"Rust\",\"url\":\"https://rust-lang.org\",\"content\":\"A language\"}]}",
+                )
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(response.as_bytes()).await;
+        }
+    });
+    let config = WebSearchConfig {
+        providers: vec![
+            WebSearchProvider {
+                name: "one".into(),
+                url: format!("http://{addr}/one"),
+                api_key_env: None,
+                kind: WebSearchKind::Tavily,
+            },
+            WebSearchProvider {
+                name: "two".into(),
+                url: format!("http://{addr}/two"),
+                api_key_env: None,
+                kind: WebSearchKind::Tavily,
+            },
+        ],
+    };
+    let tool = WebSearchTool { config };
+    let out = tool
+        .execute(
+            serde_json::json!({"query": "rust"}),
+            &temp_dir("web-search"),
+        )
+        .await
+        .unwrap();
+    assert!(out.content.starts_with("provider: two"), "{}", out.content);
+    assert!(
+        out.content.contains("https://rust-lang.org"),
+        "{}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn shell_output_redacts_configured_secrets() {
+    use apatracode_tools::RedactingRunCommand;
+    let dir = temp_dir("redact");
+    #[cfg(windows)]
+    let command = "Write-Output supersecret";
+    #[cfg(not(windows))]
+    let command = "echo supersecret";
+    let out = RedactingRunCommand::new(vec!["supersecret".into()])
+        .execute(serde_json::json!({"command": command}), &dir)
+        .await
+        .unwrap();
+    assert!(!out.content.contains("supersecret"), "{}", out.content);
+    assert!(out.content.contains("***"));
+}
+
+#[tokio::test]
+async fn todo_write_tool_updates_snapshot() {
+    use apatracode_tools::{TodoWriteTool, todo::snapshot};
+    let dir = temp_dir("todo");
+    assert!(snapshot(&dir).is_empty());
+    TodoWriteTool
+        .execute(
+            serde_json::json!({"todos": [{"content": "write tests", "status": "in_progress"}]}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    let items = snapshot(&dir);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].status, "in_progress");
+    assert!(
+        TodoWriteTool
+            .execute(
+                serde_json::json!({"todos": [{"content": "x", "status": "bogus"}]}),
+                &dir
+            )
+            .await
+            .is_err()
+    );
+}

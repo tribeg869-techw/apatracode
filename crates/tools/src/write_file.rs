@@ -5,6 +5,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::diff::unified_diff;
+use crate::file_util::{atomic_write, ensure_not_symlink, read_utf8};
 use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
 
 pub struct WriteFile;
@@ -47,6 +48,10 @@ impl Tool for WriteFile {
             .as_str()
             .ok_or_else(|| ToolError("write_file needs a string `content`".into()))?;
         let target = resolve_in_cwd(cwd, path)?;
+        ensure_not_symlink(&target, path)?;
+        if target.exists() {
+            read_utf8(&target, path)?;
+        }
 
         let cwd_canon = tokio::fs::canonicalize(cwd)
             .await
@@ -63,8 +68,7 @@ impl Tool for WriteFile {
             }
         }
 
-        tokio::fs::write(&target, content)
-            .await
+        atomic_write(&target, content.as_bytes())
             .map_err(|e| ToolError(format!("cannot write `{path}`: {e}")))?;
         Ok(ToolOutput {
             content: format!("wrote {} bytes to {path}", content.len()),

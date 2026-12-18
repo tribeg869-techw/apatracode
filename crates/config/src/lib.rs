@@ -229,6 +229,32 @@ pub struct McpConfig {
     pub servers: HashMap<String, McpServerConfig>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WebSearchKind {
+    #[default]
+    Tavily,
+    Brave,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSearchProvider {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub kind: WebSearchKind,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebSearchConfig {
+    #[serde(default)]
+    pub providers: Vec<WebSearchProvider>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SkillsConfig {
@@ -256,11 +282,13 @@ pub struct Config {
     pub compaction: CompactionConfig,
     pub fallback: Vec<FallbackTarget>,
     pub retry: RetryConfig,
+    pub ask_user_timeout_secs: u64,
     pub proxy: Option<String>,
     pub request_log: RequestLogConfig,
     pub providers: HashMap<String, ProviderConfig>,
     pub mcp: McpConfig,
     pub skills: SkillsConfig,
+    pub web_search: WebSearchConfig,
 }
 
 impl Default for Config {
@@ -328,11 +356,13 @@ impl Default for Config {
             compaction: CompactionConfig::default(),
             fallback: Vec::new(),
             retry: RetryConfig::default(),
+            ask_user_timeout_secs: 300,
             proxy: None,
             request_log: RequestLogConfig::default(),
             providers,
             mcp: McpConfig::default(),
             skills: SkillsConfig::default(),
+            web_search: WebSearchConfig::default(),
         }
     }
 }
@@ -410,11 +440,19 @@ impl Config {
         if self.retry.stream_stall_timeout_ms == 0 {
             return Err("retry.streamStallTimeoutMs must be positive".into());
         }
+        if self.ask_user_timeout_secs == 0 {
+            return Err("askUserTimeoutSecs must be positive".into());
+        }
         if self.request_log.max_entries == 0 {
             return Err("requestLog.maxEntries must be positive".into());
         }
         if let Some(level) = &self.thinking {
             validate_thinking(level)?;
+        }
+        for provider in &self.web_search.providers {
+            if provider.name.trim().is_empty() || provider.url.trim().is_empty() {
+                return Err("webSearch providers need name and url".into());
+            }
         }
         for provider in self.providers.values() {
             for model in &provider.models {

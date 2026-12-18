@@ -6,13 +6,19 @@ use serde_json::{Value, json};
 
 use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
 
-const MAX_MATCHES: usize = 100;
+const MAX_MATCHES: usize = 2000;
 const MAX_FILES: usize = 2000;
 const MAX_FILE_BYTES: u64 = 1_048_576;
 
 pub struct Grep;
 
-fn search_dir(dir: &Path, root: &Path, needle: &str, matches: &mut Vec<String>, scanned: &mut usize) {
+fn search_dir(
+    dir: &Path,
+    root: &Path,
+    needle: &str,
+    matches: &mut Vec<String>,
+    scanned: &mut usize,
+) {
     if *scanned >= MAX_FILES || matches.len() >= MAX_MATCHES {
         return;
     }
@@ -28,7 +34,13 @@ fn search_dir(dir: &Path, root: &Path, needle: &str, matches: &mut Vec<String>, 
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if name == ".git" || name == "target" {
+        if crate::file_util::is_ignored_name(name) {
+            continue;
+        }
+        if std::fs::symlink_metadata(&path)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false)
+        {
             continue;
         }
         if path.is_dir() {
@@ -73,7 +85,9 @@ impl Tool for Grep {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
-                    "path": {"type": "string"}
+                    "path": {"type": "string"},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500}
                 },
                 "required": ["query"]
             }),
@@ -97,6 +111,10 @@ impl Tool for Grep {
             None => cwd.to_path_buf(),
         };
         let needle = query.to_lowercase();
+        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        let limit = args["limit"]
+            .as_u64()
+            .map_or(100, |n| n.clamp(1, 500) as usize);
         let cwd = cwd.to_path_buf();
         tokio::task::spawn_blocking(move || {
             let root = std::fs::canonicalize(&cwd)
@@ -106,10 +124,15 @@ impl Tool for Grep {
             let mut matches = Vec::new();
             let mut scanned = 0;
             search_dir(&base, &root, &needle, &mut matches, &mut scanned);
-            let mut content = matches.join("\n");
-            if matches.len() >= MAX_MATCHES {
+            let total = matches.len();
+            let start = offset.min(total);
+            let end = start.saturating_add(limit).min(total);
+            let mut content = matches[start..end].join("\n");
+            if end < total {
                 content.push_str(&format!(
-                    "\n… truncated (showing first {MAX_MATCHES} matches)"
+                    "\n… truncated (showing {}-{} of {total} matches; next_offset={end})",
+                    start + 1,
+                    end
                 ));
             }
             Ok(ToolOutput { content })

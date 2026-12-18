@@ -3,6 +3,7 @@ mod engine;
 mod engine_helpers;
 mod permissions;
 mod phase2;
+mod phase3;
 mod server;
 mod skills;
 

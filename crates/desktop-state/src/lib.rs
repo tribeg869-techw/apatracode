@@ -205,6 +205,12 @@ impl TimelineState {
                     text: format!("model fallback → {to}"),
                 });
             }
+            TurnEvent::Verification { commands } => {
+                let passed = commands.iter().filter(|entry| entry.ok).count();
+                self.cards.push(Card::Notice {
+                    text: format!("verification: {passed}/{} passed", commands.len()),
+                });
+            }
             TurnEvent::TurnFinished { reason } => {
                 let label = match reason {
                     TurnEnd::Completed => "Turn finished: Completed",

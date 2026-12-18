@@ -1381,3 +1381,44 @@ async fn log_rpc_get_export_and_clear() {
         "{response}"
     );
 }
+
+#[tokio::test]
+async fn todo_write_tool_and_session_todos_rpc() {
+    let dir = temp_dir("rpc-todos");
+    let state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    let registry = registry();
+    registry.register(Arc::new(apatracode_tools::TodoWriteTool));
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine =
+        Engine::new(Scripted::new(vec![]), registry, store, "test-model".into()).with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &dir).await;
+    send(
+        &mut w,
+        json!({
+            "id": 2,
+            "method": "tool/call",
+            "params": {
+                "session_id": session_id,
+                "tool": "todo_write",
+                "arguments": {"todos": [{"content": "write tests", "status": "in_progress"}]}
+            }
+        }),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["ok"], true, "{response}");
+    send(
+        &mut w,
+        json!({"id": 3, "method": "session/todos", "params": {"session_id": session_id}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["todos"][0]["content"], "write tests",
+        "{response}"
+    );
+}

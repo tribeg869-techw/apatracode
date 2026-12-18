@@ -56,6 +56,9 @@ pub enum TurnEvent {
         to: String,
         reason: String,
     },
+    Verification {
+        commands: Vec<VerificationEntry>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,4 +92,19 @@ pub struct ApprovalRequest {
     pub risk: String,
     pub summary: String,
     pub diff: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerificationEntry {
+    pub command: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionRequest {
+    pub question_id: String,
+    pub session_id: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub recommended: Option<String>,
 }

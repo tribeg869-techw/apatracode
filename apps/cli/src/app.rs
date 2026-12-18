@@ -82,6 +82,15 @@ impl App {
             }
             TurnEvent::FileChanged { .. } => {}
             TurnEvent::Usage { .. } => {}
+            TurnEvent::Verification { commands } => {
+                let passed = commands.iter().filter(|entry| entry.ok).count();
+                let total = commands.len();
+                self.transcript.push(Block::Notice(format!(
+                    "{}: {passed}/{total} {}",
+                    apatracode_i18n::t("Verification"),
+                    apatracode_i18n::t("passed")
+                )));
+            }
             TurnEvent::ModelFallback { to, .. } => {
                 self.transcript.push(Block::Notice(format!(
                     "{}: {to}",

@@ -169,6 +169,12 @@ impl ConfigState {
                 )
             };
         }
+        if let Some(value) = patch.get("askUserTimeoutSecs") {
+            self.config.ask_user_timeout_secs = value
+                .as_u64()
+                .filter(|secs| *secs > 0)
+                .ok_or_else(|| ConfigError::Parse("askUserTimeoutSecs must be positive".into()))?;
+        }
         if let Some(value) = patch.get("requestLog") {
             self.config.request_log = serde_json::from_value(value.clone())
                 .map_err(|error| ConfigError::Parse(format!("requestLog: {error}")))?;
@@ -219,6 +225,10 @@ impl ConfigState {
                     }
                 }
             }
+        }
+        if let Some(value) = patch.get("webSearch") {
+            self.config.web_search = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("webSearch: {error}")))?;
         }
         if let Some(skills) = patch.get("skills").and_then(Value::as_object) {
             if let Some(paths) = skills.get("paths") {

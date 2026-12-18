@@ -6,7 +6,7 @@ use apatracode_client::{EngineClient, engine_from_config};
 use apatracode_core::serve;
 use apatracode_i18n::{Language as UiLanguage, from_config_language, set_language, t};
 use apatracode_protocol::rpc;
-use apatracode_protocol::{ApprovalRequest, TurnEvent};
+use apatracode_protocol::{ApprovalRequest, QuestionRequest, TurnEvent};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -962,6 +962,32 @@ async fn tui_loop(
                                 Color::Rgb(0, 200, 255),
                                 (260, Interpolation::QuadOut),
                             ));
+                        }
+                    }
+                    Some(note) if note.method == rpc::QUESTION_REQUEST => {
+                        if let Ok(request) =
+                            serde_json::from_value::<QuestionRequest>(note.params)
+                        {
+                            let answer = request
+                                .recommended
+                                .clone()
+                                .or_else(|| request.options.first().cloned());
+                            app.transcript.push(Block::Notice(format!(
+                                "{}: {} → {} ({})",
+                                t("Question"),
+                                request.question,
+                                answer.as_deref().unwrap_or("—"),
+                                t("auto answer")
+                            )));
+                            let _ = engine
+                                .request(
+                                    rpc::QUESTION_RESPOND,
+                                    json!({
+                                        "question_id": request.question_id,
+                                        "answer": answer,
+                                    }),
+                                )
+                                .await;
                         }
                     }
                     Some(_) => {}

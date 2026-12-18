@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use apatracode_protocol::rpc::{self, ClientMessage, Notification, Request, Response};
-use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEvent};
+use apatracode_protocol::{ApprovalDecision, ApprovalRequest, QuestionRequest, TurnEvent};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::config_state::test_provider;
-use crate::engine::{Approver, Engine, Mode};
+use crate::engine::{Approver, Asker, Engine, Mode};
 use apatracode_config::PermissionPreset;
 
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +27,7 @@ pub enum ServeError {
 type SharedWriter<W> = Arc<Mutex<W>>;
 type CancelMap = Arc<Mutex<HashMap<String, CancellationToken>>>;
 type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>;
+type QuestionMap = Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>;
 
 async fn write_line<W: AsyncWrite + Unpin>(
     writer: &SharedWriter<W>,
@@ -65,6 +66,29 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Approver for RpcApprover<W> {
     }
 }
 
+struct RpcAsker<W> {
+    writer: SharedWriter<W>,
+    pending: QuestionMap,
+}
+
+#[async_trait::async_trait]
+impl<W: AsyncWrite + Unpin + Send + 'static> Asker for RpcAsker<W> {
+    async fn ask(&self, request: QuestionRequest) -> Option<String> {
+        let question_id = request.question_id.clone();
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(question_id.clone(), tx);
+        let notification = Notification {
+            method: rpc::QUESTION_REQUEST.to_string(),
+            params: serde_json::to_value(&request).unwrap_or(Value::Null),
+        };
+        if write_line(&self.writer, &notification).await.is_err() {
+            self.pending.lock().await.remove(&question_id);
+            return None;
+        }
+        rx.await.ok().flatten()
+    }
+}
+
 pub async fn serve<R, W>(engine: Engine, mut input: R, output: W) -> Result<(), ServeError>
 where
     R: AsyncBufRead + Unpin + Send + 'static,
@@ -76,7 +100,12 @@ where
         writer: writer.clone(),
         pending: approvals.clone(),
     });
-    let engine = Arc::new(Mutex::new(engine.with_approver(approver)));
+    let questions: QuestionMap = Arc::new(Mutex::new(HashMap::new()));
+    let asker = Arc::new(RpcAsker {
+        writer: writer.clone(),
+        pending: questions.clone(),
+    });
+    let engine = Arc::new(Mutex::new(engine.with_approver(approver).with_asker(asker)));
     let cancels: CancelMap = Arc::new(Mutex::new(HashMap::new()));
     let mut line = String::new();
 
@@ -87,7 +116,7 @@ where
         }
         match rpc::parse_line(line.trim()) {
             Ok(ClientMessage::Request(request)) => {
-                dispatch(request, &engine, &writer, &cancels, &approvals).await?;
+                dispatch(request, &engine, &writer, &cancels, &approvals, &questions).await?;
             }
             Ok(ClientMessage::Notification(_)) => {}
             Err(error) => {
@@ -106,6 +135,7 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
     writer: &SharedWriter<W>,
     cancels: &CancelMap,
     approvals: &ApprovalMap,
+    questions: &QuestionMap,
 ) -> Result<(), ServeError> {
     match request.method.as_str() {
         rpc::TURN_CANCEL => {
@@ -151,6 +181,42 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
                 }
             }
         }
+        rpc::QUESTION_RESPOND => {
+            let question_id = request.params["question_id"].as_str().map(str::to_string);
+            let Some(question_id) = question_id else {
+                write_line(
+                    writer,
+                    &Response::error(Some(request.id), -32602, "missing `question_id`"),
+                )
+                .await?;
+                return Ok(());
+            };
+            let answer = request.params.get("answer").and_then(|value| {
+                if value.is_null() {
+                    None
+                } else {
+                    value.as_str().map(str::to_string)
+                }
+            });
+            let sender = questions.lock().await.remove(&question_id);
+            match sender {
+                Some(sender) => {
+                    let _ = sender.send(answer);
+                    write_line(writer, &Response::ok(request.id, json!({}))).await?;
+                }
+                None => {
+                    write_line(
+                        writer,
+                        &Response::error(
+                            Some(request.id),
+                            -32000,
+                            format!("unknown question `{question_id}`"),
+                        ),
+                    )
+                    .await?;
+                }
+            }
+        }
         rpc::SESSION_NEW
         | rpc::SESSION_RESUME
         | rpc::SESSION_SET_MODE
@@ -158,6 +224,7 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::SESSION_COMPACT
         | rpc::SESSION_SET_AUTOCOMPACT
         | rpc::SESSION_COST
+        | rpc::SESSION_TODOS
         | rpc::WORKSPACE_INIT_AGENTS
         | rpc::DOCTOR_RUN
         | rpc::LOG_GET
@@ -681,6 +748,21 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 .map(apatracode_providers::debug_log::export_text)
                 .unwrap_or_default();
             write_line(writer, &Response::ok(id, json!({ "text": text }))).await?;
+        }
+        rpc::SESSION_TODOS => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let cwd = engine.lock().await.session_cwd(&session_id);
+            let todos = cwd
+                .as_deref()
+                .map(apatracode_tools::todo::snapshot)
+                .unwrap_or_default();
+            write_line(writer, &Response::ok(id, json!({ "todos": todos }))).await?;
         }
         rpc::CONFIG_GET => {
             let state = engine.lock().await.config_state().sanitized();

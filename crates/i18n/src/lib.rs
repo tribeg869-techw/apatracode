@@ -361,6 +361,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Summary", "Ringkasan"),
     ("Context breakdown", "Rincian konteks"),
     ("Max entries", "Entri maksimum"),
+    ("Verification", "Verifikasi"),
+    ("passed", "lulus"),
+    ("Question", "Pertanyaan"),
+    ("auto answer", "jawaban otomatis"),
+    ("Todos", "Todo"),
+    ("No todos", "Tidak ada todo"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

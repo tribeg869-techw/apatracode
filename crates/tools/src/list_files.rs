@@ -8,6 +8,7 @@ use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
 
 const DEFAULT_DEPTH: usize = 3;
 const MAX_ENTRIES: usize = 500;
+const MAX_WALK_ENTRIES: usize = 5000;
 
 pub struct ListFiles;
 
@@ -18,13 +19,13 @@ fn walk(dir: &Path, root: &Path, depth: usize, max_depth: usize, out: &mut Vec<S
     let mut names: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
     names.sort();
     for path in names {
-        if out.len() > MAX_ENTRIES {
+        if out.len() >= MAX_WALK_ENTRIES {
             return;
         }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if name == ".git" || name == "target" {
+        if crate::file_util::is_ignored_name(name) {
             continue;
         }
         if path.is_dir() {
@@ -45,8 +46,10 @@ impl Tool for ListFiles {
             description: "List files under the session working directory.",
             parameters: json!({
                 "type": "object",
-                "properties": {
-                    "depth": {"type": "integer", "minimum": 1, "maximum": 6}
+                    "properties": {
+                    "depth": {"type": "integer", "minimum": 1, "maximum": 6},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 5000}
                 }
             }),
             risk: Risk::Read,
@@ -61,6 +64,10 @@ impl Tool for ListFiles {
         let max_depth = args["depth"]
             .as_u64()
             .map_or(DEFAULT_DEPTH, |depth| depth.clamp(1, 6) as usize);
+        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        let limit = args["limit"]
+            .as_u64()
+            .map_or(MAX_ENTRIES, |n| n.clamp(1, 5000) as usize);
         let cwd = cwd.to_path_buf();
         tokio::task::spawn_blocking(move || {
             let root = std::fs::canonicalize(&cwd)
@@ -68,11 +75,14 @@ impl Tool for ListFiles {
             let mut out = Vec::new();
             walk(&root, &root, 1, max_depth, &mut out);
             let total = out.len();
-            out.truncate(MAX_ENTRIES);
-            let mut content = out.join("\n");
-            if total > MAX_ENTRIES {
+            let start = offset.min(total);
+            let end = start.saturating_add(limit).min(total);
+            let mut content = out[start..end].join("\n");
+            if end < total {
                 content.push_str(&format!(
-                    "\n… truncated (showing {MAX_ENTRIES} of {total} files)"
+                    "\n… truncated (showing {}-{} of {total} files; next_offset={end})",
+                    start + 1,
+                    end
                 ));
             }
             Ok(ToolOutput { content })

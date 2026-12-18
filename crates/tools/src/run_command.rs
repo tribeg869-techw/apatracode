@@ -183,3 +183,35 @@ fn truncate_tail(text: &str) -> String {
     let tail: String = text.chars().skip(count - MAX_OUTPUT_CHARS).collect();
     format!("[output truncated, showing last {MAX_OUTPUT_CHARS} characters]\n{tail}")
 }
+
+/// Wraps `run_command` and removes configured secrets from the output.
+pub struct RedactingRunCommand {
+    pub secrets: Vec<String>,
+}
+
+impl RedactingRunCommand {
+    pub fn new(secrets: Vec<String>) -> Self {
+        Self { secrets }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for RedactingRunCommand {
+    fn spec(&self) -> ToolSpec {
+        RunCommand.spec()
+    }
+
+    fn summary(&self, args: &Value) -> String {
+        RunCommand.summary(args)
+    }
+
+    async fn execute(&self, args: Value, cwd: &Path) -> Result<ToolOutput, ToolError> {
+        let mut output = RunCommand.execute(args, cwd).await?;
+        for secret in &self.secrets {
+            if !secret.is_empty() {
+                output.content = output.content.replace(secret, "***");
+            }
+        }
+        Ok(output)
+    }
+}

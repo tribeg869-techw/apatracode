@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
 
@@ -43,6 +43,15 @@ impl Tool for ReadFile {
             .map_or(DEFAULT_LIMIT, |n| n as usize)
             .max(1);
 
+        let cwd_path = cwd.to_path_buf();
+        let original = cwd_path.join(path);
+        if tokio::fs::symlink_metadata(&original)
+            .await
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(ToolError(format!("refusing to follow symlink `{path}`")));
+        }
         let cwd = tokio::fs::canonicalize(cwd)
             .await
             .map_err(|e| ToolError(format!("cannot resolve working directory: {e}")))?;
@@ -60,9 +69,11 @@ impl Tool for ReadFile {
             return Err(ToolError(format!("`{path}` is not a file")));
         }
 
-        let content = tokio::fs::read_to_string(&target)
+        let bytes = tokio::fs::read(&target)
             .await
             .map_err(|e| ToolError(format!("cannot read `{path}`: {e}")))?;
+        let content = String::from_utf8(bytes)
+            .map_err(|_| ToolError(format!("`{path}` is not UTF-8 text")))?;
         let lines: Vec<&str> = content.lines().collect();
         let total = lines.len();
         let from = (start_line - 1).min(total);

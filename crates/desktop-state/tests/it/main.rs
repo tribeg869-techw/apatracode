@@ -691,3 +691,28 @@ fn model_choices_include_capability_tags() {
     assert_eq!(choices[1].0, "openai:plain");
     assert!(choices[1].1.contains("1.0M"));
 }
+
+#[test]
+fn desktop_state_verification_notice() {
+    let mut timeline = TimelineState::default();
+    timeline.apply_event(
+        &TurnEvent::Verification {
+            commands: vec![
+                apatracode_protocol::VerificationEntry {
+                    command: "cargo test".into(),
+                    ok: true,
+                },
+                apatracode_protocol::VerificationEntry {
+                    command: "cargo clippy".into(),
+                    ok: false,
+                },
+            ],
+        },
+        0,
+    );
+    let last = timeline.cards.last().unwrap();
+    match last {
+        Card::Notice { text } => assert!(text.contains("1/2"), "{text}"),
+        other => panic!("expected notice, got {other:?}"),
+    }
+}

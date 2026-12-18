@@ -5,6 +5,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::diff::unified_diff;
+use crate::file_util::{atomic_write, ensure_not_symlink, read_utf8};
 use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
 
 pub struct EditFile;
@@ -81,13 +82,11 @@ impl Tool for EditFile {
             .ok_or_else(|| ToolError("edit_file needs a string `new_string`".into()))?;
         let replace_all = args["replace_all"].as_bool().unwrap_or(false);
         let target = resolve_in_cwd(cwd, path)?;
+        ensure_not_symlink(&target, path)?;
 
-        let old = tokio::fs::read_to_string(&target)
-            .await
-            .map_err(|e| ToolError(format!("cannot read `{path}`: {e}")))?;
+        let old = read_utf8(&target, path)?;
         let new = apply_edit(&old, old_string, new_string, replace_all)?;
-        tokio::fs::write(&target, &new)
-            .await
+        atomic_write(&target, new.as_bytes())
             .map_err(|e| ToolError(format!("cannot write `{path}`: {e}")))?;
         Ok(ToolOutput {
             content: format!("edited {path}"),

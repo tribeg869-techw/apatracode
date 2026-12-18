@@ -10,7 +10,7 @@ use apatracode_core::serve;
 use apatracode_desktop_state::*;
 use apatracode_i18n::{from_config_language, set_language, t as tr};
 use apatracode_protocol::rpc;
-use apatracode_protocol::{ApprovalRequest, TurnEvent};
+use apatracode_protocol::{ApprovalRequest, QuestionRequest, TurnEvent};
 use eframe::egui;
 use egui::{Color32, CornerRadius, Frame, Layout, Margin, Stroke};
 use serde_json::{Value, json};
@@ -704,6 +704,28 @@ impl ApatraApp {
                         && let Ok(request) = serde_json::from_value::<ApprovalRequest>(note.params)
                     {
                         self.approval.request(request);
+                    } else if note.method == rpc::QUESTION_REQUEST
+                        && let Ok(request) = serde_json::from_value::<QuestionRequest>(note.params)
+                    {
+                        let answer = request
+                            .recommended
+                            .clone()
+                            .or_else(|| request.options.first().cloned());
+                        self.notice(format!(
+                            "{}: {} → {} ({})",
+                            tr("Question"),
+                            request.question,
+                            answer.as_deref().unwrap_or("—"),
+                            tr("auto answer")
+                        ));
+                        self.request(
+                            RespKind::Plain,
+                            rpc::QUESTION_RESPOND,
+                            json!({
+                                "question_id": request.question_id,
+                                "answer": answer,
+                            }),
+                        );
                     }
                 }
                 Msg::Response { kind, result } => match (kind, result) {

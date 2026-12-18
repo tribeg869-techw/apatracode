@@ -37,6 +37,9 @@ pub const TOOL_CALL: &str = "tool/call";
 pub const TOOLS_LIST: &str = "tools/list";
 pub const APPROVAL_REQUEST: &str = "approval/request";
 pub const APPROVAL_RESPOND: &str = "approval/respond";
+pub const QUESTION_REQUEST: &str = "question/request";
+pub const QUESTION_RESPOND: &str = "question/respond";
+pub const SESSION_TODOS: &str = "session/todos";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {

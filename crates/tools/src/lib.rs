@@ -6,21 +6,43 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+pub mod background;
 pub mod diff;
 pub mod edit_file;
+pub mod file_history;
+pub mod file_ops;
+pub mod file_util;
+pub mod git;
 pub mod grep;
 pub mod list_files;
+pub mod net;
+pub mod patch;
 pub mod read_file;
+pub mod read_tool_output;
 pub mod run_command;
 pub mod skills;
+pub mod todo;
+pub mod web;
 pub mod write_file;
 
+pub use background::{
+    BackgroundKillTool, BackgroundListTool, BackgroundShell, BackgroundStartTool,
+};
 pub use edit_file::EditFile;
+pub use file_history::{FileHistoryTool, FileRestoreTool};
+pub use file_ops::{DeleteFile, MoveFile};
+pub use git::{
+    GitBranch, GitCheckout, GitCommit, GitDiff, GitLog, GitPull, GitPush, GitShow, GitStatus,
+};
 pub use grep::Grep;
 pub use list_files::ListFiles;
+pub use patch::ApplyPatch;
 pub use read_file::ReadFile;
-pub use run_command::RunCommand;
+pub use read_tool_output::ReadToolOutputTool;
+pub use run_command::{RedactingRunCommand, RunCommand};
 pub use skills::{SkillCatalog, SkillReadTool, SkillViewTool, SkillsListTool};
+pub use todo::TodoWriteTool;
+pub use web::{HttpRequestTool, WebFetchTool, WebSearchTool};
 pub use write_file::WriteFile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

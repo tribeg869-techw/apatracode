@@ -149,6 +149,44 @@ Three columns, all animated:
 - Motion: panel slide open/close, card fade+slide, pulsing approval border and running dot,
   logo glow; Reduce motion turns them off.
 
+## Tools
+
+Workspace file tools: `read_file`, `write_file` and `edit_file` write atomically (temp file +
+rename, preserving permissions), refuse symlinks and non-UTF-8 files. `apply_patch` accepts
+unified diffs, validates all hunks before writing and rolls back earlier files on failure.
+`move_file` and `delete_file` protect the workspace root and require `overwrite=true` or
+`recursive=true` when needed. `file_history` lists before/after copies recorded for writes under
+`<data_dir>/file-history` (32 MB limit per file) and `file_restore` restores `before`/`after`
+versions, requiring `expected_sha256` (or `overwrite=true`) when replacing an existing file.
+Lists and grep accept `offset`/`limit` paging with `next_offset`; ignored directories include
+`.git`, `target`, `node_modules`, `.apatracode` and `.harness`. Long tool outputs are saved under
+`<data_dir>/tool-outputs/<call_id>.txt` and paged with `read_tool_output`.
+
+Git tools (`Risk`: reads auto; mutations follow Execute/Write): `git_status`, `git_diff`,
+`git_log`, `git_show`, `git_branch`, `git_commit` (optional `paths`, stages them first),
+`git_checkout` (`create`), `git_push`, `git_pull`. Arguments are never passed through a shell;
+refs starting with `-` or containing `..`/whitespace are rejected and Git runs with the workspace
+as its working directory only.
+
+Web tools require approval under Guard/Forge (Execute): `web_fetch` (public URLs only, no
+automatic redirects, readable HTML/plain/JSON text, paging, `find`, image URL list; no PDF
+extraction), `http_request` (GET/POST/PUT/PATCH/DELETE, SSRF guard resolving DNS to public
+addresses, no redirects, restricted headers, bounded output) and `web_search` (provider chain
+from `webSearch.providers` in config, or `TAVILY_API_KEY` / `BRAVE_SEARCH_API_KEY`; falls
+through on failures and reports the provider).
+
+Shell: `run_command` output redacts configured API keys. Background jobs via
+`run_command_background`, `list_background` (status/exit code/log path under the temp dir) and
+`kill_background`.
+
+Agent coordination: `ask_user` sends a question with 2–4 options and a recommended default;
+clients auto-continue with the recommended option when they cannot interact (timeout
+`askUserTimeoutSecs`, default 300s). `todo_write` stores a session-scoped todo list (pending /
+in_progress / completed) retrievable with `session/todos`; after three tool rounds without an
+update the tool result includes a reminder when the list is non-empty. Completed turns with
+verification commands (run after the last write) emit a `verification` turn event showing
+passed/total; writes clear earlier checks.
+
 ## Skills
 
 Skills are Markdown instruction packs. Apatra ships six bundled skills
