@@ -387,8 +387,7 @@ impl Engine {
             .config
             .permission_rules
             .iter()
-            .filter(|rule| rule.action == action && rule_matches(resource, &rule.resource))
-            .next_back()
+            .rfind(|rule| rule.action == action && rule_matches(resource, &rule.resource))
             .map(|rule| rule.effect)
     }
 
