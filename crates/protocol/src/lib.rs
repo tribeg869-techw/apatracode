@@ -45,6 +45,17 @@ pub enum TurnEvent {
         tokens_before: u32,
         tokens_after: u32,
     },
+    Usage {
+        input_tokens: u32,
+        output_tokens: u32,
+        cached_tokens: u32,
+        cost: Option<f64>,
+    },
+    ModelFallback {
+        from: String,
+        to: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

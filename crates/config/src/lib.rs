@@ -42,15 +42,25 @@ impl ProviderService {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelConfig {
     pub id: String,
     #[serde(default)]
     pub context_window: Option<u32>,
+    #[serde(default)]
+    pub reasoning: bool,
+    #[serde(default)]
+    pub vision: bool,
+    #[serde(default)]
+    pub input_price: Option<f64>,
+    #[serde(default)]
+    pub output_price: Option<f64>,
+    #[serde(default)]
+    pub thinking: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderConfig {
     pub name: String,
@@ -60,7 +70,66 @@ pub struct ProviderConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub proxy: Option<String>,
+    #[serde(default)]
     pub models: Vec<ModelConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FallbackTarget {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RetryConfig {
+    pub max_retries: u8,
+    pub base_delay_ms: u64,
+    pub stream_stall_timeout_ms: u64,
+}
+
+impl Default for RetryConfig {
+    fn default() -> Self {
+        Self {
+            max_retries: 2,
+            base_delay_ms: 500,
+            stream_stall_timeout_ms: 60_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RequestLogConfig {
+    pub enabled: bool,
+    pub include_bodies: bool,
+    pub keep_on_device: bool,
+    pub paused: bool,
+    pub max_entries: usize,
+}
+
+impl Default for RequestLogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            include_bodies: false,
+            keep_on_device: true,
+            paused: false,
+            max_entries: 200,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedKey {
+    pub name: String,
+    pub key: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -173,7 +242,7 @@ pub struct SkillsConfig {
     pub auto_load: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub default_model: Option<String>,
@@ -181,8 +250,14 @@ pub struct Config {
     pub permission_rules: Vec<PermissionRule>,
     pub language: Language,
     pub theme: Theme,
+    pub thinking: Option<String>,
     pub context_windows: HashMap<String, u32>,
+    pub learned_context_windows: HashMap<String, u32>,
     pub compaction: CompactionConfig,
+    pub fallback: Vec<FallbackTarget>,
+    pub retry: RetryConfig,
+    pub proxy: Option<String>,
+    pub request_log: RequestLogConfig,
     pub providers: HashMap<String, ProviderConfig>,
     pub mcp: McpConfig,
     pub skills: SkillsConfig,
@@ -198,6 +273,8 @@ impl Default for Config {
                 service: ProviderService::Anthropic,
                 base_url: ProviderService::Anthropic.default_base_url().to_string(),
                 enabled: true,
+                headers: HashMap::new(),
+                proxy: None,
                 models: Vec::new(),
             },
         );
@@ -208,6 +285,8 @@ impl Default for Config {
                 service: ProviderService::Gemini,
                 base_url: ProviderService::Gemini.default_base_url().to_string(),
                 enabled: true,
+                headers: HashMap::new(),
+                proxy: None,
                 models: Vec::new(),
             },
         );
@@ -218,6 +297,8 @@ impl Default for Config {
                 service: ProviderService::OpenRouter,
                 base_url: ProviderService::OpenRouter.default_base_url().to_string(),
                 enabled: true,
+                headers: HashMap::new(),
+                proxy: None,
                 models: Vec::new(),
             },
         );
@@ -230,6 +311,8 @@ impl Default for Config {
                     .default_base_url()
                     .to_string(),
                 enabled: true,
+                headers: HashMap::new(),
+                proxy: None,
                 models: Vec::new(),
             },
         );
@@ -239,8 +322,14 @@ impl Default for Config {
             permission_rules: Vec::new(),
             language: Language::En,
             theme: Theme::Dark,
+            thinking: None,
             context_windows: HashMap::new(),
+            learned_context_windows: HashMap::new(),
             compaction: CompactionConfig::default(),
+            fallback: Vec::new(),
+            retry: RetryConfig::default(),
+            proxy: None,
+            request_log: RequestLogConfig::default(),
             providers,
             mcp: McpConfig::default(),
             skills: SkillsConfig::default(),
@@ -249,18 +338,101 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn context_window(&self, model: &str) -> u32 {
+    pub fn model_entry(&self, model: &str) -> Option<&ModelConfig> {
+        for provider in self.providers.values() {
+            if let Some(entry) = provider.models.iter().find(|entry| entry.id == model) {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
+    pub fn context_window_with(&self, model: &str, catalog_window: Option<u32>) -> u32 {
         if let Some(tokens) = self.context_windows.get(model) {
             return *tokens;
         }
-        for provider in self.providers.values() {
-            if let Some(entry) = provider.models.iter().find(|entry| entry.id == model)
-                && let Some(tokens) = entry.context_window
-            {
-                return tokens;
+        if let Some(tokens) = self.learned_context_windows.get(model) {
+            return *tokens;
+        }
+        if let Some(tokens) = self
+            .model_entry(model)
+            .and_then(|entry| entry.context_window)
+        {
+            return tokens;
+        }
+        catalog_window.unwrap_or(DEFAULT_CONTEXT_WINDOW)
+    }
+
+    pub fn context_window(&self, model: &str) -> u32 {
+        self.context_window_with(model, None)
+    }
+
+    pub fn thinking_for(&self, provider_id: &str, model: &str) -> Option<String> {
+        self.providers
+            .get(provider_id)
+            .and_then(|provider| provider.models.iter().find(|entry| entry.id == model))
+            .and_then(|entry| entry.thinking.clone())
+            .or_else(|| self.thinking.clone())
+    }
+
+    pub fn model_prices(&self, model: &str) -> Option<(f64, f64)> {
+        let entry = self.model_entry(model)?;
+        match (entry.input_price, entry.output_price) {
+            (Some(input), Some(output)) => Some((input, output)),
+            _ => None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.fallback.len() > 4 {
+            return Err("fallback accepts at most 4 targets".into());
+        }
+        for target in &self.fallback {
+            if target.provider.trim().is_empty() || target.model.trim().is_empty() {
+                return Err("fallback targets need provider and model".into());
+            }
+            let Some(provider) = self.providers.get(&target.provider) else {
+                return Err(format!(
+                    "fallback provider `{}` is not configured",
+                    target.provider
+                ));
+            };
+            if !provider.enabled {
+                return Err(format!(
+                    "fallback provider `{}` is disabled",
+                    target.provider
+                ));
             }
         }
-        DEFAULT_CONTEXT_WINDOW
+        if self.retry.max_retries > 5 {
+            return Err("retry.maxRetries must be between 0 and 5".into());
+        }
+        if self.retry.stream_stall_timeout_ms == 0 {
+            return Err("retry.streamStallTimeoutMs must be positive".into());
+        }
+        if self.request_log.max_entries == 0 {
+            return Err("requestLog.maxEntries must be positive".into());
+        }
+        if let Some(level) = &self.thinking {
+            validate_thinking(level)?;
+        }
+        for provider in self.providers.values() {
+            for model in &provider.models {
+                if let Some(level) = &model.thinking {
+                    validate_thinking(level)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_thinking(level: &str) -> Result<(), String> {
+    match level {
+        "off" | "low" | "medium" | "high" => Ok(()),
+        other => Err(format!(
+            "thinking level `{other}` must be off, low, medium or high"
+        )),
     }
 }
 
@@ -268,6 +440,8 @@ impl Config {
 pub struct Credentials {
     #[serde(default)]
     pub keys: HashMap<String, String>,
+    #[serde(default)]
+    pub pools: HashMap<String, Vec<NamedKey>>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,8 +465,10 @@ pub fn load(data_dir: &Path) -> Result<Loaded, ConfigError> {
     let config = if config_file.exists() {
         let text = fs::read_to_string(&config_file)?;
         let cleaned = jsonc::strip(&text);
-        serde_json::from_str::<Config>(&cleaned)
-            .map_err(|err| ConfigError::Parse(err.to_string()))?
+        let parsed = serde_json::from_str::<Config>(&cleaned)
+            .map_err(|err| ConfigError::Parse(err.to_string()))?;
+        parsed.validate().map_err(ConfigError::Parse)?;
+        parsed
     } else {
         Config::default()
     };
@@ -340,6 +516,10 @@ pub struct ResolvedModel {
     pub model: String,
     pub base_url: String,
     pub api_key: Option<String>,
+    pub api_keys: Vec<String>,
+    pub headers: HashMap<String, String>,
+    pub proxy: Option<String>,
+    pub thinking: Option<String>,
 }
 
 /// Looks up the provider-specific API key from the environment, then the
@@ -426,11 +606,31 @@ pub fn resolve_model_with_env(
     let service = provider
         .map(|p| p.service)
         .unwrap_or(ProviderService::OpenAiCompatible);
+    let mut api_keys: Vec<String> = Vec::new();
+    if let Some(key) = &api_key {
+        api_keys.push(key.clone());
+    }
+    if let Some(pool) = credentials.pools.get(&provider_id) {
+        for entry in pool {
+            if entry.enabled && !entry.key.is_empty() && !api_keys.contains(&entry.key) {
+                api_keys.push(entry.key.clone());
+            }
+        }
+    }
+    let headers = provider.map(|p| p.headers.clone()).unwrap_or_default();
+    let proxy = provider
+        .and_then(|p| p.proxy.clone())
+        .or_else(|| config.proxy.clone());
+    let thinking = config.thinking_for(&provider_id, &model);
     Some(ResolvedModel {
         provider_id,
         service,
         model,
         base_url,
         api_key,
+        api_keys,
+        headers,
+        proxy,
+        thinking,
     })
 }

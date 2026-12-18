@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use apatracode_config::{PermissionEffect, PermissionPreset};
 use apatracode_mcp::McpManager;
@@ -63,6 +64,65 @@ pub struct CompactionInfo {
     pub tokens_after: u32,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub cost_usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionCost {
+    pub context_tokens: u32,
+    pub context_window: u32,
+    pub messages: usize,
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    pub cached_tokens: u32,
+    pub cost_usd: Option<f64>,
+    pub tools_tokens: u32,
+    pub summary_tokens: u32,
+    pub estimated: bool,
+}
+
+#[derive(Default)]
+struct AttemptResult {
+    text: String,
+    tool_calls: Vec<ToolCall>,
+    usage: Option<(u32, u32, u32)>,
+    error: Option<String>,
+    cancelled: bool,
+    emitted_any: bool,
+}
+
+#[derive(Clone)]
+struct AttemptTarget {
+    provider_id: String,
+    model: String,
+    provider: Arc<dyn Provider>,
+}
+
+struct AttemptInput<'a> {
+    messages: &'a [Message],
+    tools: &'a [ToolSchema],
+    events: &'a UnboundedSender<TurnEvent>,
+    cancel: &'a CancellationToken,
+}
+
+struct ProviderLog<'a> {
+    session_id: &'a str,
+    turn_id: &'a str,
+    provider_id: &'a str,
+    model: &'a str,
+    action: &'a str,
+    attempt: usize,
+    duration_ms: u64,
+    error: Option<&'a str>,
+    messages: &'a [Message],
+    tools: &'a [ToolSchema],
+}
+
 #[async_trait::async_trait]
 pub trait Approver: Send + Sync {
     async fn approve(&self, request: ApprovalRequest) -> ApprovalDecision;
@@ -91,6 +151,7 @@ pub struct Engine {
     permissions: HashMap<String, PermissionPreset>,
     mcp: Arc<McpManager>,
     autocompact: HashMap<String, Option<u32>>,
+    usage: HashMap<String, SessionUsage>,
 }
 
 struct CallContext<'a> {
@@ -122,6 +183,7 @@ impl Engine {
             permissions: HashMap::new(),
             mcp,
             autocompact: HashMap::new(),
+            usage: HashMap::new(),
         }
     }
 
@@ -311,17 +373,71 @@ impl Engine {
         self.autocompact.get(session_id).copied().flatten()
     }
 
-    /// Estimated context usage for the session (no billed usage tracking yet).
-    pub fn session_cost(&self, session_id: &str) -> Result<(u32, u32, usize), EngineError> {
+    /// Context breakdown and recorded or estimated provider usage.
+    pub fn session_cost(&self, session_id: &str) -> Result<SessionCost, EngineError> {
         let session = self
             .sessions
             .get(session_id)
             .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
-        Ok((
-            estimate_tokens(&session.messages),
-            self.config.config.context_window(&self.model),
-            session.messages.len(),
-        ))
+        let context_tokens = estimate_tokens(&session.messages);
+        let summary_tokens = session
+            .messages
+            .first()
+            .filter(|message| {
+                message
+                    .content
+                    .starts_with("[Summary of earlier conversation]")
+            })
+            .map(message_tokens)
+            .unwrap_or(0);
+        let tools_chars: usize = self
+            .tools
+            .specs()
+            .iter()
+            .map(|spec| {
+                serde_json::to_string(&serde_json::json!({
+                    "name": spec.id,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                }))
+                .map(|text| text.chars().count())
+                .unwrap_or(0)
+            })
+            .sum();
+        let usage = self.usage.get(session_id).cloned().unwrap_or_default();
+        Ok(SessionCost {
+            context_tokens,
+            context_window: self.effective_context_window(&self.model),
+            messages: session.messages.len(),
+            input_tokens: usage.input_tokens.min(u32::MAX as u64) as u32,
+            output_tokens: usage.output_tokens.min(u32::MAX as u64) as u32,
+            cached_tokens: usage.cached_tokens.min(u32::MAX as u64) as u32,
+            cost_usd: (usage.cost_usd > 0.0).then_some(usage.cost_usd),
+            tools_tokens: (tools_chars / 4) as u32,
+            summary_tokens,
+            estimated: true,
+        })
+    }
+
+    fn effective_context_window(&self, model: &str) -> u32 {
+        let base = self.config.config.context_window(model);
+        self.config
+            .config
+            .learned_context_windows
+            .get(model)
+            .copied()
+            .map_or(base, |learned| base.min(learned))
+    }
+
+    fn learn_context_limit(&mut self, model: &str, limit: u32) {
+        let entry = self
+            .config
+            .config
+            .learned_context_windows
+            .entry(model.to_string())
+            .or_insert(limit);
+        *entry = (*entry).min(limit);
+        let _ = self.config.persist();
     }
 
     /// Runs compaction on demand for a session.
@@ -330,7 +446,7 @@ impl Engine {
             .sessions
             .remove(session_id)
             .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
-        let result = self.compact_session_data(&mut session).await;
+        let result = self.compact_session_data(&mut session, None).await;
         self.sessions.insert(session.id.clone(), session);
         result
     }
@@ -338,11 +454,13 @@ impl Engine {
     async fn compact_session_data(
         &self,
         session: &mut Session,
+        keep_override: Option<usize>,
     ) -> Result<CompactionInfo, EngineError> {
         let messages = session.messages.clone();
         let tokens_before = estimate_tokens(&messages);
         let summary = self.summarize_messages(&messages).await?;
-        let keep_tokens = self.config.config.compaction.keep_tokens as usize;
+        let keep_tokens =
+            keep_override.unwrap_or(self.config.config.compaction.keep_tokens as usize);
         let mut tail = Vec::new();
         let mut tail_tokens = 0usize;
         for message in messages.iter().rev() {
@@ -410,6 +528,102 @@ impl Engine {
         } else {
             summary.to_string()
         })
+    }
+
+    fn candidate_targets(&self) -> Vec<AttemptTarget> {
+        let primary_id = self
+            .config
+            .config
+            .default_model
+            .as_deref()
+            .and_then(|value| value.split_once(':'))
+            .map(|(provider, _)| provider.to_string())
+            .unwrap_or_else(|| "primary".to_string());
+        let mut targets = vec![AttemptTarget {
+            provider_id: primary_id,
+            model: self.model.clone(),
+            provider: self.provider.clone(),
+        }];
+        for target in &self.config.config.fallback {
+            if let Some(resolved) = self.config.resolved_for(&target.provider, &target.model)
+                && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
+            {
+                targets.push(AttemptTarget {
+                    provider_id: target.provider.clone(),
+                    model: target.model.clone(),
+                    provider,
+                });
+            }
+        }
+        targets
+    }
+
+    async fn stream_attempt(
+        &self,
+        target: &AttemptTarget,
+        input: &AttemptInput<'_>,
+    ) -> AttemptResult {
+        let request = ProviderRequest {
+            model: target.model.clone(),
+            messages: input.messages.to_vec(),
+            tools: input.tools.to_vec(),
+        };
+        let events = input.events;
+        let cancel = input.cancel;
+        let mut stream = target.provider.stream(request);
+        let stall_ms = self.config.config.retry.stream_stall_timeout_ms.max(1);
+        let mut result = AttemptResult::default();
+        loop {
+            let next = tokio::select! {
+                _ = cancel.cancelled() => {
+                    result.cancelled = true;
+                    break;
+                }
+                item = tokio::time::timeout(Duration::from_millis(stall_ms), stream.next()) => item,
+            };
+            match next {
+                Err(_) => {
+                    result.error = Some(format!("provider stream stalled after {stall_ms} ms"));
+                    break;
+                }
+                Ok(None) => break,
+                Ok(Some(Ok(ProviderEvent::TextDelta(text)))) => {
+                    result.text.push_str(&text);
+                    result.emitted_any = true;
+                    let _ = events.send(TurnEvent::TextDelta { text });
+                }
+                Ok(Some(Ok(ProviderEvent::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                }))) => {
+                    result.emitted_any = true;
+                    let _ = events.send(TurnEvent::ToolCall {
+                        call_id: id.clone(),
+                        tool: name.clone(),
+                        arguments: arguments.clone(),
+                    });
+                    result.tool_calls.push(ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    });
+                }
+                Ok(Some(Ok(ProviderEvent::Usage {
+                    input_tokens,
+                    output_tokens,
+                    cached_tokens,
+                }))) => {
+                    result.usage = Some((input_tokens, output_tokens, cached_tokens));
+                }
+                Ok(Some(Ok(ProviderEvent::Finished { .. }))) => break,
+                Ok(Some(Err(error))) => {
+                    result.error = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+        result
     }
 
     fn permission_rule(&self, risk: Risk, resource: &str) -> Option<PermissionEffect> {
@@ -544,8 +758,8 @@ impl Engine {
             return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
         }
 
-        let mut context_retry_used = false;
-        for _ in 0..MAX_STEPS {
+        let mut context_retries = 0u8;
+        'steps: for _ in 0..MAX_STEPS {
             if cancel.is_cancelled() {
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
             }
@@ -562,7 +776,7 @@ impl Engine {
                     parameters: spec.parameters,
                 })
                 .collect();
-            let window = self.config.config.context_window(&self.model) as usize;
+            let window = self.effective_context_window(&self.model) as usize;
             let trigger_percent = self.config.config.compaction.trigger_percent as usize;
             let estimate = estimate_tokens(&session.messages) as usize;
             let auto_trigger = match self.autocompact(&session_id) {
@@ -574,83 +788,197 @@ impl Engine {
                 }
             };
             if auto_trigger {
-                let info = self.compact_session_data(session).await?;
+                let info = self.compact_session_data(session, None).await?;
                 let _ = events.send(TurnEvent::ContextCompacted {
                     summary: info.summary,
                     tokens_before: info.tokens_before,
                     tokens_after: info.tokens_after,
                 });
             }
-            let request = ProviderRequest {
-                model: self.model.clone(),
-                messages: session.messages.clone(),
-                tools,
-            };
-            let mut stream = self.provider.stream(request);
-            let mut assistant_text = String::new();
-            let mut tool_calls: Vec<ToolCall> = Vec::new();
-            let mut provider_failed = false;
-            let mut provider_error = String::new();
-            let mut cancelled = false;
+            let candidates = self.candidate_targets();
+            let retry_cfg = self.config.config.retry.clone();
+            let max_retries = retry_cfg.max_retries.min(5) as usize;
+            let mut success: Option<(AttemptResult, AttemptTarget)> = None;
+            let mut cancelled_attempt: Option<AttemptResult> = None;
+            let mut context_error: Option<(String, Option<u32>)> = None;
 
-            loop {
-                tokio::select! {
-                    _ = cancel.cancelled() => {
-                        cancelled = true;
+            'candidates: for (index, target) in candidates.iter().enumerate() {
+                let mut attempt_no = 0usize;
+                loop {
+                    attempt_no += 1;
+                    let started = Instant::now();
+                    let result = self
+                        .stream_attempt(
+                            target,
+                            &AttemptInput {
+                                messages: &session.messages,
+                                tools: &tools,
+                                events,
+                                cancel,
+                            },
+                        )
+                        .await;
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    let action = if result.cancelled {
+                        "cancelled"
+                    } else if result.error.is_none() {
+                        "request"
+                    } else {
+                        "error"
+                    };
+                    write_provider_log(
+                        &self.config,
+                        ProviderLog {
+                            session_id: &session_id,
+                            turn_id: &turn_id,
+                            provider_id: &target.provider_id,
+                            model: &target.model,
+                            action,
+                            attempt: attempt_no,
+                            duration_ms,
+                            error: result.error.as_deref(),
+                            messages: &session.messages,
+                            tools: &tools,
+                        },
+                    );
+                    if result.cancelled {
+                        cancelled_attempt = Some(result);
+                        break 'candidates;
+                    }
+                    if result.error.is_none() {
+                        success = Some((result, target.clone()));
+                        break 'candidates;
+                    }
+                    let error = result.error.clone().unwrap_or_default();
+                    if result.emitted_any {
+                        // A partial streamed response is never retried or replayed.
+                        break 'candidates;
+                    }
+                    let kind = apatracode_providers::fallback::classify_text(&error);
+                    if kind == apatracode_providers::fallback::FailureKind::ContextTooLong {
+                        let limit = apatracode_providers::fallback::parse_context_limit(&error);
+                        context_error = Some((error, limit));
+                        break 'candidates;
+                    }
+                    let retryable = apatracode_providers::fallback::is_retryable(kind);
+                    if retryable && attempt_no <= max_retries {
+                        write_provider_log(
+                            &self.config,
+                            ProviderLog {
+                                session_id: &session_id,
+                                turn_id: &turn_id,
+                                provider_id: &target.provider_id,
+                                model: &target.model,
+                                action: "retry",
+                                attempt: attempt_no,
+                                duration_ms,
+                                error: Some(&error),
+                                messages: &session.messages,
+                                tools: &tools,
+                            },
+                        );
+                        let shift = attempt_no.saturating_sub(1).min(6) as u32;
+                        let delay = retry_cfg.base_delay_ms.saturating_mul(1u64 << shift);
+                        let sleep = tokio::time::sleep(Duration::from_millis(delay));
+                        tokio::select! {
+                            _ = cancel.cancelled() => {
+                                cancelled_attempt = Some(AttemptResult {
+                                    cancelled: true,
+                                    ..AttemptResult::default()
+                                });
+                                break 'candidates;
+                            }
+                            _ = sleep => {}
+                        }
+                        continue;
+                    }
+                    if index + 1 < candidates.len() {
+                        let next = &candidates[index + 1];
+                        let from = format!("{}:{}", target.provider_id, target.model);
+                        let to = format!("{}:{}", next.provider_id, next.model);
+                        write_provider_log(
+                            &self.config,
+                            ProviderLog {
+                                session_id: &session_id,
+                                turn_id: &turn_id,
+                                provider_id: &target.provider_id,
+                                model: &target.model,
+                                action: "fallback",
+                                attempt: attempt_no,
+                                duration_ms,
+                                error: Some(&error),
+                                messages: &session.messages,
+                                tools: &tools,
+                            },
+                        );
+                        let _ = events.send(TurnEvent::ModelFallback {
+                            from,
+                            to,
+                            reason: error,
+                        });
                         break;
                     }
-                    item = stream.next() => {
-                        match item {
-                            None => break,
-                            Some(Ok(ProviderEvent::TextDelta(text))) => {
-                                assistant_text.push_str(&text);
-                                let _ = events.send(TurnEvent::TextDelta { text });
-                            }
-                            Some(Ok(ProviderEvent::ToolCall { id, name, arguments })) => {
-                                let _ = events.send(TurnEvent::ToolCall {
-                                    call_id: id.clone(),
-                                    tool: name.clone(),
-                                    arguments: arguments.clone(),
-                                });
-                                tool_calls.push(ToolCall { id, name, arguments });
-                            }
-                            Some(Ok(ProviderEvent::Finished { .. })) => break,
-                            Some(Err(error)) => {
-                                provider_error = error.to_string();
-                                provider_failed = true;
-                                break;
-                            }
-                        }
-                    }
+                    break 'candidates;
                 }
             }
 
-            if cancelled {
-                if !assistant_text.is_empty() {
-                    let partial = Message::assistant(assistant_text);
+            if let Some(result) = cancelled_attempt {
+                if !result.text.is_empty() {
+                    let partial = Message::assistant(result.text);
                     session.messages.push(partial.clone());
                     self.persist(&session_id, &partial)?;
                 }
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
             }
 
-            if provider_failed {
-                let lower = provider_error.to_ascii_lowercase();
-                let context_error = ["context", "too long", "maximum", "length", "token limit"]
-                    .iter()
-                    .any(|needle| lower.contains(needle));
-                if !context_retry_used && context_error {
-                    context_retry_used = true;
-                    let info = self.compact_session_data(session).await?;
+            if let Some((_error, limit)) = context_error {
+                if context_retries < 2 {
+                    context_retries += 1;
+                    if let Some(limit) = limit {
+                        let model = self.model.clone();
+                        self.learn_context_limit(&model, limit);
+                    }
+                    let keep_override = limit.map(|limit| ((limit as usize) / 4).max(100));
+                    let info = self.compact_session_data(session, keep_override).await?;
                     let _ = events.send(TurnEvent::ContextCompacted {
                         summary: info.summary,
                         tokens_before: info.tokens_before,
                         tokens_after: info.tokens_after,
                     });
-                    continue;
+                    continue 'steps;
                 }
-                return self.end_turn(&session_id, &turn_id, TurnEnd::Error, events);
             }
+
+            let Some((result, target)) = success else {
+                return self.end_turn(&session_id, &turn_id, TurnEnd::Error, events);
+            };
+            let assistant_text = result.text;
+            let tool_calls = result.tool_calls;
+            let estimated_input = estimate_request_tokens(&session.messages, &tools);
+            let estimated_output = (assistant_text.chars().count() / 4).max(1) as u32;
+            let (input_tokens, output_tokens, cached_tokens) = match result.usage {
+                Some((input, output, cached)) => (input, output, cached),
+                None => (estimated_input, estimated_output, 0),
+            };
+            let cost = calculate_cost(
+                &self.config.config,
+                &target.model,
+                input_tokens,
+                output_tokens,
+            );
+            let usage = self.usage.entry(session_id.clone()).or_default();
+            usage.input_tokens += input_tokens as u64;
+            usage.output_tokens += output_tokens as u64;
+            usage.cached_tokens += cached_tokens as u64;
+            if let Some(cost) = cost {
+                usage.cost_usd += cost;
+            }
+            let _ = events.send(TurnEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cached_tokens,
+                cost,
+            });
 
             if tool_calls.is_empty() {
                 if !assistant_text.is_empty() {
@@ -767,4 +1095,70 @@ fn glob_match(text: &str, pattern: &str) -> bool {
         pi += 1;
     }
     pi == pattern.len()
+}
+
+fn write_provider_log(state: &ConfigState, record: ProviderLog<'_>) {
+    let config = &state.config.request_log;
+    if !config.enabled || config.paused || !config.keep_on_device {
+        return;
+    }
+    let Some(data_dir) = state.data_dir() else {
+        return;
+    };
+    let mut entry = serde_json::json!({
+        "session_id": record.session_id,
+        "turn_id": record.turn_id,
+        "provider_id": record.provider_id,
+        "model": record.model,
+        "action": record.action,
+        "attempt": record.attempt,
+        "duration_ms": record.duration_ms,
+    });
+    if let Some(error) = record.error {
+        entry["error"] = serde_json::Value::String(error.to_string());
+    }
+    if config.include_bodies {
+        let tools: Vec<serde_json::Value> = record
+            .tools
+            .iter()
+            .map(|tool| {
+                serde_json::json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                })
+            })
+            .collect();
+        entry["body"] = serde_json::json!({
+            "messages": record.messages,
+            "tools": tools,
+        });
+    }
+    let secrets = state.secrets();
+    apatracode_providers::debug_log::append_entry(&data_dir, config, entry, &secrets);
+}
+
+fn estimate_request_tokens(messages: &[Message], tools: &[ToolSchema]) -> u32 {
+    let tool_chars: usize = tools
+        .iter()
+        .map(|tool| {
+            tool.name.chars().count()
+                + tool.description.chars().count()
+                + tool.parameters.to_string().chars().count()
+        })
+        .sum();
+    estimate_tokens(messages) + (tool_chars / 4) as u32
+}
+
+fn calculate_cost(
+    config: &apatracode_config::Config,
+    model: &str,
+    input_tokens: u32,
+    output_tokens: u32,
+) -> Option<f64> {
+    let (input_price, output_price) = config.model_prices(model)?;
+    Some(
+        input_tokens as f64 / 1_000_000.0 * input_price
+            + output_tokens as f64 / 1_000_000.0 * output_price,
+    )
 }

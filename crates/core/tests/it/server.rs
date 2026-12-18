@@ -677,13 +677,18 @@ async fn config_get_hides_keys_and_config_set_persists() {
                 "defaultModel": "local:m1",
                 "permission": "guard",
                 "theme": "light",
+                "thinking": "medium",
+                "retry": {"maxRetries": 1, "baseDelayMs": 2, "streamStallTimeoutMs": 1000},
+                "requestLog": {"enabled": true, "includeBodies": true, "keepOnDevice": true, "paused": false, "maxEntries": 20},
+                "fallback": [{"provider": "local", "model": "m2"}],
                 "providers": {
                     "local": {
                         "name": "Local",
                         "service": "openai-compatible",
                         "baseUrl": "http://127.0.0.1:1/v1",
                         "models": [],
-                        "apiKey": "sk-secret"
+                        "apiKey": "sk-secret",
+                        "apiKeys": [{"name": "backup", "key": "sk-pool", "enabled": true}]
                     }
                 }
             }
@@ -703,7 +708,12 @@ async fn config_get_hides_keys_and_config_set_persists() {
     assert_eq!(loaded.config.default_model.as_deref(), Some("local:m1"));
     assert_eq!(loaded.config.permission, PermissionPreset::Guard);
     assert_eq!(loaded.config.theme, apatracode_config::Theme::Light);
+    assert_eq!(loaded.config.thinking.as_deref(), Some("medium"));
+    assert_eq!(loaded.config.retry.max_retries, 1);
+    assert_eq!(loaded.config.fallback[0].model, "m2");
+    assert!(loaded.config.request_log.enabled);
     assert_eq!(loaded.credentials.keys["local"], "sk-secret");
+    assert_eq!(loaded.credentials.pools["local"][0].key, "sk-pool");
 }
 
 #[tokio::test]
@@ -743,6 +753,8 @@ async fn provider_test_and_models_against_fake_endpoint() {
             service: apatracode_config::ProviderService::OpenAiCompatible,
             base_url: format!("http://{addr}"),
             enabled: true,
+            headers: std::collections::HashMap::new(),
+            proxy: None,
             models: Vec::new(),
         },
     );
@@ -804,6 +816,8 @@ async fn provider_test_reports_failure_message() {
             service: apatracode_config::ProviderService::OpenAiCompatible,
             base_url: format!("http://{addr}"),
             enabled: true,
+            headers: std::collections::HashMap::new(),
+            proxy: None,
             models: Vec::new(),
         },
     );
@@ -1184,4 +1198,186 @@ async fn doctor_cost_autocompact_and_init_agents_rpc() {
     let response = read_value(&mut r).await;
     assert_eq!(response["result"]["created"], false, "{response}");
     assert_eq!(response["result"]["existed"], true, "{response}");
+}
+
+#[tokio::test]
+async fn provider_models_details_and_key_name_redaction() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            let read = sock.read(&mut chunk).await.unwrap_or(0);
+            buf.extend_from_slice(&chunk[..read]);
+            let request = String::from_utf8_lossy(&buf);
+            let response = if request.starts_with("GET") {
+                let body = "{\"data\":[{\"id\":\"m1\",\"context_length\":64000,\"supported_parameters\":[\"reasoning\"],\"pricing\":{\"prompt\":\"0.000001\",\"completion\":\"0.000002\"}}]}";
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                let body = "{\"error\":\"rejected sk-key-one\"}";
+                format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            let _ = sock.write_all(response.as_bytes()).await;
+        }
+    });
+    let dir = temp_dir("rpc-provider-keys");
+    let mut state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.providers.insert(
+        "local".into(),
+        apatracode_config::ProviderConfig {
+            name: "Local".into(),
+            service: apatracode_config::ProviderService::OpenAiCompatible,
+            base_url: format!("http://{addr}"),
+            enabled: true,
+            headers: std::collections::HashMap::new(),
+            proxy: None,
+            models: Vec::new(),
+        },
+    );
+    state.credentials.pools.insert(
+        "local".into(),
+        vec![apatracode_config::NamedKey {
+            name: "primary".into(),
+            key: "sk-key-one".into(),
+            enabled: true,
+        }],
+    );
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "provider/models", "params": {"providerId": "local"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["models"][0], "m1", "{response}");
+    assert_eq!(
+        response["result"]["details"][0]["context_window"], 64000,
+        "{response}"
+    );
+    assert_eq!(
+        response["result"]["details"][0]["reasoning"], true,
+        "{response}"
+    );
+    assert_eq!(
+        response["result"]["details"][0]["input_price"], 1.0,
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "provider/test", "params": {"providerId": "local", "model": "m1", "keyName": "primary"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["ok"], false, "{response}");
+    let error = response["result"]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("***"), "{error}");
+    assert!(!error.contains("sk-key-one"), "{error}");
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "provider/test", "params": {"providerId": "local", "model": "m1", "keyName": "missing"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["result"]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("unknown key"),
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn log_rpc_get_export_and_clear() {
+    let dir = temp_dir("rpc-log");
+    let state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+
+    let log_config = apatracode_config::RequestLogConfig {
+        enabled: true,
+        include_bodies: false,
+        keep_on_device: true,
+        paused: false,
+        max_entries: 10,
+    };
+    apatracode_providers::debug_log::append_entry(
+        &dir,
+        &log_config,
+        json!({"provider_id": "openai", "model": "m", "action": "request", "attempt": 1}),
+        &["secret".to_string()],
+    );
+
+    send(&mut w, json!({"id": 2, "method": "log/get", "params": {}})).await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["entries"][0]["action"], "request",
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "log/export", "params": {}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["result"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("\"action\": \"request\""),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "log/clear", "params": {}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["cleared"], true, "{response}");
+    send(&mut w, json!({"id": 5, "method": "log/get", "params": {}})).await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["entries"].as_array().unwrap().len(),
+        0,
+        "{response}"
+    );
 }

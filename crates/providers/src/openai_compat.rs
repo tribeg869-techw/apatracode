@@ -4,25 +4,46 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use crate::{
-    Message, Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream, Role,
-    StopReason,
+    HttpOptions, KeyRing, Message, Provider, ProviderError, ProviderEvent, ProviderRequest,
+    ProviderStream, Role, StopReason,
 };
 
 #[derive(Clone)]
 pub struct OpenAiCompat {
     client: reqwest::Client,
     base_url: String,
-    api_key: Option<String>,
+    keys: KeyRing,
     model: String,
+    options: HttpOptions,
+    openrouter: bool,
 }
 
 impl OpenAiCompat {
     pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {
-        Self {
-            client: reqwest::Client::new(),
-            base_url: base_url.trim_end_matches('/').to_string(),
-            api_key,
+        Self::with_options(
+            base_url,
+            KeyRing::new(api_key.into_iter().collect()),
             model,
+            HttpOptions::default(),
+            false,
+        )
+    }
+
+    pub fn with_options(
+        base_url: String,
+        keys: KeyRing,
+        model: String,
+        options: HttpOptions,
+        openrouter: bool,
+    ) -> Self {
+        let client = crate::build_client(options.proxy.as_deref());
+        Self {
+            client,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            keys,
+            model,
+            options,
+            openrouter,
         }
     }
 
@@ -31,6 +52,7 @@ impl OpenAiCompat {
         let mut body = json!({
             "model": if request.model.is_empty() { self.model.clone() } else { request.model.clone() },
             "stream": true,
+            "stream_options": { "include_usage": true },
             "messages": messages,
         });
         if !request.tools.is_empty() {
@@ -49,6 +71,16 @@ impl OpenAiCompat {
                 })
                 .collect();
             body["tools"] = Value::Array(tools);
+        }
+        if let Some(level) = self.options.thinking.as_deref()
+            && !level.is_empty()
+            && level != "off"
+        {
+            if self.openrouter {
+                body["reasoning"] = json!({ "effort": level });
+            } else {
+                body["reasoning_effort"] = json!(level);
+            }
         }
         body
     }
@@ -90,12 +122,13 @@ impl Provider for OpenAiCompat {
     fn stream(&self, request: ProviderRequest) -> ProviderStream {
         let client = self.client.clone();
         let url = format!("{}/chat/completions", self.base_url);
-        let api_key = self.api_key.clone();
+        let keys = self.keys.clone();
+        let options = self.options.clone();
         let body = self.body(&request);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
 
         tokio::spawn(async move {
-            if let Err(err) = run(client, url, api_key, body, &tx).await {
+            if let Err(err) = run(client, url, keys, options, body, &tx).await {
                 let _ = tx.send(Err(err));
             }
         });
@@ -106,39 +139,75 @@ impl Provider for OpenAiCompat {
     }
 }
 
+fn emit_usage(
+    json: &Value,
+    tx: &tokio::sync::mpsc::UnboundedSender<Result<ProviderEvent, ProviderError>>,
+) {
+    let usage = &json["usage"];
+    if !usage.is_object() {
+        return;
+    }
+    let input_tokens = usage["prompt_tokens"].as_u64().unwrap_or(0) as u32;
+    let output_tokens = usage["completion_tokens"].as_u64().unwrap_or(0) as u32;
+    let cached_tokens = usage["prompt_tokens_details"]["cached_tokens"]
+        .as_u64()
+        .unwrap_or(0) as u32;
+    if input_tokens > 0 || output_tokens > 0 {
+        let _ = tx.send(Ok(ProviderEvent::Usage {
+            input_tokens,
+            output_tokens,
+            cached_tokens,
+        }));
+    }
+}
+
 async fn run(
     client: reqwest::Client,
     url: String,
-    api_key: Option<String>,
+    keys: KeyRing,
+    options: HttpOptions,
     body: Value,
     tx: &tokio::sync::mpsc::UnboundedSender<Result<ProviderEvent, ProviderError>>,
 ) -> Result<(), ProviderError> {
-    let mut builder = client.post(&url).json(&body);
-    if let Some(key) = &api_key {
-        builder = builder.bearer_auth(key);
-    }
-    let response = builder
-        .send()
-        .await
-        .map_err(|e| ProviderError::Http(e.to_string()))?;
-    let status = response.status();
-    if !status.is_success() {
-        let text = response.text().await.unwrap_or_default();
-        return Err(ProviderError::Http(format!(
-            "{status}: {}",
-            text.chars().take(300).collect::<String>()
-        )));
-    }
+    let max_attempts = keys.len().max(1);
+    let mut attempts = 0usize;
+    let response = loop {
+        attempts += 1;
+        let key = keys.current();
+        let mut builder = client.post(&url).json(&body);
+        if let Some(key) = &key {
+            builder = builder.bearer_auth(key);
+        }
+        for (name, value) in &options.headers {
+            builder = builder.header(name, value);
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|e| ProviderError::Http(e.to_string()))?;
+        let status = response.status();
+        if matches!(status.as_u16(), 401 | 403 | 429) && attempts < max_attempts && keys.rotate() {
+            continue;
+        }
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            let redacted =
+                crate::redact_secrets(&text.chars().take(300).collect::<String>(), &keys.all());
+            return Err(ProviderError::Http(format!("{status}: {redacted}")));
+        }
+        break response;
+    };
 
     let mut acc = ToolAccumulator::default();
     let mut buffer: Vec<u8> = Vec::new();
-    let mut saw_end = false;
+    let mut stop: Option<StopReason> = None;
     let mut stream = response.bytes_stream();
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| ProviderError::Http(e.to_string()))?;
         buffer.extend_from_slice(&chunk);
 
+        let mut saw_end = false;
         while let Some(pos) = buffer.iter().position(|byte| *byte == b'\n') {
             let line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&line_bytes);
@@ -153,6 +222,7 @@ async fn run(
             }
             let json: Value = serde_json::from_str(payload)
                 .map_err(|e| ProviderError::Invalid(format!("bad SSE chunk: {e}")))?;
+            emit_usage(&json, tx);
             let choice = json["choices"].get(0).cloned().unwrap_or(Value::Null);
             let delta = &choice["delta"];
             if let Some(text) = delta["content"].as_str()
@@ -167,24 +237,27 @@ async fn run(
             }
             if let Some(reason) = choice["finish_reason"].as_str() {
                 flush_tools(&mut acc, tx);
-                let stop = match reason {
+                stop = Some(match reason {
                     "tool_calls" | "function_call" => StopReason::ToolCalls,
                     "length" => StopReason::MaxTokens,
                     _ => StopReason::EndTurn,
-                };
-                let _ = tx.send(Ok(ProviderEvent::Finished { stop }));
-                return Ok(());
+                });
             }
         }
         if saw_end {
             flush_tools(&mut acc, tx);
             let _ = tx.send(Ok(ProviderEvent::Finished {
-                stop: StopReason::EndTurn,
+                stop: stop.unwrap_or(StopReason::EndTurn),
             }));
             return Ok(());
         }
     }
 
+    if let Some(stop) = stop {
+        flush_tools(&mut acc, tx);
+        let _ = tx.send(Ok(ProviderEvent::Finished { stop }));
+        return Ok(());
+    }
     Err(ProviderError::Truncated)
 }
 

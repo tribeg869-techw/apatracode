@@ -3,8 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use apatracode_config::{
-    Config, ConfigError, Credentials, ProviderConfig, ProviderService, ResolvedModel, save_config,
-    save_credentials,
+    Config, ConfigError, Credentials, ProviderConfig, ResolvedModel, save_config, save_credentials,
 };
 use apatracode_providers::{Message, ProviderEvent, ProviderRequest};
 use serde_json::{Map, Value};
@@ -79,16 +78,45 @@ impl ConfigState {
                 .filter(|key| !key.is_empty())
                 .cloned()
         });
+        let mut api_keys: Vec<String> = Vec::new();
+        if let Some(key) = &api_key {
+            api_keys.push(key.clone());
+        }
+        if let Some(pool) = self.credentials.pools.get(provider_id) {
+            for entry in pool {
+                if entry.enabled && !entry.key.is_empty() && !api_keys.contains(&entry.key) {
+                    api_keys.push(entry.key.clone());
+                }
+            }
+        }
+        let headers = provider.headers.clone();
+        let proxy = provider.proxy.clone().or_else(|| self.config.proxy.clone());
+        let thinking = self.config.thinking_for(provider_id, model);
         Some(ResolvedModel {
             provider_id: provider_id.to_string(),
             service: provider.service,
             model: model.to_string(),
             base_url,
             api_key,
+            api_keys,
+            headers,
+            proxy,
+            thinking,
         })
     }
 
     pub fn apply_patch(&mut self, patch: &Value) -> Result<(), ConfigError> {
+        let original_config = self.config.clone();
+        let original_credentials = self.credentials.clone();
+        let result = self.apply_patch_inner(patch);
+        if result.is_err() {
+            self.config = original_config;
+            self.credentials = original_credentials;
+        }
+        result
+    }
+
+    fn apply_patch_inner(&mut self, patch: &Value) -> Result<(), ConfigError> {
         if let Some(value) = patch.get("defaultModel") {
             self.config.default_model = if value.is_null() {
                 None
@@ -108,6 +136,42 @@ impl ConfigState {
         if let Some(value) = patch.get("language") {
             self.config.language = serde_json::from_value(value.clone())
                 .map_err(|error| ConfigError::Parse(format!("language: {error}")))?;
+        }
+        if let Some(value) = patch.get("thinking") {
+            self.config.thinking = if value.is_null() {
+                None
+            } else {
+                Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| ConfigError::Parse("thinking must be a string".into()))?
+                        .to_string(),
+                )
+            };
+        }
+        if let Some(value) = patch.get("fallback") {
+            self.config.fallback = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("fallback: {error}")))?;
+        }
+        if let Some(value) = patch.get("retry") {
+            self.config.retry = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("retry: {error}")))?;
+        }
+        if let Some(value) = patch.get("proxy") {
+            self.config.proxy = if value.is_null() {
+                None
+            } else {
+                Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| ConfigError::Parse("proxy must be a string".into()))?
+                        .to_string(),
+                )
+            };
+        }
+        if let Some(value) = patch.get("requestLog") {
+            self.config.request_log = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("requestLog: {error}")))?;
         }
         if let Some(value) = patch.get("theme") {
             self.config.theme = serde_json::from_value(value.clone())
@@ -132,6 +196,7 @@ impl ConfigState {
                     .get("apiKey")
                     .and_then(Value::as_str)
                     .map(str::to_string);
+                let api_keys = value.get("apiKeys").cloned();
                 let provider: ProviderConfig = serde_json::from_value(value.clone())
                     .map_err(|error| ConfigError::Parse(format!("provider `{id}`: {error}")))?;
                 self.config.providers.insert(id.clone(), provider);
@@ -140,6 +205,17 @@ impl ConfigState {
                         self.credentials.keys.remove(id);
                     } else {
                         self.credentials.keys.insert(id.clone(), key);
+                    }
+                }
+                if let Some(keys) = api_keys {
+                    let parsed: Vec<apatracode_config::NamedKey> = serde_json::from_value(keys)
+                        .map_err(|error| {
+                            ConfigError::Parse(format!("provider `{id}` apiKeys: {error}"))
+                        })?;
+                    if parsed.is_empty() {
+                        self.credentials.pools.remove(id);
+                    } else {
+                        self.credentials.pools.insert(id.clone(), parsed);
                     }
                 }
             }
@@ -179,7 +255,35 @@ impl ConfigState {
                 self.config.mcp.servers.insert(name.clone(), server);
             }
         }
+        self.config.validate().map_err(ConfigError::Parse)?;
         self.persist()
+    }
+
+    /// All configured secrets (credentials, pools and provider env keys), for redaction.
+    pub fn secrets(&self) -> Vec<String> {
+        let mut secrets: Vec<String> = Vec::new();
+        let mut push = |value: &str| {
+            if !value.is_empty() && !secrets.iter().any(|existing| existing == value) {
+                secrets.push(value.to_string());
+            }
+        };
+        for key in self.credentials.keys.values() {
+            push(key);
+        }
+        for pool in self.credentials.pools.values() {
+            for entry in pool {
+                push(&entry.key);
+            }
+        }
+        for id in self.config.providers.keys() {
+            if let Some(key) = apatracode_config::env_api_key(id) {
+                push(&key);
+            }
+        }
+        if let Ok(key) = std::env::var("APATRACODE_API_KEY") {
+            push(&key);
+        }
+        secrets
     }
 
     pub fn persist(&self) -> Result<(), ConfigError> {
@@ -192,127 +296,67 @@ impl ConfigState {
     }
 }
 
-fn endpoint_models_url(service: ProviderService, base_url: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    match service {
-        ProviderService::Anthropic => {
-            if base.ends_with("/v1") {
-                format!("{base}/models")
-            } else {
-                format!("{base}/v1/models")
-            }
-        }
-        ProviderService::Gemini => {
-            if base.ends_with("/v1beta") {
-                format!("{base}/models")
-            } else {
-                format!("{base}/v1beta/models")
-            }
-        }
-        ProviderService::OpenRouter | ProviderService::OpenAiCompatible => {
-            format!("{base}/models")
-        }
-    }
-}
-
-async fn fetch_models(resolved: &ResolvedModel) -> Result<Vec<String>, String> {
-    let client = reqwest::Client::new();
-    let url = endpoint_models_url(resolved.service, &resolved.base_url);
-    let mut builder = client.get(&url);
-    match resolved.service {
-        ProviderService::Anthropic => {
-            builder = builder.header("anthropic-version", "2023-06-01");
-            if let Some(key) = &resolved.api_key {
-                builder = builder.header("x-api-key", key);
-            }
-        }
-        ProviderService::Gemini => {
-            if let Some(key) = &resolved.api_key {
-                builder = builder.header("x-goog-api-key", key);
-            }
-        }
-        ProviderService::OpenRouter | ProviderService::OpenAiCompatible => {
-            if let Some(key) = &resolved.api_key {
-                builder = builder.bearer_auth(key);
-            }
-        }
-    }
-    let response = builder
-        .send()
-        .await
-        .map_err(|error| format!("request failed: {error}"))?;
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(format!(
-            "{status}: {}",
-            text.chars().take(200).collect::<String>()
-        ));
-    }
-    let value: Value =
-        serde_json::from_str(&text).map_err(|error| format!("invalid model list: {error}"))?;
-    let mut ids = Vec::new();
-    match resolved.service {
-        ProviderService::Gemini => {
-            if let Some(models) = value["models"].as_array() {
-                for model in models {
-                    if let Some(name) = model["name"].as_str() {
-                        ids.push(name.trim_start_matches("models/").to_string());
-                    }
-                }
-            }
-        }
-        _ => {
-            if let Some(data) = value["data"].as_array() {
-                for model in data {
-                    if let Some(id) = model["id"].as_str() {
-                        ids.push(id.to_string());
-                    }
-                }
-            }
-        }
-    }
-    Ok(ids)
-}
-
-pub async fn list_models(state: &ConfigState, provider_id: &str) -> Result<Vec<String>, String> {
+pub async fn list_models_catalog(
+    state: &ConfigState,
+    provider_id: &str,
+) -> Result<Vec<apatracode_providers::catalog::ModelInfo>, String> {
     let Some(provider) = state.config.providers.get(provider_id) else {
         return Err(format!("unknown provider `{provider_id}`"));
     };
-    let static_models: Vec<String> = provider.models.iter().map(|m| m.id.clone()).collect();
-    let Some(resolved) = state.resolved_for(provider_id, "") else {
-        return Err(format!("unknown provider `{provider_id}`"));
-    };
-    match fetch_models(&resolved).await {
-        Ok(models) if !models.is_empty() => Ok(models),
-        Ok(_) => {
-            if static_models.is_empty() {
-                Err("provider returned no models".to_string())
-            } else {
-                Ok(static_models)
-            }
-        }
-        Err(error) => {
-            if static_models.is_empty() {
-                Err(error)
-            } else {
-                Ok(static_models)
-            }
-        }
+    if !provider.enabled {
+        return Err(format!("provider `{provider_id}` is disabled"));
     }
+    let resolved = state
+        .resolved_for(provider_id, "")
+        .ok_or_else(|| format!("unknown provider `{provider_id}`"))?;
+    let models = apatracode_providers::catalog::catalog_for_provider(
+        provider_id,
+        provider,
+        resolved.api_key.as_deref(),
+        state.data_dir().as_deref(),
+        true,
+    )
+    .await;
+    if models.is_empty() {
+        Err(format!("provider `{provider_id}` returned no models"))
+    } else {
+        Ok(models)
+    }
+}
+
+pub async fn list_models(state: &ConfigState, provider_id: &str) -> Result<Vec<String>, String> {
+    Ok(list_models_catalog(state, provider_id)
+        .await?
+        .into_iter()
+        .map(|model| model.id)
+        .collect())
 }
 
 pub async fn test_provider(
     state: &ConfigState,
     provider_id: &str,
     model: &str,
+    key_name: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    if !state.config.providers.contains_key(provider_id) {
-        return Err(format!("unknown provider `{provider_id}`"));
-    }
-    let Some(resolved) = state.resolved_for(provider_id, model) else {
+    let Some(provider) = state.config.providers.get(provider_id) else {
         return Err(format!("unknown provider `{provider_id}`"));
     };
+    if !provider.enabled {
+        return Err(format!("provider `{provider_id}` is disabled"));
+    }
+    let mut resolved = state
+        .resolved_for(provider_id, model)
+        .ok_or_else(|| format!("unknown provider `{provider_id}`"))?;
+    if let Some(name) = key_name {
+        let entry = state
+            .credentials
+            .pools
+            .get(provider_id)
+            .and_then(|pool| pool.iter().find(|entry| entry.name == name))
+            .ok_or_else(|| format!("unknown key `{name}`"))?;
+        resolved.api_key = Some(entry.key.clone());
+        resolved.api_keys = vec![entry.key.clone()];
+    }
     let provider =
         apatracode_providers::try_from_resolved(&resolved).map_err(|error| error.to_string())?;
     let request = ProviderRequest {
@@ -329,6 +373,7 @@ pub async fn test_provider(
                 answered = true;
                 break;
             }
+            Ok(ProviderEvent::Usage { .. }) => {}
             Ok(_) => answered = true,
             Err(error) => return Err(error.to_string()),
         }

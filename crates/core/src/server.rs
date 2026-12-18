@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::config_state::{list_models, test_provider};
+use crate::config_state::test_provider;
 use crate::engine::{Approver, Engine, Mode};
 use apatracode_config::PermissionPreset;
 
@@ -160,6 +160,9 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::SESSION_COST
         | rpc::WORKSPACE_INIT_AGENTS
         | rpc::DOCTOR_RUN
+        | rpc::LOG_GET
+        | rpc::LOG_CLEAR
+        | rpc::LOG_EXPORT
         | rpc::CONFIG_GET
         | rpc::CONFIG_SET
         | rpc::PROVIDER_TEST
@@ -515,16 +518,26 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 .await;
             };
             match engine.lock().await.session_cost(&session_id) {
-                Ok((tokens, window, messages)) => {
+                Ok(cost) => {
                     write_line(
                         writer,
                         &Response::ok(
                             id,
                             json!({
-                                "tokens": tokens,
-                                "context_window": window,
-                                "messages": messages,
-                                "estimated": true,
+                                "tokens": cost.context_tokens,
+                                "context_window": cost.context_window,
+                                "messages": cost.messages,
+                                "input_tokens": cost.input_tokens,
+                                "output_tokens": cost.output_tokens,
+                                "cached_tokens": cost.cached_tokens,
+                                "cost": cost.cost_usd,
+                                "breakdown": {
+                                    "tools": cost.tools_tokens,
+                                    "summary": cost.summary_tokens,
+                                    "messages": cost.context_tokens.saturating_sub(cost.summary_tokens),
+                                    "cache": cost.cached_tokens,
+                                },
+                                "estimated": cost.estimated,
                             }),
                         ),
                     )
@@ -646,6 +659,29 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
             }
             write_line(writer, &Response::ok(id, json!({ "checks": checks }))).await?;
         }
+        rpc::LOG_GET => {
+            let data_dir = engine.lock().await.config_state().data_dir();
+            let entries = data_dir
+                .as_deref()
+                .map(apatracode_providers::debug_log::read_entries)
+                .unwrap_or_default();
+            write_line(writer, &Response::ok(id, json!({ "entries": entries }))).await?;
+        }
+        rpc::LOG_CLEAR => {
+            let data_dir = engine.lock().await.config_state().data_dir();
+            if let Some(data_dir) = data_dir {
+                apatracode_providers::debug_log::clear(&data_dir);
+            }
+            write_line(writer, &Response::ok(id, json!({ "cleared": true }))).await?;
+        }
+        rpc::LOG_EXPORT => {
+            let data_dir = engine.lock().await.config_state().data_dir();
+            let text = data_dir
+                .as_deref()
+                .map(apatracode_providers::debug_log::export_text)
+                .unwrap_or_default();
+            write_line(writer, &Response::ok(id, json!({ "text": text }))).await?;
+        }
         rpc::CONFIG_GET => {
             let state = engine.lock().await.config_state().sanitized();
             write_line(writer, &Response::ok(id, state)).await?;
@@ -680,12 +716,22 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 )
                 .await;
             };
+            let key_name = request.params["keyName"]
+                .as_str()
+                .or_else(|| request.params["key_name"].as_str())
+                .map(str::to_string);
             let state = engine.lock().await.config_state().clone();
-            match test_provider(&state, &provider_id, &model).await {
+            match test_provider(&state, &provider_id, &model, key_name.as_deref()).await {
                 Ok(models) => {
+                    let details = crate::config_state::list_models_catalog(&state, &provider_id)
+                        .await
+                        .unwrap_or_default();
                     write_line(
                         writer,
-                        &Response::ok(id, json!({ "ok": true, "models": models })),
+                        &Response::ok(
+                            id,
+                            json!({ "ok": true, "models": models, "details": details }),
+                        ),
                     )
                     .await?;
                 }
@@ -711,11 +757,12 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 .await;
             };
             let state = engine.lock().await.config_state().clone();
-            match list_models(&state, &provider_id).await {
+            match crate::config_state::list_models_catalog(&state, &provider_id).await {
                 Ok(models) => {
+                    let ids: Vec<String> = models.iter().map(|model| model.id.clone()).collect();
                     write_line(
                         writer,
-                        &Response::ok(id, json!({ "ok": true, "models": models })),
+                        &Response::ok(id, json!({ "ok": true, "models": ids, "details": models })),
                     )
                     .await?;
                 }

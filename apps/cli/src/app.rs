@@ -24,6 +24,8 @@ pub struct App {
     pub mode: String,
     pub permission: String,
     pub turn_started: Option<Instant>,
+    pub context_tokens: Option<u32>,
+    pub context_window: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +54,8 @@ impl Default for App {
             mode: "inferno".to_string(),
             permission: "forge".to_string(),
             turn_started: None,
+            context_tokens: None,
+            context_window: None,
         }
     }
 }
@@ -77,6 +81,13 @@ impl App {
                 });
             }
             TurnEvent::FileChanged { .. } => {}
+            TurnEvent::Usage { .. } => {}
+            TurnEvent::ModelFallback { to, .. } => {
+                self.transcript.push(Block::Notice(format!(
+                    "{}: {to}",
+                    apatracode_i18n::t("Model fallback")
+                )));
+            }
             TurnEvent::ContextCompacted {
                 summary,
                 tokens_before,

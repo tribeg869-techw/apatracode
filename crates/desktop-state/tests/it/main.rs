@@ -623,3 +623,71 @@ fn skills_manager_search_filters_selection_and_editor() {
     assert!(content.contains("body"));
     assert!(settings.skill_editor.is_none());
 }
+
+#[test]
+fn usage_state_reads_cost_response_and_clamps_percent() {
+    let mut usage = UsageState::default();
+    assert_eq!(usage.context_percent(), 0);
+    usage.apply_cost(&json!({
+        "tokens": 64000,
+        "context_window": 128000,
+        "messages": 12,
+        "input_tokens": 1000,
+        "output_tokens": 200,
+        "cached_tokens": 300,
+        "cost": 0.0123,
+        "breakdown": {"tools": 400, "summary": 500, "messages": 63500, "cache": 300}
+    }));
+    assert!(usage.available);
+    assert_eq!(usage.context_percent(), 50);
+    assert_eq!(usage.tools_tokens, 400);
+    assert_eq!(usage.summary_tokens, 500);
+    assert_eq!(usage.breakdown_messages, 63500);
+    assert_eq!(usage.cost, Some(0.0123));
+    assert_eq!(usage.input_tokens, 1000);
+    usage.apply_cost(&json!({"tokens": 999999, "context_window": 1000}));
+    assert_eq!(usage.context_percent(), 100);
+    usage.apply_cost(&json!({"tokens": 10, "context_window": 0}));
+    assert_eq!(usage.context_percent(), 0);
+}
+
+#[test]
+fn settings_request_log_config_and_patch() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "requestLog": {
+            "enabled": true,
+            "includeBodies": true,
+            "keepOnDevice": false,
+            "paused": true,
+            "maxEntries": 50
+        }
+    }));
+    assert!(settings.request_log_enabled);
+    assert!(settings.request_log_include_bodies);
+    assert!(!settings.request_log_keep_on_device);
+    assert!(settings.request_log_paused);
+    assert_eq!(settings.request_log_max_entries, 50);
+    settings.request_log_max_entries = 0;
+    let patch = settings.request_log_patch();
+    assert_eq!(patch["requestLog"]["maxEntries"], 1);
+    assert_eq!(patch["requestLog"]["includeBodies"], true);
+    settings.tab = SettingsTab::Logs;
+    assert_eq!(settings.tab, SettingsTab::Logs);
+}
+
+#[test]
+fn model_choices_include_capability_tags() {
+    let details = json!([
+        {"id": "gpt-x", "context_window": 128000, "reasoning": true, "vision": true, "input_price": 1.5, "output_price": 6.0},
+        {"id": "plain", "context_window": 1000000, "reasoning": false, "vision": false}
+    ]);
+    let choices = model_choices("openai", &details);
+    assert_eq!(choices[0].0, "openai:gpt-x");
+    assert!(choices[0].1.contains("128k"));
+    assert!(choices[0].1.contains("reasoning"));
+    assert!(choices[0].1.contains("vision"));
+    assert!(choices[0].1.contains("$1.5/$6"));
+    assert_eq!(choices[1].0, "openai:plain");
+    assert!(choices[1].1.contains("1.0M"));
+}

@@ -3,14 +3,19 @@
 //! One trait, one adapter per wire protocol. Events are normalized here so the
 //! engine never sees provider-specific JSON.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 
 pub mod anthropic;
+pub mod catalog;
+pub mod debug_log;
+pub mod fallback;
 pub mod gemini;
 pub mod openai_compat;
 pub mod sse;
@@ -124,6 +129,83 @@ pub enum ProviderEvent {
     Finished {
         stop: StopReason,
     },
+    Usage {
+        input_tokens: u32,
+        output_tokens: u32,
+        cached_tokens: u32,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HttpOptions {
+    pub headers: HashMap<String, String>,
+    pub proxy: Option<String>,
+    pub thinking: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct KeyRing {
+    keys: Arc<Vec<String>>,
+    current: Arc<AtomicUsize>,
+}
+
+impl KeyRing {
+    pub fn new(keys: Vec<String>) -> Self {
+        let keys: Vec<String> = keys.into_iter().filter(|key| !key.is_empty()).collect();
+        Self {
+            keys: Arc::new(keys),
+            current: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    pub fn current(&self) -> Option<String> {
+        if self.keys.is_empty() {
+            return None;
+        }
+        let index = self.current.load(Ordering::Relaxed) % self.keys.len();
+        Some(self.keys[index].clone())
+    }
+
+    pub fn all(&self) -> Vec<String> {
+        self.keys.as_ref().clone()
+    }
+
+    /// Moves to the next key; returns false when there is only one key.
+    pub fn rotate(&self) -> bool {
+        if self.keys.len() <= 1 {
+            return false;
+        }
+        self.current.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+}
+
+pub fn build_client(proxy: Option<&str>) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder();
+    if let Some(proxy) = proxy.map(str::trim).filter(|proxy| !proxy.is_empty())
+        && let Ok(proxy) = reqwest::Proxy::all(proxy)
+    {
+        builder = builder.proxy(proxy);
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+pub fn redact_secrets(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_string();
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret, "***");
+        }
+    }
+    out
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -149,11 +231,18 @@ pub fn try_from_resolved(
     resolved: &apatracode_config::ResolvedModel,
 ) -> Result<Arc<dyn Provider>, ProviderError> {
     use apatracode_config::ProviderService;
+    let mut keys = resolved.api_keys.clone();
+    if keys.is_empty()
+        && let Some(key) = &resolved.api_key
+        && !key.is_empty()
+    {
+        keys.push(key.clone());
+    }
     let requires_key = matches!(
         resolved.service,
         ProviderService::Anthropic | ProviderService::Gemini | ProviderService::OpenRouter
     );
-    if requires_key && resolved.api_key.as_deref().is_none_or(str::is_empty) {
+    if requires_key && keys.is_empty() {
         return Err(ProviderError::Invalid(format!(
             "missing API key for provider `{}`",
             resolved.provider_id
@@ -161,12 +250,22 @@ pub fn try_from_resolved(
     }
     let model = resolved.model.clone();
     let base_url = resolved.base_url.clone();
-    let api_key = resolved.api_key.clone();
+    let ring = KeyRing::new(keys);
+    let options = HttpOptions {
+        headers: resolved.headers.clone(),
+        proxy: resolved.proxy.clone(),
+        thinking: resolved.thinking.clone(),
+    };
     Ok(match resolved.service {
-        ProviderService::Anthropic => Arc::new(Anthropic::new(base_url, api_key, model)),
-        ProviderService::Gemini => Arc::new(Gemini::new(base_url, api_key, model)),
-        ProviderService::OpenRouter | ProviderService::OpenAiCompatible => {
-            Arc::new(OpenAiCompat::new(base_url, api_key, model))
+        ProviderService::Anthropic => {
+            Arc::new(Anthropic::with_options(base_url, ring, model, options))
         }
+        ProviderService::Gemini => Arc::new(Gemini::with_options(base_url, ring, model, options)),
+        ProviderService::OpenRouter => Arc::new(OpenAiCompat::with_options(
+            base_url, ring, model, options, true,
+        )),
+        ProviderService::OpenAiCompatible => Arc::new(OpenAiCompat::with_options(
+            base_url, ring, model, options, false,
+        )),
     })
 }

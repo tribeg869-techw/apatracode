@@ -2,6 +2,7 @@ mod compaction;
 mod engine;
 mod engine_helpers;
 mod permissions;
+mod phase2;
 mod server;
 mod skills;
 

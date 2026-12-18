@@ -199,6 +199,12 @@ impl TimelineState {
             }
             TurnEvent::FileChanged { .. } => {}
             TurnEvent::ContextCompacted { .. } => {}
+            TurnEvent::Usage { .. } => {}
+            TurnEvent::ModelFallback { to, .. } => {
+                self.cards.push(Card::Notice {
+                    text: format!("model fallback → {to}"),
+                });
+            }
             TurnEvent::TurnFinished { reason } => {
                 let label = match reason {
                     TurnEnd::Completed => "Turn finished: Completed",
@@ -568,6 +574,48 @@ impl ApprovalState {
     }
 }
 
+// ---------- Usage ----------
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageState {
+    pub context_tokens: u32,
+    pub context_window: u32,
+    pub messages: u32,
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    pub cached_tokens: u32,
+    pub cost: Option<f64>,
+    pub tools_tokens: u32,
+    pub summary_tokens: u32,
+    pub breakdown_messages: u32,
+    pub available: bool,
+}
+
+impl UsageState {
+    pub fn apply_cost(&mut self, value: &Value) {
+        self.context_tokens = value["tokens"].as_u64().unwrap_or(0) as u32;
+        self.context_window = value["context_window"].as_u64().unwrap_or(0) as u32;
+        self.messages = value["messages"].as_u64().unwrap_or(0) as u32;
+        self.input_tokens = value["input_tokens"].as_u64().unwrap_or(0) as u32;
+        self.output_tokens = value["output_tokens"].as_u64().unwrap_or(0) as u32;
+        self.cached_tokens = value["cached_tokens"].as_u64().unwrap_or(0) as u32;
+        self.cost = value["cost"].as_f64();
+        self.tools_tokens = value["breakdown"]["tools"].as_u64().unwrap_or(0) as u32;
+        self.summary_tokens = value["breakdown"]["summary"].as_u64().unwrap_or(0) as u32;
+        self.breakdown_messages = value["breakdown"]["messages"].as_u64().unwrap_or(0) as u32;
+        self.available = true;
+    }
+
+    pub fn context_percent(&self) -> u32 {
+        if self.context_window == 0 {
+            return 0;
+        }
+        ((self.context_tokens as f32 / self.context_window as f32) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u32
+    }
+}
+
 // ---------- Settings ----------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -577,6 +625,7 @@ pub enum SettingsTab {
     Mcp,
     Skills,
     General,
+    Logs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -675,6 +724,11 @@ pub struct SettingsState {
     pub skill_editor: Option<SkillEditor>,
     pub skill_delete_confirm: Option<String>,
     pub skills_batch_delete_confirm: bool,
+    pub request_log_enabled: bool,
+    pub request_log_include_bodies: bool,
+    pub request_log_keep_on_device: bool,
+    pub request_log_paused: bool,
+    pub request_log_max_entries: usize,
     pub permission: String,
     pub language: String,
     pub theme: String,
@@ -694,6 +748,16 @@ impl SettingsState {
         self.permission = config["permission"].as_str().unwrap_or("forge").to_string();
         self.language = config["language"].as_str().unwrap_or("en").to_string();
         self.theme = config["theme"].as_str().unwrap_or("dark").to_string();
+        self.request_log_enabled = config["requestLog"]["enabled"].as_bool().unwrap_or(false);
+        self.request_log_include_bodies = config["requestLog"]["includeBodies"]
+            .as_bool()
+            .unwrap_or(false);
+        self.request_log_keep_on_device = config["requestLog"]["keepOnDevice"]
+            .as_bool()
+            .unwrap_or(true);
+        self.request_log_paused = config["requestLog"]["paused"].as_bool().unwrap_or(false);
+        self.request_log_max_entries =
+            config["requestLog"]["maxEntries"].as_u64().unwrap_or(200) as usize;
         self.compact_auto = config["compaction"]["auto"].as_bool().unwrap_or(true);
         self.trigger_percent = config["compaction"]["triggerPercent"]
             .as_u64()
@@ -942,6 +1006,18 @@ impl SettingsState {
         Some((editor.name, editor.content))
     }
 
+    pub fn request_log_patch(&self) -> Value {
+        json!({
+            "requestLog": {
+                "enabled": self.request_log_enabled,
+                "includeBodies": self.request_log_include_bodies,
+                "keepOnDevice": self.request_log_keep_on_device,
+                "paused": self.request_log_paused,
+                "maxEntries": self.request_log_max_entries.max(1),
+            }
+        })
+    }
+
     pub fn open_provider_form(&mut self) {
         self.provider_form = Some(ProviderForm {
             enabled: true,
@@ -1182,4 +1258,43 @@ impl SettingsState {
             message: message.into(),
         });
     }
+}
+
+/// Formats catalog model details as `(provider:model, label with capability tags)`.
+pub fn model_choices(provider_id: &str, details: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Some(items) = details.as_array() else {
+        return out;
+    };
+    for item in items {
+        let Some(id) = item["id"].as_str() else {
+            continue;
+        };
+        let mut tags = Vec::new();
+        if let Some(tokens) = item["context_window"].as_u64() {
+            if tokens >= 1_000_000 {
+                tags.push(format!("{:.1}M", tokens as f64 / 1_000_000.0));
+            } else {
+                tags.push(format!("{}k", tokens / 1000));
+            }
+        }
+        if item["reasoning"].as_bool() == Some(true) {
+            tags.push("reasoning".to_string());
+        }
+        if item["vision"].as_bool() == Some(true) {
+            tags.push("vision".to_string());
+        }
+        if let (Some(input), Some(output)) =
+            (item["input_price"].as_f64(), item["output_price"].as_f64())
+        {
+            tags.push(format!("${input}/${output}"));
+        }
+        let label = if tags.is_empty() {
+            id.to_string()
+        } else {
+            format!("{id} · {}", tags.join(" · "))
+        };
+        out.push((format!("{provider_id}:{id}"), label));
+    }
+    out
 }

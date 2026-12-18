@@ -65,7 +65,7 @@ enum RespKind {
     ConfigSet,
     McpList,
     McpAction,
-    ProviderTest,
+    ProviderTest { provider_id: String },
     Compact,
     SkillInsert { name: String, rest: String },
     SkillsList,
@@ -78,6 +78,10 @@ enum RespKind {
     Doctor,
     WorkspaceInit,
     Autocompact,
+    SessionUsage,
+    Logs,
+    LogsCleared,
+    LogExport,
 }
 
 enum Msg {
@@ -181,6 +185,9 @@ struct ApatraApp {
     settings_swatch: usize,
     permission: String,
     settings: SettingsState,
+    usage: UsageState,
+    log_entries: Vec<Value>,
+    model_choices: Vec<(String, String)>,
 }
 
 impl ApatraApp {
@@ -258,6 +265,9 @@ impl ApatraApp {
                 .and_then(|value| value.and_then(|v| v.as_str().map(str::to_string)))
                 .unwrap_or_else(|| "forge".to_string()),
             settings: SettingsState::default(),
+            usage: UsageState::default(),
+            log_entries: Vec::new(),
+            model_choices: Vec::new(),
         };
 
         let setup = app.rt.block_on(async {
@@ -283,11 +293,20 @@ impl ApatraApp {
                 .request(rpc::SKILLS_LIST, json!({"cwd": cwd}))
                 .await
                 .ok();
-            Ok::<_, String>((client, session, sessions, config, mcp, skills))
+            let session_id = session["session_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let usage = client
+                .request(rpc::SESSION_COST, json!({"session_id": session_id}))
+                .await
+                .ok();
+            let logs = client.request(rpc::LOG_GET, json!({})).await.ok();
+            Ok::<_, String>((client, session, sessions, config, mcp, skills, usage, logs))
         });
 
         match setup {
-            Ok((mut client, session, sessions, config, mcp, skills)) => {
+            Ok((mut client, session, sessions, config, mcp, skills, usage, logs)) => {
                 app.session_id = session["session_id"]
                     .as_str()
                     .unwrap_or_default()
@@ -313,6 +332,12 @@ impl ApatraApp {
                 }
                 if let Some(skills) = skills {
                     app.settings.apply_skills(&skills);
+                }
+                if let Some(usage) = usage {
+                    app.usage.apply_cost(&usage);
+                }
+                if let Some(logs) = logs {
+                    app.log_entries = logs["entries"].as_array().cloned().unwrap_or_default();
                 }
                 if let Some(mut notes) = client.take_notifications() {
                     let tx = app.tx.clone();
@@ -656,6 +681,13 @@ impl ApatraApp {
             self.running = false;
             self.turn_id = None;
             self.refresh_sessions();
+            if !self.session_id.is_empty() {
+                self.request(
+                    RespKind::SessionUsage,
+                    rpc::SESSION_COST,
+                    json!({"session_id": self.session_id}),
+                );
+            }
         }
     }
 
@@ -737,7 +769,7 @@ impl ApatraApp {
                     (RespKind::McpList, Ok(value)) => {
                         self.settings.apply_mcp_status(&value["servers"]);
                     }
-                    (RespKind::ProviderTest, Ok(value)) => {
+                    (RespKind::ProviderTest { provider_id }, Ok(value)) => {
                         if value["ok"] == true {
                             let models = value["models"]
                                 .as_array()
@@ -749,6 +781,7 @@ impl ApatraApp {
                                         .join(", ")
                                 })
                                 .unwrap_or_default();
+                            self.model_choices = model_choices(&provider_id, &value["details"]);
                             self.settings.set_test_result(
                                 true,
                                 format!("{}: {models}", tr("Model test succeeded")),
@@ -764,7 +797,7 @@ impl ApatraApp {
                             );
                         }
                     }
-                    (RespKind::ProviderTest, Err(err)) => {
+                    (RespKind::ProviderTest { .. }, Err(err)) => {
                         self.settings.set_test_result(false, err);
                     }
                     (RespKind::Compact, Ok(value)) => {
@@ -883,6 +916,24 @@ impl ApatraApp {
                     | (RespKind::Autocompact, Err(err)) => {
                         self.notice(format!("{}: {err}", tr("error")));
                     }
+                    (RespKind::SessionUsage, Ok(value)) => {
+                        self.usage.apply_cost(&value);
+                    }
+                    (RespKind::Logs, Ok(value)) => {
+                        self.log_entries = value["entries"].as_array().cloned().unwrap_or_default();
+                    }
+                    (RespKind::LogsCleared, Ok(_)) => {
+                        self.log_entries.clear();
+                    }
+                    (RespKind::LogExport, Ok(value)) => {
+                        let text = value["text"].as_str().unwrap_or_default().to_string();
+                        self.ctx.copy_text(text);
+                        self.notice(tr("Copied"));
+                    }
+                    (RespKind::SessionUsage, Err(_)) | (RespKind::Logs, Err(_)) => {}
+                    (RespKind::LogsCleared, Err(err)) | (RespKind::LogExport, Err(err)) => {
+                        self.notice(format!("{}: {err}", tr("error")));
+                    }
                     (RespKind::Sessions, Ok(value)) => self.sidebar.apply_sessions(&value),
                     (RespKind::FilesList, Ok(value)) => {
                         if value["ok"] == true {
@@ -920,6 +971,9 @@ impl ApatraApp {
     }
 
     fn context_percent(&self) -> u32 {
+        if self.usage.available && self.usage.context_window > 0 {
+            return self.usage.context_percent();
+        }
         let chars: usize = self
             .timeline
             .cards
@@ -1498,6 +1552,29 @@ impl ApatraApp {
                 ui.label(theme::mono(value, 12.0, text_primary()));
             });
         }
+        if self.usage.available {
+            ui.add_space(6.0);
+            ui.label(theme::bold(tr("Context breakdown"), 12.0, text_primary()));
+            let cost = self
+                .usage
+                .cost
+                .map(|cost| format!("${cost:.4}"))
+                .unwrap_or_else(|| "—".to_string());
+            for (label, value) in [
+                (tr("Input"), self.usage.input_tokens.to_string()),
+                (tr("Output"), self.usage.output_tokens.to_string()),
+                (tr("Cached"), self.usage.cached_tokens.to_string()),
+                (tr("Cost"), cost),
+                (tr("Tools"), self.usage.tools_tokens.to_string()),
+                (tr("Summary"), self.usage.summary_tokens.to_string()),
+                (tr("messages"), self.usage.messages.to_string()),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(theme::text(format!("{label:<8}"), 12.0, text_secondary()));
+                    ui.label(theme::mono(value, 12.0, text_primary()));
+                });
+            }
+        }
         ui.add_space(6.0);
         if ui.button(tr("Compact now")).clicked() && !self.session_id.is_empty() {
             self.request(
@@ -1872,6 +1949,10 @@ impl ApatraApp {
                     ui.label(theme::text("✦", 12.0, accent2()));
                     ui.label(theme::mono(self.model.clone(), 12.0, text_primary()))
                         .on_hover_text(tr("Model (APATRACODE_MODEL)"));
+                    ui.add(
+                        egui::ProgressBar::new(self.context_percent() as f32 / 100.0)
+                            .desired_width(72.0),
+                    );
                     let permission_label = tr(match self.permission.as_str() {
                         "guard" => "Guard",
                         "blaze" => "Blaze",
@@ -2173,6 +2254,10 @@ impl ApatraApp {
         let mut delete_skill: Option<String> = None;
         let mut batch_enable: Option<bool> = None;
         let mut new_theme: Option<&'static str> = None;
+        let mut save_log_settings = false;
+        let mut clear_log = false;
+        let mut export_log = false;
+        let mut chosen_model: Option<String> = None;
         let mut new_permission: Option<String> = None;
         let mut new_language: Option<&'static str> = None;
         egui::Window::new(tr("Settings"))
@@ -2187,6 +2272,7 @@ impl ApatraApp {
                         (SettingsTab::Mcp, "MCP".to_string()),
                         (SettingsTab::Skills, tr("Skills")),
                         (SettingsTab::General, tr("General")),
+                        (SettingsTab::Logs, tr("Provider logs")),
                     ] {
                         if ui
                             .selectable_label(self.settings.tab == tab, label)
@@ -2205,6 +2291,24 @@ impl ApatraApp {
                             12.0,
                             text_primary(),
                         ));
+                        if !self.model_choices.is_empty() {
+                            egui::ComboBox::from_id_salt("default_model_picker")
+                                .selected_text(self.settings.default_model.clone())
+                                .show_ui(ui, |ui| {
+                                    for (value, label) in self.model_choices.clone() {
+                                        if ui
+                                            .selectable_label(
+                                                self.settings.default_model == value,
+                                                label,
+                                            )
+                                            .clicked()
+                                        {
+                                            self.settings.default_model = value.clone();
+                                            chosen_model = Some(value);
+                                        }
+                                    }
+                                });
+                        }
                         if ui.button(tr("Test")).clicked() {
                             provider_test = true;
                         }
@@ -2508,6 +2612,61 @@ impl ApatraApp {
                             text_secondary(),
                         ));
                     }
+                    SettingsTab::Logs => {
+                        ui.label(theme::bold(tr("Provider logs"), 13.0, text_primary()));
+                        ui.checkbox(
+                            &mut self.settings.request_log_enabled,
+                            tr("Request log"),
+                        );
+                        ui.checkbox(
+                            &mut self.settings.request_log_include_bodies,
+                            tr("Include bodies"),
+                        );
+                        ui.checkbox(
+                            &mut self.settings.request_log_keep_on_device,
+                            tr("Keep on device"),
+                        );
+                        ui.checkbox(&mut self.settings.request_log_paused, tr("Pause logging"));
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Max entries"));
+                            let mut max = self.settings.request_log_max_entries as u32;
+                            ui.add(egui::Slider::new(&mut max, 1..=2000));
+                            self.settings.request_log_max_entries = max as usize;
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Save log settings")).clicked() {
+                                save_log_settings = true;
+                            }
+                            if ui.button(tr("Clear log")).clicked() {
+                                clear_log = true;
+                            }
+                            if ui.button(tr("Copy log")).clicked() {
+                                export_log = true;
+                            }
+                        });
+                        ui.separator();
+                        if self.log_entries.is_empty() {
+                            ui.label(theme::text(tr("No log entries"), 12.0, text_secondary()));
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("provider_logs")
+                            .max_height(260.0)
+                            .show(ui, |ui| {
+                                for entry in self.log_entries.clone() {
+                                    let action = entry["action"].as_str().unwrap_or("");
+                                    let provider = entry["provider_id"].as_str().unwrap_or("");
+                                    let model = entry["model"].as_str().unwrap_or("");
+                                    let attempt = entry["attempt"].as_u64().unwrap_or(0);
+                                    let line = format!("{action} · {provider}:{model} · #{attempt}");
+                                    ui.label(theme::mono(line, 11.5, text_primary()));
+                                    if let Some(error) = entry["error"].as_str() {
+                                        let mut job = theme::text(error.to_string(), 11.0, error());
+                                        job.wrap.max_width = ui.available_width();
+                                        ui.label(job);
+                                    }
+                                }
+                            });
+                    }
                     SettingsTab::General => {
                         ui.label(theme::bold(tr("Permission preset"), 13.0, text_primary()));
                         ui.horizontal(|ui| {
@@ -2665,6 +2824,13 @@ impl ApatraApp {
                 }
             });
         self.settings_open = open;
+        if let Some(value) = chosen_model {
+            self.request(
+                RespKind::ConfigSet,
+                rpc::CONFIG_SET,
+                json!({"defaultModel": value}),
+            );
+        }
         if provider_test
             && let Some((provider_id, model)) = self
                 .settings
@@ -2673,7 +2839,9 @@ impl ApatraApp {
                 .map(|(p, m)| (p.to_string(), m.to_string()))
         {
             self.request(
-                RespKind::ProviderTest,
+                RespKind::ProviderTest {
+                    provider_id: provider_id.clone(),
+                },
                 rpc::PROVIDER_TEST,
                 json!({"providerId": provider_id, "model": model}),
             );
@@ -2697,7 +2865,9 @@ impl ApatraApp {
         if let Some(id) = test_provider {
             if let Some((provider_id, model)) = self.settings.test_target(&id) {
                 self.request(
-                    RespKind::ProviderTest,
+                    RespKind::ProviderTest {
+                        provider_id: provider_id.clone(),
+                    },
                     rpc::PROVIDER_TEST,
                     json!({"providerId": provider_id, "model": model}),
                 );
@@ -2783,6 +2953,19 @@ impl ApatraApp {
                     json!({"name": name, "enabled": enabled}),
                 );
             }
+        }
+        if save_log_settings {
+            self.request(
+                RespKind::Plain,
+                rpc::CONFIG_SET,
+                self.settings.request_log_patch(),
+            );
+        }
+        if clear_log {
+            self.request(RespKind::LogsCleared, rpc::LOG_CLEAR, json!({}));
+        }
+        if export_log {
+            self.request(RespKind::LogExport, rpc::LOG_EXPORT, json!({}));
         }
         if let Some(name) = use_skill {
             self.request(

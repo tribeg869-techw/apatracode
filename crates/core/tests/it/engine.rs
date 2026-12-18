@@ -37,7 +37,11 @@ async fn text_reply_streams_and_persists_messages() {
     let cwd = cwd_with_file("text-cwd", "a.txt", "file text");
     let session_id = engine.new_session(&cwd).unwrap();
 
-    let events = run_turn_text(&mut engine, &session_id, "hello").await;
+    let events: Vec<TurnEvent> = run_turn_text(&mut engine, &session_id, "hello")
+        .await
+        .into_iter()
+        .filter(|event| !matches!(event, TurnEvent::Usage { .. }))
+        .collect();
     assert_eq!(
         events,
         vec![

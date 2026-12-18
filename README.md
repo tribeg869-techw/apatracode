@@ -30,12 +30,29 @@ Environment variables still win over both: `APATRACODE_MODEL` (`provider:model` 
   "theme": "dark",                      // "dark" | "light"
   "contextWindows": { "my-model": 128000 },
   "compaction": { "auto": true, "triggerPercent": 80, "keepTokens": 15000 },
+  "thinking": "medium",                // optional default: off | low | medium | high
+  "fallback": [                       // optional, up to 4 targets
+    { "provider": "openrouter", "model": "openai/gpt-4o-mini" }
+  ],
+  "retry": { "maxRetries": 2, "baseDelayMs": 500, "streamStallTimeoutMs": 60000 },
+  "proxy": null,                      // optional global proxy URL, per-provider override below
+  "requestLog": { "enabled": false, "includeBodies": false, "keepOnDevice": true, "paused": false, "maxEntries": 200 },
   "providers": {
     "openrouter": {
       "name": "OpenRouter",
       "service": "openrouter",          // anthropic | gemini | openrouter | openai-compatible
       "baseUrl": "https://openrouter.ai/api/v1",
-      "models": [{ "id": "openai/gpt-4o-mini" }]
+      "headers": {},                  // optional custom headers
+      "proxy": null,                  // optional per-provider proxy
+      "models": [{
+        "id": "openai/gpt-4o-mini",
+        "contextWindow": 128000,
+        "reasoning": false,
+        "vision": false,
+        "inputPrice": 0.15,
+        "outputPrice": 0.6,
+        "thinking": "medium"          // optional per-model override
+      }]
     },
     "local": {
       "name": "Local",
@@ -54,6 +71,10 @@ Environment variables still win over both: `APATRACODE_MODEL` (`provider:model` 
 ```
 
 API keys go in `credentials.json` as `{ "keys": { "openrouter": "..." } }`, never in `config.jsonc`.
+Named key pools rotate on 401/403/429: `credentials.json` may also hold
+`"pools": { "openai": [{ "name": "a", "key": "...", "enabled": true }] }`; `provider/test` accepts
+`keyName` to test one key. Configured keys are redacted from provider errors and request logs.
+`config/set` accepts `providers.<id>.apiKeys` as a named-key list.
 Built-in providers: **Anthropic**, **Gemini**, **OpenRouter** and any **OpenAI-compatible** endpoint.
 Hosted providers require an API key; a local OpenAI-compatible server may run without one.
 MCP servers (stdio and Streamable HTTP) register their tools as `mcp_<server>_<tool>`; read-only
@@ -192,6 +213,34 @@ guardrails are approval presets, Spark mode and the per-session allowlist. Shell
 Windows: use Windows Terminal for the TUI. Truecolor terminals give the best result. The context
 bar is an estimate (transcript characters / 4 tokens of the configured context window, default
 128k).
+
+## Models, usage and logs
+
+`provider/models` fetches the live catalog (OpenAI-compatible/OpenRouter `/models`,
+Anthropic `/v1/models`, Gemini `/v1beta/models`), falls back to models.dev and caches per provider
+under `<data_dir>/model-catalogs` for 24 hours; offline it uses cache or configured models.
+Catalog details include context window, reasoning/vision capabilities and optional prices, shown
+as tags in the desktop default-model picker after testing a provider.
+
+Requests retry rate limits/temporary failures (`retry.maxRetries` 0–5, exponential backoff) and
+switch to `fallback` targets on quota/auth/other failures; a stream with an emitted partial
+response is never retried. Streams time out after `retry.streamStallTimeoutMs`.
+Context-window rejections learn the provider's real limit (`learnedContextWindows` in config) and
+retry compaction up to twice with a smaller keep budget. Thinking levels send `reasoning_effort`
+(OpenAI-compatible), `reasoning.effort` (OpenRouter), `thinking.budget_tokens` (Anthropic) or
+`generationConfig.thinkingConfig.thinkingBudget` (Gemini).
+
+Usage tokens come from provider streams when reported, otherwise estimated (chars/4). `/cost`,
+`session/cost` and the desktop Context panel show context tokens/window, input/output/cached
+tokens, cost using configured model prices and a breakdown (messages, tools, summary, cache);
+the composer shows a context progress bar. Compaction, fallback and cost events appear as notices.
+
+The redacted provider request log is optional (`requestLog`): when enabled, entries record
+session/turn, provider/model, action (`request`, `error`, `retry`, `fallback`), attempt, duration
+and redacted error/body in `<data_dir>/provider-log.jsonl` (ring-limited to `maxEntries`).
+Headers/secrets are masked and configured API keys redacted. Desktop Settings → **Provider logs**
+controls capture/include bodies/keep on device/pause/max entries, clears the log and copies its
+export; RPCs `log/get`, `log/clear`, `log/export` expose the same data.
 
 ## Status
 

@@ -84,19 +84,24 @@ fn pulse_color(tick: u64) -> Color {
 
 /// Rough context fill estimate: transcript characters / 4 tokens of a 128k window.
 fn context_stats(app: &App) -> (String, u32) {
-    let chars: usize = app
-        .transcript
-        .iter()
-        .map(|block| match block {
-            Block::User(text)
-            | Block::Assistant(text)
-            | Block::Notice(text)
-            | Block::ToolResult { content: text, .. } => text.chars().count(),
-            Block::ToolCall { tool } => tool.chars().count(),
-        })
-        .sum();
-    let tokens = chars / 4;
-    let ratio = (tokens as f32 / 128_000.0).clamp(0.0, 1.0);
+    let (tokens, window) = match (app.context_tokens, app.context_window) {
+        (Some(tokens), Some(window)) if window > 0 => (tokens as usize, window as f32),
+        _ => {
+            let chars: usize = app
+                .transcript
+                .iter()
+                .map(|block| match block {
+                    Block::User(text)
+                    | Block::Assistant(text)
+                    | Block::Notice(text)
+                    | Block::ToolResult { content: text, .. } => text.chars().count(),
+                    Block::ToolCall { tool } => tool.chars().count(),
+                })
+                .sum();
+            (chars / 4, 128_000.0)
+        }
+    };
+    let ratio = (tokens as f32 / window).clamp(0.0, 1.0);
     let filled = (ratio * 10.0).round() as usize;
     let bar = format!("{}{}", "█".repeat(filled), "░".repeat(10 - filled));
     let pct = (ratio * 100.0).round() as u32;
@@ -811,10 +816,25 @@ async fn tui_loop(
                                                     .unwrap_or(0);
                                                 let messages =
                                                     result["messages"].as_u64().unwrap_or(0);
+                                                let input =
+                                                    result["input_tokens"].as_u64().unwrap_or(0);
+                                                let output =
+                                                    result["output_tokens"].as_u64().unwrap_or(0);
+                                                let cost = result["cost"]
+                                                    .as_f64()
+                                                    .map(|value| format!("${value:.4}"))
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                app.context_tokens = Some(tokens as u32);
+                                                if window > 0 {
+                                                    app.context_window = Some(window as u32);
+                                                }
                                                 app.transcript.push(Block::Notice(format!(
-                                                    "{}: {tokens} / {window} {} · {messages} {}",
+                                                    "{}: {tokens} / {window} {} · {input} {} / {output} {} · {} {cost} · {messages} {}",
                                                     t("Context"),
                                                     t("tokens"),
+                                                    t("tokens"),
+                                                    t("tokens"),
+                                                    t("Cost"),
                                                     t("messages")
                                                 )));
                                             }
@@ -906,7 +926,23 @@ async fn tui_loop(
                     Some(note) if note.method == rpc::TURN_EVENT => {
                         if let Ok(event) = serde_json::from_value::<TurnEvent>(note.params["event"].clone()) {
                             let animate = !matches!(event, TurnEvent::TextDelta { .. });
+                            let finished = matches!(event, TurnEvent::TurnFinished { .. });
                             app.apply(&event);
+                            if finished
+                                && !session_id.is_empty()
+                                && let Ok(cost) = engine
+                                    .request(rpc::SESSION_COST, json!({"session_id": session_id}))
+                                    .await
+                            {
+                                if let Some(tokens) = cost["tokens"].as_u64() {
+                                    app.context_tokens = Some(tokens as u32);
+                                }
+                                if let Some(window) = cost["context_window"].as_u64()
+                                    && window > 0
+                                {
+                                    app.context_window = Some(window as u32);
+                                }
+                            }
                             if animate {
                                 state.main.add_effect(fx::fade_from_fg(
                                     Color::Rgb(140, 140, 200),

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apatracode_config::{
-    Config, Credentials, Language, McpServerConfig, ModelConfig, PermissionPreset, ProviderConfig,
-    ProviderService, load, save_config, save_credentials,
+    Config, Credentials, FallbackTarget, Language, McpServerConfig, ModelConfig, PermissionPreset,
+    ProviderConfig, ProviderService, load, resolve_model_with_env, save_config, save_credentials,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -86,9 +86,16 @@ fn save_and_load_round_trip_and_credentials_mode() {
             service: ProviderService::OpenAiCompatible,
             base_url: "http://127.0.0.1:8080/v1".into(),
             enabled: true,
+            headers: HashMap::new(),
+            proxy: None,
             models: vec![ModelConfig {
                 id: "qwen".into(),
                 context_window: Some(32_000),
+                reasoning: false,
+                vision: false,
+                input_price: None,
+                output_price: None,
+                thinking: None,
             }],
         },
     );
@@ -112,6 +119,7 @@ fn save_and_load_round_trip_and_credentials_mode() {
 
     let credentials = Credentials {
         keys: HashMap::from([("anthropic".into(), "sk-test".into())]),
+        ..Credentials::default()
     };
     save_credentials(&dir, &credentials).unwrap();
 
@@ -142,6 +150,7 @@ fn config_file_credentials_and_env_precedence() {
     save_config(&dir, &config).unwrap();
     let credentials = Credentials {
         keys: HashMap::from([("openrouter".into(), "cred-key".into())]),
+        ..Credentials::default()
     };
     save_credentials(&dir, &credentials).unwrap();
     let loaded = load(&dir).unwrap();
@@ -231,4 +240,86 @@ fn skills_config_defaults_and_parsing() {
     assert_eq!(loaded.config.skills.enable, vec!["plan*", "review"]);
     assert_eq!(loaded.config.skills.disable, vec!["review-*"]);
     assert_eq!(loaded.config.skills.auto_load, vec!["plan"]);
+}
+
+#[test]
+fn context_window_priority_and_validation() {
+    let mut config = Config::default();
+    config.providers.get_mut("openai").unwrap().models = vec![ModelConfig {
+        id: "m".into(),
+        context_window: Some(32_000),
+        reasoning: true,
+        vision: false,
+        input_price: Some(1.5),
+        output_price: Some(6.0),
+        thinking: Some("medium".into()),
+    }];
+    assert_eq!(config.context_window_with("m", Some(64_000)), 32_000);
+    config.learned_context_windows.insert("m".into(), 48_000);
+    assert_eq!(config.context_window_with("m", Some(64_000)), 48_000);
+    config.context_windows.insert("m".into(), 16_000);
+    assert_eq!(config.context_window_with("m", Some(64_000)), 16_000);
+    assert_eq!(config.context_window_with("other", Some(64_000)), 64_000);
+    assert_eq!(config.context_window("unknown"), 128_000);
+    assert_eq!(config.model_prices("m"), Some((1.5, 6.0)));
+    assert_eq!(
+        config.thinking_for("openai", "m").as_deref(),
+        Some("medium")
+    );
+
+    config.fallback = vec![
+        FallbackTarget {
+            provider: "openai".into(),
+            model: "m".into()
+        };
+        5
+    ];
+    assert!(config.validate().is_err());
+    config.fallback = vec![FallbackTarget {
+        provider: "missing".into(),
+        model: "m".into(),
+    }];
+    assert!(config.validate().is_err());
+    config.fallback = vec![FallbackTarget {
+        provider: "openai".into(),
+        model: "m".into(),
+    }];
+    assert!(config.validate().is_ok());
+    config.retry.max_retries = 6;
+    assert!(config.validate().is_err());
+    config.retry.max_retries = 2;
+    config.thinking = Some("extreme".into());
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn credentials_key_pools_and_resolution() {
+    let mut config = Config::default();
+    config.default_model = Some("openai:m".into());
+    let credentials = Credentials {
+        keys: HashMap::from([("openai".into(), "primary".into())]),
+        pools: HashMap::from([(
+            "openai".to_string(),
+            vec![
+                apatracode_config::NamedKey {
+                    name: "a".into(),
+                    key: "primary".into(),
+                    enabled: true,
+                },
+                apatracode_config::NamedKey {
+                    name: "b".into(),
+                    key: "second".into(),
+                    enabled: true,
+                },
+                apatracode_config::NamedKey {
+                    name: "c".into(),
+                    key: "off".into(),
+                    enabled: false,
+                },
+            ],
+        )]),
+    };
+    let resolved = resolve_model_with_env(&config, &credentials, |_| None).unwrap();
+    assert_eq!(resolved.api_keys, vec!["primary", "second"]);
+    assert_eq!(resolved.api_key.as_deref(), Some("primary"));
 }

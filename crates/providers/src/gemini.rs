@@ -2,26 +2,43 @@
 
 use serde_json::{Value, json};
 
-use crate::sse::{Tx, ensure_success, read_sse};
+use crate::sse::{Tx, read_sse};
 use crate::{
-    Message, Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream, Role,
-    StopReason,
+    HttpOptions, KeyRing, Message, Provider, ProviderError, ProviderEvent, ProviderRequest,
+    ProviderStream, Role, StopReason,
 };
 
 pub struct Gemini {
     client: reqwest::Client,
     base_url: String,
-    api_key: Option<String>,
+    keys: KeyRing,
     model: String,
+    options: HttpOptions,
 }
 
 impl Gemini {
     pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {
-        Self {
-            client: reqwest::Client::new(),
-            base_url: base_url.trim_end_matches('/').to_string(),
-            api_key,
+        Self::with_options(
+            base_url,
+            KeyRing::new(api_key.into_iter().collect()),
             model,
+            HttpOptions::default(),
+        )
+    }
+
+    pub fn with_options(
+        base_url: String,
+        keys: KeyRing,
+        model: String,
+        options: HttpOptions,
+    ) -> Self {
+        let client = crate::build_client(options.proxy.as_deref());
+        Self {
+            client,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            keys,
+            model,
+            options,
         }
     }
 
@@ -59,6 +76,19 @@ impl Gemini {
                 })
                 .collect();
             body["tools"] = json!([{ "functionDeclarations": declarations }]);
+        }
+        if let Some(level) = self.options.thinking.as_deref()
+            && !level.is_empty()
+        {
+            let budget = match level {
+                "off" => 0u32,
+                "low" => 1024u32,
+                "high" => 8192u32,
+                _ => 4096u32,
+            };
+            body["generationConfig"] = json!({
+                "thinkingConfig": { "thinkingBudget": budget }
+            });
         }
         body
     }
@@ -112,11 +142,12 @@ impl Provider for Gemini {
     fn stream(&self, request: ProviderRequest) -> ProviderStream {
         let client = self.client.clone();
         let url = self.url(&request);
-        let api_key = self.api_key.clone();
+        let keys = self.keys.clone();
+        let options = self.options.clone();
         let body = self.body(&request);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
-            if let Err(error) = run(client, url, api_key, body, &tx).await {
+            if let Err(error) = run(client, url, keys, options, body, &tx).await {
                 let _ = tx.send(Err(error));
             }
         });
@@ -129,29 +160,61 @@ impl Provider for Gemini {
 async fn run(
     client: reqwest::Client,
     url: String,
-    api_key: Option<String>,
+    keys: KeyRing,
+    options: HttpOptions,
     body: Value,
     tx: &Tx,
 ) -> Result<(), ProviderError> {
-    let mut builder = client.post(&url).json(&body);
-    if let Some(key) = &api_key {
-        builder = builder.header("x-goog-api-key", key);
-    }
-    let response = builder
-        .send()
-        .await
-        .map_err(|error| ProviderError::Http(error.to_string()))?;
-    let response = ensure_success(response).await?;
+    let max_attempts = keys.len().max(1);
+    let mut attempts = 0usize;
+    let response = loop {
+        attempts += 1;
+        let mut builder = client.post(&url).json(&body);
+        if let Some(key) = keys.current() {
+            builder = builder.header("x-goog-api-key", key);
+        }
+        for (name, value) in &options.headers {
+            builder = builder.header(name, value);
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| ProviderError::Http(error.to_string()))?;
+        let status = response.status();
+        if matches!(status.as_u16(), 401 | 403 | 429) && attempts < max_attempts && keys.rotate() {
+            continue;
+        }
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            let redacted =
+                crate::redact_secrets(&text.chars().take(300).collect::<String>(), &keys.all());
+            return Err(ProviderError::Http(format!("{status}: {redacted}")));
+        }
+        break response;
+    };
 
+    let secrets = keys.all();
     let mut saw_call = false;
     let mut call_counter = 0u32;
+    let mut usage: Option<(u32, u32, u32)> = None;
 
     let finished = read_sse(response, tx, |payload, tx| {
         let value: Value = serde_json::from_str(payload)
             .map_err(|error| ProviderError::Invalid(format!("bad SSE chunk: {error}")))?;
         if let Some(error) = value.get("error") {
             let message = error["message"].as_str().unwrap_or("provider error");
-            return Err(ProviderError::Invalid(message.to_string()));
+            return Err(ProviderError::Invalid(crate::redact_secrets(
+                message, &secrets,
+            )));
+        }
+        let usage_meta = &value["usageMetadata"];
+        if usage_meta.is_object() {
+            let input_tokens = usage_meta["promptTokenCount"].as_u64().unwrap_or(0) as u32;
+            let output_tokens = usage_meta["candidatesTokenCount"].as_u64().unwrap_or(0) as u32;
+            let cached_tokens = usage_meta["cachedContentTokenCount"].as_u64().unwrap_or(0) as u32;
+            if input_tokens > 0 || output_tokens > 0 {
+                usage = Some((input_tokens, output_tokens, cached_tokens));
+            }
         }
         let candidate = value["candidates"].get(0).cloned().unwrap_or(Value::Null);
         if let Some(parts) = candidate["content"]["parts"].as_array() {
@@ -174,6 +237,13 @@ async fn run(
             }
         }
         if let Some(reason) = candidate["finishReason"].as_str() {
+            if let Some((input_tokens, output_tokens, cached_tokens)) = usage {
+                let _ = tx.send(Ok(ProviderEvent::Usage {
+                    input_tokens,
+                    output_tokens,
+                    cached_tokens,
+                }));
+            }
             let stop = if saw_call {
                 StopReason::ToolCalls
             } else if reason == "MAX_TOKENS" {
