@@ -2659,8 +2659,9 @@ impl ApatraApp {
                                     let attempt = entry["attempt"].as_u64().unwrap_or(0);
                                     let line = format!("{action} · {provider}:{model} · #{attempt}");
                                     ui.label(theme::mono(line, 11.5, text_primary()));
-                                    if let Some(error) = entry["error"].as_str() {
-                                        let mut job = theme::text(error.to_string(), 11.0, error());
+                                    if let Some(error_text) = entry["error"].as_str() {
+                                        let mut job =
+                                            theme::text(error_text.to_string(), 11.0, error());
                                         job.wrap.max_width = ui.available_width();
                                         ui.label(job);
                                     }
