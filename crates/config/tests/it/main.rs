@@ -194,8 +194,10 @@ fn unknown_keys_are_ignored() {
 
 #[test]
 fn disabled_provider_is_not_resolved() {
-    let mut config = Config::default();
-    config.default_model = Some("openrouter:m".into());
+    let mut config = Config {
+        default_model: Some("openrouter:m".into()),
+        ..Config::default()
+    };
     config.providers.get_mut("openrouter").unwrap().enabled = false;
     let credentials = Credentials::default();
     assert!(apatracode_config::resolve_model_with_env(&config, &credentials, |_| None).is_none());
