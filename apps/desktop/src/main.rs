@@ -1708,7 +1708,7 @@ impl ApatraApp {
                         ui.label(theme::bold(tr("Permission preset"), 13.0, TEXT_PRIMARY));
                         ui.horizontal(|ui| {
                             for preset in ["guard", "forge", "blaze"] {
-                                let label = t(match preset {
+                                let label = tr(match preset {
                                     "guard" => "Guard",
                                     "blaze" => "Blaze",
                                     _ => "Forge",
