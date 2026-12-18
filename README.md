@@ -39,6 +39,7 @@ Environment variables still win over both: `APATRACODE_MODEL` (`provider:model` 
   "retry": { "maxRetries": 2, "baseDelayMs": 500, "streamStallTimeoutMs": 60000 },
   "proxy": null,                      // optional global proxy URL, per-provider override below
   "requestLog": { "enabled": false, "includeBodies": false, "includeHeaders": false, "keepOnDevice": true, "paused": false, "maxEntries": 200 },
+  "oauth": { "redirectPort": 1455 },  // optional fixed MCP OAuth callback port
   "providers": {
     "openrouter": {
       "name": "OpenRouter",
@@ -166,7 +167,8 @@ and `lastRunMinute` in `<data_dir>/automations.json`. Due selection is occurrenc
 minute never runs twice, restart does not duplicate; paused items never run). The server ticks
 every 30 seconds and runs due automations in the workspace session (creating/reusing the latest
 session; model override temporarily swaps provider/model). `automation/run_due` accepts
-`now_minute` for tests/fake clocks.
+`now_minute` for tests/fake clocks. Desktop Settings → **Automations** lists schedules with
+Pause/Resume and Remove buttons plus an add form (once/hourly/daily, optional workspace/model).
 
 Goals (`session/set_goal`, `session/goal`; TUI `/goal <goal> | <check command> [| max=N]`,
 `/goal status`, `/goal clear`): after each final answer the engine runs the check command; a
@@ -364,6 +366,8 @@ server metadata, registers a client dynamically (or uses `oauth.clientId`), runs
 localhost callback, exchanges the code, stores the token and reconnects. Desktop Settings → MCP
 has a **Sign in** button for remote servers; the browser opens to the authorization URL and the
 callback page confirms success. Paste-import JSON/CLI is also available in Settings → MCP.
+Set the top-level `oauth.redirectPort` config to bind the loopback callback to a fixed port when
+a provider needs an exact redirect URI; otherwise a random port is chosen.
 
 ## Models, usage and logs
 
@@ -404,7 +408,7 @@ Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills 
 (subagents, automations, goals, auto-continue) are complete. Phase 7 (UI polish) is in progress:
 provider settings forms (fallback chain, thinking levels, named key pools, proxy fields and
 redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
-picker and goal status bar are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+picker, automations panel, goal status bar and `oauth.redirectPort` are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

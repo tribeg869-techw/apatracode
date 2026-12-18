@@ -233,6 +233,14 @@ pub enum McpServerConfig {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct OAuthConfig {
+    /// Fixed loopback port for the MCP OAuth sign-in callback; none picks a random port.
+    #[serde(default)]
+    pub redirect_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct McpOAuthConfig {
     #[serde(default)]
     pub client_id: Option<String>,
@@ -425,6 +433,7 @@ pub struct Config {
     pub retry: RetryConfig,
     pub ask_user_timeout_secs: u64,
     pub proxy: Option<String>,
+    pub oauth: OAuthConfig,
     pub request_log: RequestLogConfig,
     pub providers: HashMap<String, ProviderConfig>,
     pub mcp: McpConfig,
@@ -506,6 +515,7 @@ impl Default for Config {
             compaction: CompactionConfig::default(),
             fallback: Vec::new(),
             retry: RetryConfig::default(),
+            oauth: OAuthConfig::default(),
             ask_user_timeout_secs: 300,
             proxy: None,
             request_log: RequestLogConfig::default(),
@@ -598,6 +608,9 @@ impl Config {
         }
         if let Some(level) = &self.thinking {
             validate_thinking(level)?;
+        }
+        if self.oauth.redirect_port == Some(0) {
+            return Err("oauth.redirectPort must be between 1 and 65535".into());
         }
         for provider in &self.web_search.providers {
             if provider.name.trim().is_empty() || provider.url.trim().is_empty() {

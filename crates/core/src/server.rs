@@ -1038,7 +1038,7 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 return write_line(writer, &Response::error(Some(id), -32602, "missing `name`"))
                     .await;
             };
-            let (manager, context) = {
+            let (manager, context, redirect_port) = {
                 let guard = engine.lock().await;
                 (
                     guard.mcp().clone(),
@@ -1047,10 +1047,11 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         None,
                         guard.config_state().data_dir(),
                     ),
+                    guard.config_state().config.oauth.redirect_port,
                 )
             };
             manager.set_context(context);
-            match manager.begin_sign_in(&name).await {
+            match manager.begin_sign_in_on(&name, redirect_port).await {
                 Ok(url) => {
                     write_line(
                         writer,

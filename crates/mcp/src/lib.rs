@@ -307,6 +307,15 @@ impl McpManager {
     /// Returns the authorization URL to open in a browser; a background task waits for
     /// the localhost callback, exchanges the code, stores the token and reconnects.
     pub async fn begin_sign_in(self: &Arc<Self>, name: &str) -> Result<String, McpError> {
+        self.begin_sign_in_on(name, None).await
+    }
+
+    /// Like `begin_sign_in`, optionally binding the callback to a fixed loopback port.
+    pub async fn begin_sign_in_on(
+        self: &Arc<Self>,
+        name: &str,
+        redirect_port: Option<u16>,
+    ) -> Result<String, McpError> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let server = self
             .servers()
@@ -350,9 +359,10 @@ impl McpManager {
         } else {
             oauth.scopes.clone()
         };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|error| McpError::Transport(error.to_string()))?;
+        let listener =
+            tokio::net::TcpListener::bind(format!("127.0.0.1:{}", redirect_port.unwrap_or(0)))
+                .await
+                .map_err(|error| McpError::Transport(error.to_string()))?;
         let port = listener
             .local_addr()
             .map_err(|error| McpError::Transport(error.to_string()))?

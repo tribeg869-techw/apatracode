@@ -711,6 +711,7 @@ pub enum SettingsTab {
     Skills,
     General,
     Memory,
+    Automations,
     Logs,
 }
 

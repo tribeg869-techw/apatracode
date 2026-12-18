@@ -92,6 +92,8 @@ enum RespKind {
     QueueSent,
     AgentSet,
     Goal,
+    AutomationList,
+    AutomationChanged,
 }
 
 enum Msg {
@@ -204,6 +206,7 @@ struct ApatraApp {
     memory: MemoryState,
     queue: QueueState,
     agents: AgentState,
+    automations: AutomationState,
     goal_active: bool,
     goal_turns: u32,
     goal_max_turns: u32,
@@ -294,6 +297,7 @@ impl ApatraApp {
             memory: MemoryState::default(),
             queue: QueueState::default(),
             agents: AgentState::default(),
+            automations: AutomationState::default(),
             goal_active: false,
             goal_turns: 0,
             goal_max_turns: 0,
@@ -396,6 +400,7 @@ impl ApatraApp {
                     rpc::QUEUE_LIST,
                     json!({"session_id": app.session_id}),
                 );
+                app.request(RespKind::AutomationList, rpc::AUTOMATION_LIST, json!({}));
             }
             Err(err) => {
                 app.engine_error = Some(err);
@@ -1164,6 +1169,20 @@ impl ApatraApp {
                                 goal["goal"].as_str().unwrap_or_default().to_string();
                             self.notice(format!("{}: {}", tr("Goal"), self.goal_message));
                         }
+                    }
+                    (RespKind::AutomationList, Ok(value)) => self.automations.apply(&value),
+                    (RespKind::AutomationChanged, Ok(value)) => {
+                        self.automations.error = None;
+                        if value["automation"].is_null() {
+                            self.request(RespKind::AutomationList, rpc::AUTOMATION_LIST, json!({}));
+                        } else {
+                            self.automations.apply_one(&value);
+                        }
+                    }
+                    (RespKind::AutomationList, Err(err))
+                    | (RespKind::AutomationChanged, Err(err)) => {
+                        self.automations.error = Some(err.clone());
+                        self.notice(format!("{}: {err}", tr("error")));
                     }
                     (RespKind::MemoryList, Err(err))
                     | (RespKind::MemoryRemoved, Err(err))
@@ -2771,6 +2790,10 @@ impl ApatraApp {
         let mut save_memory = false;
         let mut cancel_memory_edit = false;
         let mut memory_remove: Option<(String, String)> = None;
+        let mut load_automations = false;
+        let mut add_automation = false;
+        let mut toggle_automation: Option<(String, bool)> = None;
+        let mut remove_automation: Option<String> = None;
         egui::Window::new(tr("Settings"))
             .open(&mut open)
             .collapsible(false)
@@ -2784,6 +2807,7 @@ impl ApatraApp {
                         (SettingsTab::Skills, tr("Skills")),
                         (SettingsTab::General, tr("General")),
                         (SettingsTab::Memory, tr("Memory")),
+                        (SettingsTab::Automations, tr("Automations")),
                         (SettingsTab::Logs, tr("Provider logs")),
                     ] {
                         if ui
@@ -2793,6 +2817,9 @@ impl ApatraApp {
                             self.settings.tab = tab;
                             if tab == SettingsTab::Memory {
                                 load_memory = true;
+                            }
+                            if tab == SettingsTab::Automations {
+                                load_automations = true;
                             }
                         }
                     }
@@ -3487,6 +3514,132 @@ impl ApatraApp {
                             }
                         });
                     }
+                    SettingsTab::Automations => {
+                        ui.label(theme::bold(tr("Automations"), 13.0, text_primary()));
+                        ui.label(theme::text(
+                            tr("Scheduled prompts that run in the workspace session."),
+                            11.0,
+                            text_secondary(),
+                        ));
+                        let rows = self.automations.items.clone();
+                        let mut toggle_row: Option<(String, bool)> = None;
+                        let mut remove_row: Option<String> = None;
+                        for row in rows {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(theme::bold(
+                                    if row.enabled { "●" } else { "○" }.to_string(),
+                                    12.0,
+                                    if row.enabled { success() } else { text_secondary() },
+                                ));
+                                ui.label(theme::mono(
+                                    row.schedule_label.clone(),
+                                    11.0,
+                                    text_secondary(),
+                                ));
+                                let mut job = theme::text(
+                                    row.prompt.chars().take(60).collect::<String>(),
+                                    12.0,
+                                    text_primary(),
+                                );
+                                job.wrap.max_width = ui.available_width();
+                                ui.label(job);
+                                if ui
+                                    .small_button(if row.enabled {
+                                        tr("Pause")
+                                    } else {
+                                        tr("Resume")
+                                    })
+                                    .clicked()
+                                {
+                                    toggle_row = Some((row.id.clone(), !row.enabled));
+                                }
+                                if ui.small_button(tr("Remove")).clicked() {
+                                    remove_row = Some(row.id.clone());
+                                }
+                            });
+                        }
+                        if let Some((id, enabled)) = toggle_row {
+                            toggle_automation = Some((id, enabled));
+                        }
+                        if let Some(id) = remove_row {
+                            remove_automation = Some(id);
+                        }
+                        ui.separator();
+                        ui.label(theme::bold(tr("Add automation"), 12.0, text_primary()));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.automations.draft.prompt)
+                                .hint_text(tr("Prompt"))
+                                .desired_width(360.0),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for (kind, label) in [
+                                ("once", tr("Once")),
+                                ("hourly", tr("Hourly")),
+                                ("daily", tr("Daily")),
+                            ] {
+                                if ui
+                                    .selectable_label(
+                                        self.automations.draft.kind == kind,
+                                        label,
+                                    )
+                                    .clicked()
+                                {
+                                    self.automations.draft.kind = kind.to_string();
+                                }
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| match self.automations.draft.kind.as_str() {
+                            "once" => {
+                                ui.label(tr("Minute"));
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.automations.draft.at_minute,
+                                    )
+                                    .desired_width(70.0),
+                                );
+                            }
+                            "hourly" => {
+                                ui.label(tr("Minute"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.automations.draft.minute)
+                                        .desired_width(70.0),
+                                );
+                            }
+                            _ => {
+                                ui.label(tr("Hour"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.automations.draft.hour)
+                                        .desired_width(50.0),
+                                );
+                                ui.label(tr("Minute"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.automations.draft.minute)
+                                        .desired_width(50.0),
+                                );
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(tr("Workspace"));
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.automations.draft.workspace,
+                                )
+                                .hint_text(self.cwd.clone())
+                                .desired_width(150.0),
+                            );
+                            ui.label(tr("Model"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.automations.draft.model)
+                                    .desired_width(120.0),
+                            );
+                        });
+                        if let Some(err) = &self.automations.error {
+                            ui.label(theme::text(err.clone(), 11.0, error()));
+                        }
+                        if ui.button(tr("Add automation")).clicked() {
+                            add_automation = true;
+                        }
+                    }
                     SettingsTab::Logs => {
                         ui.label(theme::bold(tr("Provider logs"), 13.0, text_primary()));
                         ui.checkbox(
@@ -3988,14 +4141,30 @@ impl ApatraApp {
         if cancel_memory_edit {
             self.memory.cancel_edit();
         }
-        if save_memory {
-            if let Some(params) = self.memory.save_params(&self.cwd) {
-                self.request(RespKind::MemorySaved, rpc::MEMORY_SAVE, params);
-            }
+        if save_memory && let Some(params) = self.memory.save_params(&self.cwd) {
+            self.request(RespKind::MemorySaved, rpc::MEMORY_SAVE, params);
         }
         if let Some((folder, content)) = memory_remove {
             let params = self.memory.remove_params(&self.cwd, &folder, &content);
             self.request(RespKind::MemoryRemoved, rpc::MEMORY_REMOVE, params);
+        }
+        if load_automations {
+            self.request(RespKind::AutomationList, rpc::AUTOMATION_LIST, json!({}));
+        }
+        if add_automation && let Some(params) = self.automations.add_params() {
+            self.request(RespKind::AutomationChanged, rpc::AUTOMATION_ADD, params);
+        }
+        if let Some((id, enabled)) = toggle_automation {
+            let params = self.automations.toggle_params(&id, enabled);
+            self.request(
+                RespKind::AutomationChanged,
+                rpc::AUTOMATION_SET_ENABLED,
+                params,
+            );
+        }
+        if let Some(id) = remove_automation {
+            let params = self.automations.remove_params(&id);
+            self.request(RespKind::AutomationChanged, rpc::AUTOMATION_REMOVE, params);
         }
         self.provider_modal(ctx);
         self.skill_preview_modal(ctx);

@@ -522,3 +522,18 @@ fn mask_key_hides_short_keys_and_trims_long_keys() {
     assert_eq!(mask_key("12345678901"), "••••");
     assert_eq!(mask_key("123456789012"), "1234…9012");
 }
+
+#[test]
+fn oauth_redirect_port_config_validates_and_round_trips() {
+    let dir = temp_dir("oauth-port");
+    let mut config = Config::default();
+    config.oauth.redirect_port = Some(12345);
+    save_config(&dir, &config).unwrap();
+    assert_eq!(load(&dir).unwrap().config.oauth.redirect_port, Some(12345));
+    let text = std::fs::read_to_string(dir.join("config.jsonc")).unwrap();
+    assert!(text.contains("\"redirectPort\": 12345"), "{text}");
+    config.oauth.redirect_port = Some(0);
+    assert!(config.validate().is_err());
+    config.oauth.redirect_port = None;
+    assert!(config.validate().is_ok());
+}

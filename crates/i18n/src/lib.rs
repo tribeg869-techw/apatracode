@@ -442,6 +442,20 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Memory saved", "Memori disimpan"),
     ("Default agent", "Agen bawaan"),
     ("Send now", "Kirim sekarang"),
+    ("Automations", "Otomasi"),
+    (
+        "Scheduled prompts that run in the workspace session.",
+        "Prompt terjadwal yang berjalan di sesi workspace.",
+    ),
+    ("Pause", "Jeda"),
+    ("Resume", "Lanjutkan"),
+    ("Add automation", "Tambah otomasi"),
+    ("Once", "Sekali"),
+    ("Hourly", "Per jam"),
+    ("Daily", "Harian"),
+    ("Minute", "Menit"),
+    ("Hour", "Jam"),
+    ("Prompt", "Prompt"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
