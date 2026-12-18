@@ -698,6 +698,18 @@ impl ApatraApp {
         egui::ScrollArea::vertical().id_salt("changes").show(ui, |ui| {
             let files: Vec<FileChange> = self.changes.files.clone();
             for file in files {
+                let anim_id = egui::Id::unique(("change-card", file.path.clone()));
+                let t = if self.reduce_motion {
+                    1.0
+                } else {
+                    ui.ctx().animate_bool_with_time(anim_id, true, 0.18)
+                };
+                if t < 1.0 {
+                    ui.ctx().request_repaint_after(Duration::from_millis(16));
+                }
+                ui.scope(|ui| {
+                    ui.set_opacity(t.clamp(0.0, 1.0));
+                    ui.add_space((1.0 - t) * 6.0);
                 Frame::new()
                     .fill(BG_RAISED)
                     .corner_radius(CornerRadius::same(10))
@@ -738,6 +750,7 @@ impl ApatraApp {
                             }
                         }
                     });
+                });
                 ui.add_space(6.0);
             }
         });
@@ -919,7 +932,25 @@ impl ApatraApp {
                 let cards = self.timeline.cards.clone();
                 let (added, removed) = self.changes.totals();
                 let first_change = self.changes.files.first().map(|f| f.path.clone());
-                for card in &cards {
+                for (index, card) in cards.iter().enumerate() {
+                    let kind = match card {
+                        Card::User { .. } => "user",
+                        Card::Assistant { .. } => "assistant",
+                        Card::Tool { .. } => "tool",
+                        Card::Notice { .. } => "notice",
+                    };
+                    let anim_id = egui::Id::unique(("timeline-card", index, kind));
+                    let t = if self.reduce_motion {
+                        1.0
+                    } else {
+                        ui.ctx().animate_bool_with_time(anim_id, true, 0.18)
+                    };
+                    if t < 1.0 {
+                        ui.ctx().request_repaint_after(Duration::from_millis(16));
+                    }
+                    ui.scope(|ui| {
+                        ui.set_opacity(t.clamp(0.0, 1.0));
+                        ui.add_space((1.0 - t) * 8.0);
                     match card {
                         Card::User { text } => {
                             ui.with_layout(Layout::right_to_left(egui::Align::TOP), |ui| {
@@ -993,6 +1024,7 @@ impl ApatraApp {
                             ui.label(theme::text(format!("· {text}"), 12.0, TEXT_SECONDARY));
                         }
                     }
+                    });
                 }
             });
     }
