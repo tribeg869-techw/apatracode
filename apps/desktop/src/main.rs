@@ -1234,7 +1234,7 @@ impl eframe::App for ApatraApp {
 
 impl ApatraApp {
     fn edge_handles(&mut self, ctx: &egui::Context) {
-        egui::Area::new(egui::Id::new("left_edge_handle"))
+        egui::Area::new(egui::Id::unique("left_edge_handle"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::LEFT_CENTER, [4.0, 0.0])
             .show(ctx, |ui| {
@@ -1247,7 +1247,7 @@ impl ApatraApp {
                     self.left_open = !self.left_open;
                 }
             });
-        egui::Area::new(egui::Id::new("right_edge_handle"))
+        egui::Area::new(egui::Id::unique("right_edge_handle"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::RIGHT_CENTER, [-4.0, 0.0])
             .show(ctx, |ui| {
