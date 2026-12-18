@@ -931,22 +931,22 @@ impl Engine {
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
             }
 
-            if let Some((_error, limit)) = context_error {
-                if context_retries < 2 {
-                    context_retries += 1;
-                    if let Some(limit) = limit {
-                        let model = self.model.clone();
-                        self.learn_context_limit(&model, limit);
-                    }
-                    let keep_override = limit.map(|limit| ((limit as usize) / 4).max(100));
-                    let info = self.compact_session_data(session, keep_override).await?;
-                    let _ = events.send(TurnEvent::ContextCompacted {
-                        summary: info.summary,
-                        tokens_before: info.tokens_before,
-                        tokens_after: info.tokens_after,
-                    });
-                    continue 'steps;
+            if let Some((_error, limit)) = context_error
+                && context_retries < 2
+            {
+                context_retries += 1;
+                if let Some(limit) = limit {
+                    let model = self.model.clone();
+                    self.learn_context_limit(&model, limit);
                 }
+                let keep_override = limit.map(|limit| ((limit as usize) / 4).max(100));
+                let info = self.compact_session_data(session, keep_override).await?;
+                let _ = events.send(TurnEvent::ContextCompacted {
+                    summary: info.summary,
+                    tokens_before: info.tokens_before,
+                    tokens_after: info.tokens_after,
+                });
+                continue 'steps;
             }
 
             let Some((result, target)) = success else {
