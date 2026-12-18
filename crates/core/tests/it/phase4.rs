@@ -396,8 +396,10 @@ fn absolute_instruction_patterns_from_global_config_are_loaded() {
     let data = temp_dir("abs-inst-data");
     let file = data.join("global-rules.md");
     std::fs::write(&file, "Global instruction body").unwrap();
-    let mut config = Config::default();
-    config.instructions = vec![file.to_string_lossy().to_string()];
+    let mut config = Config {
+        instructions: vec![file.to_string_lossy().to_string()],
+        ..Config::default()
+    };
     let prompt = build_system_prompt(&cwd, &config).unwrap();
     assert!(prompt.contains("Global instruction body"), "{prompt}");
     config.instructions = vec![format!("!{}", file.to_string_lossy())];
