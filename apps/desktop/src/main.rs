@@ -753,7 +753,7 @@ impl ApatraApp {
                         {
                             self.toggle_mode();
                         }
-                        let permission_label = t(match self.permission.as_str() {
+                        let permission_label = tr(match self.permission.as_str() {
                             "guard" => "Guard",
                             "blaze" => "Blaze",
                             _ => "Forge",
@@ -1109,14 +1109,18 @@ impl ApatraApp {
     fn context_ui(&mut self, ui: &mut egui::Ui) {
         let (added, removed) = self.changes.totals();
         let rows = [
-            ("session", self.session_id.clone()),
+            (tr("session"), self.session_id.clone()),
             (tr("cwd"), self.cwd.clone()),
-            ("model", self.model.clone()),
-            ("mode", self.mode.clone()),
-            ("context", format!("~{}%", self.context_percent())),
+            (tr("model"), self.model.clone()),
+            (tr("mode"), self.mode.clone()),
+            (tr("context"), format!("~{}%", self.context_percent())),
             (
-                "changes",
-                format!("{} files +{added} -{removed}", self.changes.files.len()),
+                tr("changes"),
+                format!(
+                    "{} {} +{added} -{removed}",
+                    self.changes.files.len(),
+                    tr("files")
+                ),
             ),
         ];
         for (label, value) in rows {

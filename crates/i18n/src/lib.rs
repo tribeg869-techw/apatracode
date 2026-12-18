@@ -260,6 +260,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "session/resume returned no session_id",
         "session/resume tidak mengembalikan session_id",
     ),
+    ("context", "konteks"),
+    ("changes", "perubahan"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
