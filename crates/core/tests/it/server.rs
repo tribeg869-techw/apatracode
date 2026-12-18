@@ -640,8 +640,10 @@ async fn permission_round_trip_and_unknown_preset() {
 #[tokio::test]
 async fn config_get_hides_keys_and_config_set_persists() {
     let dir = temp_dir("rpc-config");
-    let mut state = apatracode_core::ConfigState::default();
-    state.config_path = dir.join("config.jsonc");
+    let mut state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
     state
         .credentials
         .keys
@@ -728,8 +730,10 @@ async fn provider_test_and_models_against_fake_endpoint() {
     });
 
     let dir = temp_dir("rpc-provider-test");
-    let mut state = apatracode_core::ConfigState::default();
-    state.config_path = dir.join("config.jsonc");
+    let mut state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
     state.config.providers.insert(
         "local".into(),
         apatracode_config::ProviderConfig {
@@ -786,8 +790,10 @@ async fn provider_test_reports_failure_message() {
         let _ = sock.flush().await;
     });
     let dir = temp_dir("rpc-provider-fail");
-    let mut state = apatracode_core::ConfigState::default();
-    state.config_path = dir.join("config.jsonc");
+    let mut state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
     state.config.providers.insert(
         "local".into(),
         apatracode_config::ProviderConfig {
