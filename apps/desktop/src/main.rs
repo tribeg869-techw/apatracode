@@ -58,8 +58,8 @@ enum RespKind {
     Sessions,
     FilesList,
     FindResults,
-    FilesPreview { path: String, line: Option<usize> },
-    FindPreview { path: String, line: Option<usize> },
+    FilesPreview { path: String },
+    FindPreview { path: String },
 }
 
 enum Msg {
@@ -375,18 +375,15 @@ impl ApatraApp {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Note(note) => {
-                    if note.method == rpc::TURN_EVENT {
-                        if let Ok(event) =
+                    if note.method == rpc::TURN_EVENT
+                        && let Ok(event) =
                             serde_json::from_value::<TurnEvent>(note.params["event"].clone())
-                        {
-                            self.handle_event(event);
-                        }
-                    } else if note.method == rpc::APPROVAL_REQUEST {
-                        if let Ok(request) =
-                            serde_json::from_value::<ApprovalRequest>(note.params)
-                        {
-                            self.approval.request(request);
-                        }
+                    {
+                        self.handle_event(event);
+                    } else if note.method == rpc::APPROVAL_REQUEST
+                        && let Ok(request) = serde_json::from_value::<ApprovalRequest>(note.params)
+                    {
+                        self.approval.request(request);
                     }
                 }
                 Msg::Response { kind, result } => match (kind, result) {
@@ -429,12 +426,12 @@ impl ApatraApp {
                             self.find.set_results(value["content"].as_str().unwrap_or_default());
                         }
                     }
-                    (RespKind::FilesPreview { path, .. }, Ok(value)) => {
+                    (RespKind::FilesPreview { path }, Ok(value)) => {
                         if value["ok"] == true {
                             self.files.set_preview(&path, value["content"].as_str().unwrap_or_default());
                         }
                     }
-                    (RespKind::FindPreview { path, .. }, Ok(value)) => {
+                    (RespKind::FindPreview { path }, Ok(value)) => {
                         if value["ok"] == true {
                             self.find.set_preview(&path, value["content"].as_str().unwrap_or_default());
                         }
@@ -785,7 +782,7 @@ impl ApatraApp {
                     self.call_read(
                         "read_file",
                         json!({"path": path, "start_line": 1, "limit": 200}),
-                        RespKind::FilesPreview { path, line: None },
+                        RespKind::FilesPreview { path },
                     );
                 }
             }
@@ -844,7 +841,7 @@ impl ApatraApp {
                     self.call_read(
                         "read_file",
                         json!({"path": hit.path, "start_line": start, "limit": 24}),
-                        RespKind::FindPreview { path: hit.path, line: Some(hit.line) },
+                        RespKind::FindPreview { path: hit.path },
                     );
                 }
             }
@@ -911,7 +908,7 @@ impl ApatraApp {
                                     let mut job = theme::text(text.clone(), 13.0, TEXT_PRIMARY);
                                     job.wrap.max_width = ui.available_width();
                                     ui.label(job);
-                                    if self.changes.files.len() > 0 {
+                                    if !self.changes.files.is_empty() {
                                         let label = format!(
                                             "{} changed files  +{added} -{removed}  ›",
                                             self.changes.files.len()
@@ -943,10 +940,10 @@ impl ApatraApp {
                                         ui.label(theme::mono(tool.clone(), 12.0, TEXT_PRIMARY));
                                         ui.label(theme::mono(preview.clone(), 12.0, TEXT_SECONDARY));
                                     });
-                                    if let Some(line) = output {
-                                        if !line.is_empty() {
-                                            ui.label(theme::mono(line.clone(), 11.5, TEXT_SECONDARY));
-                                        }
+                                    if let Some(line) = output
+                                        && !line.is_empty()
+                                    {
+                                        ui.label(theme::mono(line.clone(), 11.5, TEXT_SECONDARY));
                                     }
                                 });
                             ui.add_space(4.0);
