@@ -3,7 +3,7 @@
 A coding agent for the terminal and the desktop, written in pure Rust. One engine, one protocol,
 two clients: the terminal UI (`apatra`) and the desktop app (`apatra-desktop`).
 
-Status: **M5 + post-M5 improvements (Phases 1–4 complete; Phase 5 next)**.
+Status: **M5 + post-M5 improvements (Phases 1–5 complete; Phase 6 next)**.
 Reads, writes and edits files with history/restore, runs shell commands and background jobs with
 approval, git and web tools, config.jsonc + credentials, permission presets, MCP, skills,
 compaction, providers with fallback/usage/logs, a TUI and an egui desktop client.
@@ -302,6 +302,32 @@ Windows: use Windows Terminal for the TUI. Truecolor terminals give the best res
 bar is an estimate (transcript characters / 4 tokens of the configured context window, default
 128k).
 
+## MCP v2
+
+Remote servers support Streamable HTTP (default) and legacy HTTP+SSE (`"transport": "sse"`).
+`mcp/import` accepts pasted Claude-style JSON (`mcpServers` or direct map) or CLI text
+(`claude mcp add [-e K=V] [--transport sse|http] <name> <url|command...>` / `add-json`), adds the
+servers as UI-owned and connects them. Reconnect retries up to 3 times with backoff; statuses
+include `source` (`ui`/`config`/`workspace`), `trusted` and `requires_approval` and never panic
+on failures.
+
+Placeholders expand only in command args, environment values, URL and header values:
+`{env:NAME}`, `{secret:NAME}` (credentials `keys`) and `{file:path}` (relative to workspace or
+data dir, no `..`, 1 MB limit). Disabled servers skip expansion; missing placeholders fail only
+the enabled server. Expanded values are redacted from errors, statuses and MCP tool results/output.
+
+Config/workspace MCP servers sync at run start: global config entries are trusted `config`
+servers, workspace `.apatracode/config.jsonc` entries are `workspace` servers that require
+approval bound to workspace + definition hash (`mcp/approve`); changing command/args/env/headers
+invalidates approval. UI-owned servers win on name conflicts and UI add/approve implies trust.
+Desktop Settings → MCP shows the source and an Approve button for untrusted workspace servers.
+
+OAuth for remote MCP: stored tokens (`credentials.json` `mcp_tokens`, 0600) are sent as Bearer;
+on 401 with a refresh token the transport refreshes once and saves the new token. The crate
+implements discovery (`WWW-Authenticate` resource metadata / OAuth server metadata), dynamic
+client registration, PKCE S256, authorization URL, code exchange and refresh helpers. Interactive
+browser sign-in UI is not wired yet.
+
 ## Models, usage and logs
 
 `provider/models` fetches the live catalog (OpenAI-compatible/OpenRouter `/models`,
@@ -333,10 +359,11 @@ export; RPCs `log/get`, `log/clear`, `log/export` expose the same data.
 ## Status
 
 Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills v2), Phase 2
-(provider robustness), and Phase 3 (core tools/shell safety incl. 3b) are complete; Phase 4
-(layered config, instructions, agent profiles, memory, session pin/fork/queue) is complete.
-Phase 5 (MCP v2), Phase 6 (subagents/automations/goals), Phase 7 (UI polish) and Phase 8
-(plugins/LSP) follow; M6 packaging/publishing comes after.
+(provider robustness), and Phase 3 (core tools/shell safety incl. 3b) are complete; Phases 4
+(layered config, instructions, agent profiles, memory, session pin/fork/queue) and 5
+(MCP v2 transports/import/secrets/trust/OAuth helpers) are complete. Phase 6
+(subagents/automations/goals), Phase 7 (UI polish) and Phase 8 (plugins/LSP) follow; M6
+packaging/publishing comes after.
 
 ## License
 

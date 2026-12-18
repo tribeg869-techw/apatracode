@@ -113,6 +113,8 @@ fn save_and_load_round_trip_and_credentials_mode() {
             url: "https://mcp.example.com/mcp".into(),
             headers: HashMap::new(),
             disabled: true,
+            transport: None,
+            oauth: None,
         },
     );
     save_config(&dir, &config).unwrap();
@@ -313,6 +315,7 @@ fn credentials_key_pools_and_resolution() {
                 },
             ],
         )]),
+        ..Credentials::default()
     };
     let resolved = resolve_model_with_env(&config, &credentials, |_| None).unwrap();
     assert_eq!(resolved.api_keys, vec!["primary", "second"]);

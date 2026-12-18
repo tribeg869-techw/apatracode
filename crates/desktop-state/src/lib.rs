@@ -723,6 +723,9 @@ pub struct McpRow {
     pub connected: bool,
     pub tool_count: usize,
     pub error: Option<String>,
+    pub source: String,
+    pub trusted: bool,
+    pub requires_approval: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -920,6 +923,9 @@ impl SettingsState {
                     connected: false,
                     tool_count: 0,
                     error: None,
+                    source: "config".to_string(),
+                    trusted: false,
+                    requires_approval: false,
                 });
             }
         }
@@ -945,6 +951,11 @@ impl SettingsState {
                 row.connected = status["connected"].as_bool().unwrap_or(false);
                 row.tool_count = status["tool_count"].as_u64().unwrap_or(0) as usize;
                 row.error = status["error"].as_str().map(str::to_string);
+                if let Some(source) = status["source"].as_str() {
+                    row.source = source.to_string();
+                }
+                row.trusted = status["trusted"].as_bool().unwrap_or(false);
+                row.requires_approval = status["requires_approval"].as_bool().unwrap_or(false);
             }
         }
     }

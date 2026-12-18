@@ -494,6 +494,20 @@ impl Engine {
         self.config
             .reload_workspace_config(&cwd)
             .map_err(|error| EngineError::Config(error.to_string()))?;
+        let workspace_names = apatracode_config::workspace_mcp_servers(&cwd);
+        let workspace_key = cwd.to_string_lossy().to_string();
+        let mcp = self.mcp.clone();
+        mcp.set_context(apatracode_mcp::secrets::SecretContext::new(
+            self.config.credentials.clone(),
+            Some(cwd.clone()),
+            self.config.data_dir(),
+        ));
+        mcp.sync_config(
+            &self.config.config.mcp.servers,
+            Some(&workspace_key),
+            &workspace_names,
+        )
+        .await;
         let mut session = self
             .sessions
             .remove(session_id)

@@ -298,6 +298,8 @@ dependencies = [
  "apatracode-config",
  "apatracode-tools",
  "async-trait",
+ "bytes",
+ "futures-util",
  "reqwest",
  "serde",
  "serde_json",

@@ -300,7 +300,12 @@ pub async fn engine_from_config() -> Result<Engine, ClientError> {
     }
     let registry = build_registry(&loaded.config, secrets, Some(dir.clone()));
     let mcp = Arc::new(apatracode_mcp::McpManager::new(registry.clone()));
-    mcp.connect_servers(&loaded.config.mcp.servers).await;
+    mcp.set_context(apatracode_mcp::secrets::SecretContext::new(
+        loaded.credentials.clone(),
+        None,
+        Some(dir.clone()),
+    ));
+    mcp.sync_config(&loaded.config.mcp.servers, None, &[]).await;
     let provider: Arc<dyn Provider> = apatracode_providers::try_from_resolved(&resolved)
         .map_err(|error| ClientError::Config(error.to_string()))?;
     let state = apatracode_core::ConfigState {

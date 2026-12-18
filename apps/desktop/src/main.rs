@@ -2391,6 +2391,7 @@ impl ApatraApp {
         let mut server_save: Option<(String, Value)> = None;
         let mut provider_test = false;
         let mut reconnect: Option<String> = None;
+        let mut approve_server: Option<String> = None;
         let mut edit_server: Option<String> = None;
         let mut remove_server: Option<String> = None;
         let mut edit_provider: Option<String> = None;
@@ -2541,6 +2542,13 @@ impl ApatraApp {
                                         11.0,
                                         error(),
                                     ));
+                                }
+                                ui.label(theme::text(row.source.clone(), 10.5, text_secondary()));
+                                if row.requires_approval {
+                                    ui.label(theme::text("needs approval", 10.5, warning()));
+                                    if ui.button(tr("Approve")).clicked() {
+                                        approve_server = Some(row.name.clone());
+                                    }
                                 }
                                 if ui.button(tr("Reconnect")).clicked() {
                                     reconnect = Some(row.name.clone());
@@ -3054,6 +3062,9 @@ impl ApatraApp {
         }
         if let Some(name) = edit_server {
             self.settings.edit_server(&name);
+        }
+        if let Some(name) = approve_server {
+            self.request(RespKind::McpAction, rpc::MCP_APPROVE, json!({"name": name}));
         }
         if let Some(name) = reconnect {
             self.request(

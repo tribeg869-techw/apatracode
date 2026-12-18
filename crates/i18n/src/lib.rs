@@ -374,6 +374,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("recommended", "rekomendasi"),
     ("Skip", "Lewati"),
     ("Queued", "Masuk antrean"),
+    ("Approve", "Setujui"),
+    ("needs approval", "butuh persetujuan"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

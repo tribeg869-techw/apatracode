@@ -243,6 +243,8 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::MCP_SET_SERVER
         | rpc::MCP_REMOVE_SERVER
         | rpc::MCP_RECONNECT
+        | rpc::MCP_APPROVE
+        | rpc::MCP_IMPORT
         | rpc::SKILLS_LIST
         | rpc::SKILLS_GET
         | rpc::SKILLS_SET_ENABLED
@@ -889,7 +891,7 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         .await;
                     }
                 };
-            let manager = {
+            let (manager, context) = {
                 let mut guard = engine.lock().await;
                 guard
                     .config_state_mut()
@@ -901,8 +903,16 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                     return write_line(writer, &Response::error(Some(id), -32000, err.to_string()))
                         .await;
                 }
-                guard.mcp().clone()
+                (
+                    guard.mcp().clone(),
+                    apatracode_mcp::secrets::SecretContext::new(
+                        guard.config_state().credentials.clone(),
+                        None,
+                        guard.config_state().data_dir(),
+                    ),
+                )
             };
+            manager.set_context(context);
             manager.set_server(&name, config).await;
             let status = manager
                 .list()
@@ -932,7 +942,18 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 return write_line(writer, &Response::error(Some(id), -32602, "missing `name`"))
                     .await;
             };
-            let manager = engine.lock().await.mcp().clone();
+            let (manager, context) = {
+                let guard = engine.lock().await;
+                (
+                    guard.mcp().clone(),
+                    apatracode_mcp::secrets::SecretContext::new(
+                        guard.config_state().credentials.clone(),
+                        None,
+                        guard.config_state().data_dir(),
+                    ),
+                )
+            };
+            manager.set_context(context);
             match manager.reconnect(&name).await {
                 Some(status) => {
                     write_line(writer, &Response::ok(id, json!({ "server": status }))).await?;
@@ -945,6 +966,78 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                     .await?;
                 }
             }
+        }
+        rpc::MCP_APPROVE => {
+            let Some(name) = request.params["name"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `name`"))
+                    .await;
+            };
+            let (manager, context) = {
+                let guard = engine.lock().await;
+                (
+                    guard.mcp().clone(),
+                    apatracode_mcp::secrets::SecretContext::new(
+                        guard.config_state().credentials.clone(),
+                        None,
+                        guard.config_state().data_dir(),
+                    ),
+                )
+            };
+            manager.set_context(context);
+            match manager.approve(&name).await {
+                Some(status) => {
+                    write_line(writer, &Response::ok(id, json!({ "server": status }))).await?;
+                }
+                None => {
+                    write_line(
+                        writer,
+                        &Response::error(Some(id), -32000, format!("unknown server `{name}`")),
+                    )
+                    .await?;
+                }
+            }
+        }
+        rpc::MCP_IMPORT => {
+            let Some(text) = request.params["text"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `text`"))
+                    .await;
+            };
+            let servers = match apatracode_mcp::import::parse_import(&text) {
+                Ok(servers) => servers,
+                Err(err) => {
+                    return write_line(writer, &Response::error(Some(id), -32602, err.to_string()))
+                        .await;
+                }
+            };
+            let (manager, context) = {
+                let mut guard = engine.lock().await;
+                for (name, config) in &servers {
+                    guard
+                        .config_state_mut()
+                        .config
+                        .mcp
+                        .servers
+                        .insert(name.clone(), config.clone());
+                }
+                if let Err(err) = guard.config_state().persist() {
+                    return write_line(writer, &Response::error(Some(id), -32000, err.to_string()))
+                        .await;
+                }
+                (
+                    guard.mcp().clone(),
+                    apatracode_mcp::secrets::SecretContext::new(
+                        guard.config_state().credentials.clone(),
+                        None,
+                        guard.config_state().data_dir(),
+                    ),
+                )
+            };
+            manager.set_context(context);
+            for (name, config) in servers {
+                manager.set_server(&name, config).await;
+            }
+            let statuses = manager.list();
+            write_line(writer, &Response::ok(id, json!({ "servers": statuses }))).await?;
         }
         rpc::TOOLS_LIST => {
             let specs = engine.lock().await.tool_specs();

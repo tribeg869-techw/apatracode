@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
 pub mod http;
+pub mod import;
+pub mod oauth;
+pub mod secrets;
+pub mod sse;
 pub mod stdio;
 
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +28,8 @@ pub enum McpError {
     Protocol(String),
     #[error("tool error: {0}")]
     Tool(String),
+    #[error("config error: {0}")]
+    Config(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,11 +47,18 @@ pub struct ServerStatus {
     pub tool_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub requires_approval: bool,
 }
 
 pub enum Transport {
     Stdio(Box<stdio::StdioTransport>),
     Http(http::HttpTransport),
+    Sse(sse::SseTransport),
 }
 
 impl Transport {
@@ -53,6 +66,7 @@ impl Transport {
         match self {
             Transport::Stdio(inner) => inner.request(method, params).await,
             Transport::Http(inner) => inner.request(method, params).await,
+            Transport::Sse(inner) => inner.request(method, params).await,
         }
     }
 
@@ -60,6 +74,7 @@ impl Transport {
         match self {
             Transport::Stdio(inner) => inner.notify(method, params).await,
             Transport::Http(inner) => inner.notify(method, params).await,
+            Transport::Sse(inner) => inner.notify(method, params).await,
         }
     }
 }
@@ -72,6 +87,15 @@ pub struct McpClient {
 
 impl McpClient {
     pub async fn connect(name: &str, config: &McpServerConfig) -> Result<Self, McpError> {
+        Self::connect_with_options(name, config, None, None).await
+    }
+
+    pub async fn connect_with_options(
+        name: &str,
+        config: &McpServerConfig,
+        token: Option<apatracode_config::McpToken>,
+        on_token: Option<http::TokenCallback>,
+    ) -> Result<Self, McpError> {
         let mut transport = match config {
             McpServerConfig::Local {
                 command,
@@ -81,8 +105,19 @@ impl McpClient {
                 command,
                 environment,
             )?)),
-            McpServerConfig::Remote { url, headers, .. } => {
-                Transport::Http(http::HttpTransport::new(url, headers))
+            McpServerConfig::Remote {
+                url,
+                headers,
+                transport,
+                ..
+            } => {
+                if transport.as_deref() == Some("sse") {
+                    Transport::Sse(sse::SseTransport::new(url, headers))
+                } else {
+                    Transport::Http(http::HttpTransport::with_token(
+                        url, headers, token, on_token,
+                    ))
+                }
             }
         };
         transport
@@ -173,16 +208,29 @@ impl McpClient {
     }
 }
 
+#[derive(Clone)]
 struct ManagedServer {
     config: McpServerConfig,
     _client: Option<Arc<McpClient>>,
     tool_ids: Vec<&'static str>,
     status: ServerStatus,
+    definition_hash: String,
+    workspace: Option<String>,
+    approved: bool,
+    source: String,
 }
 
 pub struct McpManager {
     registry: Arc<Registry>,
     servers: Mutex<HashMap<String, ManagedServer>>,
+    context: Arc<Mutex<secrets::SecretContext>>,
+    trust: Mutex<HashMap<String, String>>,
+}
+
+fn definition_hash(config: &McpServerConfig, workspace: Option<&str>) -> String {
+    let json = serde_json::to_string(config).unwrap_or_default();
+    let input = format!("{}\0{json}", workspace.unwrap_or(""));
+    apatracode_tools::file_util::sha256_hex(input.as_bytes())
 }
 
 impl McpManager {
@@ -190,7 +238,16 @@ impl McpManager {
         Self {
             registry,
             servers: Mutex::new(HashMap::new()),
+            context: Arc::new(Mutex::new(secrets::SecretContext::default())),
+            trust: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_context(&self, context: secrets::SecretContext) {
+        *self
+            .context
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = context;
     }
 
     fn servers(&self) -> std::sync::MutexGuard<'_, HashMap<String, ManagedServer>> {
@@ -199,9 +256,96 @@ impl McpManager {
             .unwrap_or_else(|error| error.into_inner())
     }
 
+    fn context_snapshot(&self) -> secrets::SecretContext {
+        self.context
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn is_trusted(&self, name: &str, hash: &str) -> bool {
+        self.trust
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(name)
+            .is_some_and(|trusted| trusted == hash)
+    }
+
+    fn status_for(
+        name: &str,
+        source: &str,
+        connected: bool,
+        tool_count: usize,
+        error: Option<String>,
+        trusted: bool,
+        requires_approval: bool,
+    ) -> ServerStatus {
+        ServerStatus {
+            name: name.to_string(),
+            connected,
+            tool_count,
+            error,
+            source: source.to_string(),
+            trusted,
+            requires_approval,
+        }
+    }
+
     pub async fn connect_servers(&self, servers: &HashMap<String, McpServerConfig>) {
         for (name, config) in servers {
-            self.set_server(name, config.clone()).await;
+            self.set_server_internal(name, config.clone(), "config", None, true)
+                .await;
+        }
+    }
+
+    /// Syncs config/workspace servers; UI-owned servers win on name conflicts.
+    pub async fn sync_config(
+        &self,
+        servers: &HashMap<String, McpServerConfig>,
+        workspace: Option<&str>,
+        workspace_names: &[String],
+    ) {
+        let stale: Vec<String> = self
+            .servers()
+            .iter()
+            .filter(|(name, server)| {
+                (server.source == "config" || server.source == "workspace")
+                    && !servers.contains_key(*name)
+                    && !(server.source == "workspace" && workspace.is_none())
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in stale {
+            self.remove_server(&name);
+        }
+        for (name, config) in servers {
+            let existing = self.servers().get(name).cloned();
+            if let Some(existing) = &existing
+                && existing.source == "ui"
+            {
+                continue;
+            }
+            let is_workspace = workspace_names.iter().any(|item| item == name);
+            let source = if is_workspace { "workspace" } else { "config" };
+            let workspace_value = if is_workspace { workspace } else { None };
+            let hash = definition_hash(config, workspace_value);
+            let approved = if is_workspace {
+                self.is_trusted(name, &hash)
+            } else {
+                true
+            };
+            let unchanged = existing.as_ref().is_some_and(|server| {
+                server.source == source
+                    && server.definition_hash == hash
+                    && server.config == *config
+                    && server.workspace.as_deref() == workspace_value
+                    && (server.approved == approved || config.is_disabled())
+            });
+            if unchanged {
+                continue;
+            }
+            self.set_server_internal(name, config.clone(), source, workspace_value, approved)
+                .await;
         }
     }
 
@@ -215,15 +359,24 @@ impl McpManager {
         statuses
     }
 
+    /// UI-owned server; user action implies approval.
     pub async fn set_server(&self, name: &str, config: McpServerConfig) {
+        self.set_server_internal(name, config, "ui", None, true)
+            .await;
+    }
+
+    async fn set_server_internal(
+        &self,
+        name: &str,
+        config: McpServerConfig,
+        source: &str,
+        workspace: Option<&str>,
+        approved: bool,
+    ) {
         self.remove_server(name);
+        let hash = definition_hash(&config, workspace);
         if config.is_disabled() {
-            let status = ServerStatus {
-                name: name.to_string(),
-                connected: false,
-                tool_count: 0,
-                error: None,
-            };
+            let status = Self::status_for(name, source, false, 0, None, approved, false);
             self.servers().insert(
                 name.to_string(),
                 ManagedServer {
@@ -231,11 +384,77 @@ impl McpManager {
                     _client: None,
                     tool_ids: Vec::new(),
                     status,
+                    definition_hash: hash,
+                    workspace: workspace.map(str::to_string),
+                    approved,
+                    source: source.to_string(),
                 },
             );
             return;
         }
-        match McpClient::connect(name, &config).await {
+        if !approved {
+            let status = Self::status_for(
+                name,
+                source,
+                false,
+                0,
+                Some("workspace MCP server requires approval".to_string()),
+                false,
+                true,
+            );
+            self.servers().insert(
+                name.to_string(),
+                ManagedServer {
+                    config,
+                    _client: None,
+                    tool_ids: Vec::new(),
+                    status,
+                    definition_hash: hash,
+                    workspace: workspace.map(str::to_string),
+                    approved: false,
+                    source: source.to_string(),
+                },
+            );
+            return;
+        }
+        let context = self.context_snapshot();
+        let (resolved, secrets) = match context.expand_config(&config) {
+            Ok(result) => result,
+            Err(error) => {
+                let message = secrets::redact(&error.to_string(), &[]);
+                let status = Self::status_for(name, source, false, 0, Some(message), true, false);
+                self.servers().insert(
+                    name.to_string(),
+                    ManagedServer {
+                        config,
+                        _client: None,
+                        tool_ids: Vec::new(),
+                        status,
+                        definition_hash: hash,
+                        workspace: workspace.map(str::to_string),
+                        approved: true,
+                        source: source.to_string(),
+                    },
+                );
+                return;
+            }
+        };
+        let token = context.credentials.mcp_tokens.get(name).cloned();
+        let server_name = name.to_string();
+        let context_arc = self.context.clone();
+        let callback: http::TokenCallback = Arc::new(move |token| {
+            let mut guard = context_arc
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            guard
+                .credentials
+                .mcp_tokens
+                .insert(server_name.clone(), token);
+            if let Some(data_dir) = &guard.data_dir {
+                let _ = apatracode_config::save_credentials(data_dir, &guard.credentials);
+            }
+        });
+        match McpClient::connect_with_options(name, &resolved, token, Some(callback)).await {
             Ok(client) => {
                 let client = Arc::new(client);
                 let mut tool_ids = Vec::new();
@@ -262,16 +481,13 @@ impl McpManager {
                         } else {
                             Risk::Execute
                         },
+                        secrets: secrets.clone(),
                     });
                     self.registry.register(tool);
                     tool_ids.push(id);
                 }
-                let status = ServerStatus {
-                    name: name.to_string(),
-                    connected: true,
-                    tool_count: tool_ids.len(),
-                    error: None,
-                };
+                let status =
+                    Self::status_for(name, source, true, tool_ids.len(), None, true, false);
                 self.servers().insert(
                     name.to_string(),
                     ManagedServer {
@@ -279,16 +495,16 @@ impl McpManager {
                         _client: Some(client),
                         tool_ids,
                         status,
+                        definition_hash: hash,
+                        workspace: workspace.map(str::to_string),
+                        approved: true,
+                        source: source.to_string(),
                     },
                 );
             }
             Err(error) => {
-                let status = ServerStatus {
-                    name: name.to_string(),
-                    connected: false,
-                    tool_count: 0,
-                    error: Some(error.to_string()),
-                };
+                let message = secrets::redact(&error.to_string(), &secrets);
+                let status = Self::status_for(name, source, false, 0, Some(message), true, false);
                 self.servers().insert(
                     name.to_string(),
                     ManagedServer {
@@ -296,10 +512,32 @@ impl McpManager {
                         _client: None,
                         tool_ids: Vec::new(),
                         status,
+                        definition_hash: hash,
+                        workspace: workspace.map(str::to_string),
+                        approved: true,
+                        source: source.to_string(),
                     },
                 );
             }
         }
+    }
+
+    /// Approves the current definition of a workspace server and connects it.
+    pub async fn approve(&self, name: &str) -> Option<ServerStatus> {
+        let server = self.servers().get(name).cloned()?;
+        self.trust
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(name.to_string(), server.definition_hash.clone());
+        self.set_server_internal(
+            name,
+            server.config,
+            &server.source,
+            server.workspace.as_deref(),
+            true,
+        )
+        .await;
+        self.servers().get(name).map(|server| server.status.clone())
     }
 
     pub fn remove_server(&self, name: &str) {
@@ -311,11 +549,30 @@ impl McpManager {
     }
 
     pub async fn reconnect(&self, name: &str) -> Option<ServerStatus> {
-        let config = self
-            .servers()
-            .get(name)
-            .map(|server| server.config.clone())?;
-        self.set_server(name, config).await;
+        let server = self.servers().get(name).cloned()?;
+        let approved = if server.source == "workspace" {
+            self.is_trusted(name, &server.definition_hash)
+        } else {
+            true
+        };
+        for attempt in 0..3u64 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(50 * attempt)).await;
+            }
+            self.set_server_internal(
+                name,
+                server.config.clone(),
+                &server.source,
+                server.workspace.as_deref(),
+                approved,
+            )
+            .await;
+            if let Some(status) = self.servers().get(name).map(|server| server.status.clone()) {
+                if status.connected || status.requires_approval || status.error.is_none() {
+                    return Some(status);
+                }
+            }
+        }
         self.servers().get(name).map(|server| server.status.clone())
     }
 }
@@ -334,6 +591,7 @@ struct McpTool {
     description: &'static str,
     parameters: Value,
     risk: Risk,
+    secrets: Vec<String>,
 }
 
 #[async_trait::async_trait]
@@ -355,7 +613,9 @@ impl Tool for McpTool {
         self.client
             .call(&self.remote_name, args)
             .await
-            .map(|content| ToolOutput { content })
-            .map_err(|error| ToolError(error.to_string()))
+            .map(|content| ToolOutput {
+                content: secrets::redact(&content, &self.secrets),
+            })
+            .map_err(|error| ToolError(secrets::redact(&error.to_string(), &self.secrets)))
     }
 }

@@ -348,6 +348,12 @@ impl ConfigState {
                 push(&entry.key);
             }
         }
+        for token in self.credentials.mcp_tokens.values() {
+            push(&token.access_token);
+            if let Some(refresh) = &token.refresh_token {
+                push(refresh);
+            }
+        }
         for id in self.config.providers.keys() {
             if let Some(key) = apatracode_config::env_api_key(id) {
                 push(&key);

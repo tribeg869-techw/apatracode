@@ -1507,3 +1507,58 @@ async fn pin_fork_and_queue_rpc_round_trip() {
         .as_bool();
     assert_eq!(pinned, Some(true), "{response}");
 }
+
+#[tokio::test]
+async fn mcp_import_and_approve_rpc() {
+    let dir = temp_dir("rpc-mcp-import");
+    let state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+
+    send(
+        &mut w,
+        json!({
+            "id": 2,
+            "method": "mcp/import",
+            "params": {"text": "{\"mcpServers\":{\"imported\":{\"command\":\"never-run\",\"disabled\":true}}}"}
+        }),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let servers = response["result"]["servers"].as_array().expect("servers");
+    let imported = servers
+        .iter()
+        .find(|s| s["name"] == "imported")
+        .expect("imported");
+    assert_eq!(imported["source"], "ui", "{response}");
+    assert_eq!(imported["connected"], false, "{response}");
+    let loaded = apatracode_config::load(&dir).unwrap();
+    assert!(loaded.config.mcp.servers.contains_key("imported"));
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "mcp/approve", "params": {"name": "imported"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["error"].is_null(), "{response}");
+    assert_eq!(response["result"]["server"]["source"], "ui", "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "mcp/approve", "params": {"name": "missing"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["error"].is_object(), "{response}");
+}

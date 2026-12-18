@@ -211,7 +211,20 @@ pub enum McpServerConfig {
         headers: HashMap<String, String>,
         #[serde(default)]
         disabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transport: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oauth: Option<McpOAuthConfig>,
     },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpOAuthConfig {
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
 }
 
 impl McpServerConfig {
@@ -612,11 +625,27 @@ fn validate_thinking(level: &str) -> Result<(), String> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpToken {
+    pub access_token: String,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub token_endpoint: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credentials {
     #[serde(default)]
     pub keys: HashMap<String, String>,
     #[serde(default)]
     pub pools: HashMap<String, Vec<NamedKey>>,
+    #[serde(default)]
+    pub mcp_tokens: HashMap<String, McpToken>,
 }
 
 #[derive(Debug, Clone)]
@@ -813,4 +842,20 @@ pub fn resolve_model_with_env(
         proxy,
         thinking,
     })
+}
+
+/// Names of MCP servers declared in a workspace `.apatracode/config.jsonc`, if any.
+pub fn workspace_mcp_servers(workspace: &Path) -> Vec<String> {
+    let path = workspace.join(".apatracode").join("config.jsonc");
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let cleaned = jsonc::strip(&text);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
+        return Vec::new();
+    };
+    value["mcp"]["servers"]
+        .as_object()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default()
 }
