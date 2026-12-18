@@ -1726,10 +1726,8 @@ impl ApatraApp {
                     });
                 }
             });
-        if save {
-            if let Some(patch) = self.settings.save_provider_form() {
-                self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
-            }
+        if save && let Some(patch) = self.settings.save_provider_form() {
+            self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
         }
         if cancel {
             self.settings.provider_form = None;
