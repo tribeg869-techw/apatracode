@@ -499,7 +499,7 @@ fn config_paths_resolve_relative_to_declaring_document() {
                 description: String::new()
             },
             ReferenceConfig {
-                path: abs(workspace.join("configs/extra.md")),
+                path: abs(workspace.join("configs").join("extra.md")),
                 description: String::new()
             },
         ]
