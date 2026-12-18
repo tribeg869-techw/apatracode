@@ -1,0 +1,373 @@
+//! Config (`config.jsonc`) and credentials (`credentials.json`, mode 0600).
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub mod jsonc;
+
+pub const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid config: {0}")]
+    Parse(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProviderService {
+    Anthropic,
+    Gemini,
+    OpenRouter,
+    OpenAiCompatible,
+}
+
+impl ProviderService {
+    pub fn default_base_url(self) -> &'static str {
+        match self {
+            ProviderService::Anthropic => "https://api.anthropic.com",
+            ProviderService::Gemini => "https://generativelanguage.googleapis.com",
+            ProviderService::OpenRouter => "https://openrouter.ai/api/v1",
+            ProviderService::OpenAiCompatible => "https://api.openai.com/v1",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelConfig {
+    pub id: String,
+    #[serde(default)]
+    pub context_window: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfig {
+    pub name: String,
+    pub service: ProviderService,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub models: Vec<ModelConfig>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionPreset {
+    Guard,
+    #[default]
+    Forge,
+    Blaze,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionEffect {
+    Allow,
+    Ask,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRule {
+    pub action: String,
+    pub resource: String,
+    pub effect: PermissionEffect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    En,
+    Id,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionConfig {
+    pub auto: bool,
+    pub trigger_percent: u8,
+    pub keep_tokens: u32,
+}
+
+impl Default for CompactionConfig {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            trigger_percent: 80,
+            keep_tokens: 15_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum McpServerConfig {
+    Local {
+        command: Vec<String>,
+        #[serde(default)]
+        environment: HashMap<String, String>,
+        #[serde(default)]
+        disabled: bool,
+    },
+    Remote {
+        url: String,
+        #[serde(default)]
+        headers: HashMap<String, String>,
+        #[serde(default)]
+        disabled: bool,
+    },
+}
+
+impl McpServerConfig {
+    pub fn is_disabled(&self) -> bool {
+        match self {
+            McpServerConfig::Local { disabled, .. } | McpServerConfig::Remote { disabled, .. } => {
+                *disabled
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpConfig {
+    #[serde(default)]
+    pub servers: HashMap<String, McpServerConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Config {
+    pub default_model: Option<String>,
+    pub permission: PermissionPreset,
+    pub permission_rules: Vec<PermissionRule>,
+    pub language: Language,
+    pub context_windows: HashMap<String, u32>,
+    pub compaction: CompactionConfig,
+    pub providers: HashMap<String, ProviderConfig>,
+    pub mcp: McpConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let mut providers = HashMap::new();
+        providers.insert(
+            "anthropic".to_string(),
+            ProviderConfig {
+                name: "Anthropic".to_string(),
+                service: ProviderService::Anthropic,
+                base_url: ProviderService::Anthropic.default_base_url().to_string(),
+                models: Vec::new(),
+            },
+        );
+        providers.insert(
+            "gemini".to_string(),
+            ProviderConfig {
+                name: "Gemini".to_string(),
+                service: ProviderService::Gemini,
+                base_url: ProviderService::Gemini.default_base_url().to_string(),
+                models: Vec::new(),
+            },
+        );
+        providers.insert(
+            "openrouter".to_string(),
+            ProviderConfig {
+                name: "OpenRouter".to_string(),
+                service: ProviderService::OpenRouter,
+                base_url: ProviderService::OpenRouter.default_base_url().to_string(),
+                models: Vec::new(),
+            },
+        );
+        providers.insert(
+            "openai".to_string(),
+            ProviderConfig {
+                name: "OpenAI".to_string(),
+                service: ProviderService::OpenAiCompatible,
+                base_url: ProviderService::OpenAiCompatible.default_base_url().to_string(),
+                models: Vec::new(),
+            },
+        );
+        Self {
+            default_model: None,
+            permission: PermissionPreset::Forge,
+            permission_rules: Vec::new(),
+            language: Language::En,
+            context_windows: HashMap::new(),
+            compaction: CompactionConfig::default(),
+            providers,
+            mcp: McpConfig::default(),
+        }
+    }
+}
+
+impl Config {
+    pub fn context_window(&self, model: &str) -> u32 {
+        if let Some(tokens) = self.context_windows.get(model) {
+            return *tokens;
+        }
+        for provider in self.providers.values() {
+            if let Some(entry) = provider.models.iter().find(|entry| entry.id == model)
+                && let Some(tokens) = entry.context_window
+            {
+                return tokens;
+            }
+        }
+        DEFAULT_CONTEXT_WINDOW
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Credentials {
+    #[serde(default)]
+    pub keys: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub config: Config,
+    pub credentials: Credentials,
+    pub config_path: PathBuf,
+    pub credentials_path: PathBuf,
+}
+
+pub fn config_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("config.jsonc")
+}
+
+pub fn credentials_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("credentials.json")
+}
+
+pub fn load(data_dir: &Path) -> Result<Loaded, ConfigError> {
+    let config_file = config_path(data_dir);
+    let config = if config_file.exists() {
+        let text = fs::read_to_string(&config_file)?;
+        let cleaned = jsonc::strip(&text);
+        serde_json::from_str::<Config>(&cleaned)
+            .map_err(|err| ConfigError::Parse(err.to_string()))?
+    } else {
+        Config::default()
+    };
+    let credentials_file = credentials_path(data_dir);
+    let credentials = if credentials_file.exists() {
+        let text = fs::read_to_string(&credentials_file)?;
+        serde_json::from_str(&text).map_err(|err| ConfigError::Parse(err.to_string()))?
+    } else {
+        Credentials::default()
+    };
+    Ok(Loaded {
+        config,
+        credentials,
+        config_path: config_file,
+        credentials_path: credentials_file,
+    })
+}
+
+pub fn save_config(data_dir: &Path, config: &Config) -> Result<(), ConfigError> {
+    fs::create_dir_all(data_dir)?;
+    let text = serde_json::to_string_pretty(config)
+        .map_err(|err| ConfigError::Parse(err.to_string()))?;
+    fs::write(config_path(data_dir), format!("{text}\n"))?;
+    Ok(())
+}
+
+pub fn save_credentials(data_dir: &Path, credentials: &Credentials) -> Result<(), ConfigError> {
+    fs::create_dir_all(data_dir)?;
+    let path = credentials_path(data_dir);
+    let text = serde_json::to_string_pretty(credentials)
+        .map_err(|err| ConfigError::Parse(err.to_string()))?;
+    fs::write(&path, format!("{text}\n"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedModel {
+    pub provider_id: String,
+    pub model: String,
+    pub base_url: String,
+    pub api_key: Option<String>,
+}
+
+fn provider_env_name(provider_id: &str) -> Option<&'static str> {
+    match provider_id {
+        "anthropic" => Some("ANTHROPIC_API_KEY"),
+        "gemini" => Some("GEMINI_API_KEY"),
+        "openrouter" => Some("OPENROUTER_API_KEY"),
+        "openai" => Some("OPENAI_API_KEY"),
+        _ => None,
+    }
+}
+
+/// Resolves the provider, model, base URL and API key. Environment variables
+/// (`APATRACODE_MODEL`, `APATRACODE_BASE_URL`, `APATRACODE_API_KEY` and the
+/// provider-specific key names) win over the config and credentials files.
+pub fn resolve_model(config: &Config, credentials: &Credentials) -> Option<ResolvedModel> {
+    resolve_model_with_env(config, credentials, |name| std::env::var(name).ok())
+}
+
+pub fn resolve_model_with_env(
+    config: &Config,
+    credentials: &Credentials,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<ResolvedModel> {
+    let env_value = |name: &str| env(name).filter(|value| !value.is_empty());
+    let env_model = env_value("APATRACODE_MODEL");
+
+    let (provider_id, model) = if let Some(model_value) = env_model {
+        if let Some((prefix, rest)) = model_value.split_once(':')
+            && config.providers.contains_key(prefix)
+        {
+            (prefix.to_string(), rest.to_string())
+        } else {
+            let provider_id = config
+                .default_model
+                .as_deref()
+                .and_then(|value| value.split_once(':'))
+                .map(|(provider, _)| provider.to_string())
+                .unwrap_or_else(|| "openai".to_string());
+            (provider_id, model_value)
+        }
+    } else {
+        let default = config.default_model.as_deref()?;
+        let (provider_id, model) = default.split_once(':')?;
+        (provider_id.to_string(), model.to_string())
+    };
+
+    let provider = config.providers.get(&provider_id);
+    let base_url = env_value("APATRACODE_BASE_URL")
+        .or_else(|| {
+            provider
+                .map(|p| p.base_url.clone())
+                .filter(|url| !url.is_empty())
+        })
+        .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+    let api_key = provider_env_name(&provider_id)
+        .and_then(&env_value)
+        .or_else(|| env_value("APATRACODE_API_KEY"))
+        .or_else(|| {
+            credentials
+                .keys
+                .get(&provider_id)
+                .filter(|key| !key.is_empty())
+                .cloned()
+        });
+
+    Some(ResolvedModel {
+        provider_id,
+        model,
+        base_url,
+        api_key,
+    })
+}

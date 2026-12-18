@@ -1,0 +1,160 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use apatracode_config::{
+    Config, Credentials, Language, McpServerConfig, ModelConfig, PermissionPreset,
+    ProviderConfig, ProviderService, load, save_config, save_credentials,
+};
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "apatracode-config-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn missing_files_give_defaults() {
+    let dir = temp_dir("defaults");
+    let loaded = load(&dir).unwrap();
+    assert_eq!(loaded.config.permission, PermissionPreset::Forge);
+    assert_eq!(loaded.config.language, Language::En);
+    assert!(loaded.config.compaction.auto);
+    assert_eq!(loaded.config.compaction.trigger_percent, 80);
+    assert_eq!(loaded.config.compaction.keep_tokens, 15_000);
+    assert!(loaded.config.mcp.servers.is_empty());
+    assert!(loaded.config.providers.contains_key("openrouter"));
+    assert!(loaded.config.providers.contains_key("anthropic"));
+    assert_eq!(loaded.config.context_window("unknown"), 128_000);
+}
+
+#[test]
+fn jsonc_comments_and_trailing_commas_parse() {
+    let dir = temp_dir("jsonc");
+    std::fs::write(
+        dir.join("config.jsonc"),
+        r#"{
+          // line comment
+          "permission": "blaze",
+          /* block
+             comment */
+          "language": "id",
+          "defaultModel": "openrouter:model-x",
+          "providers": {
+            "openrouter": {
+              "name": "OpenRouter",
+              "service": "open-router",
+              "baseUrl": "https://openrouter.ai/api/v1", // url with // stays
+              "models": [ { "id": "model-x", "contextWindow": 64000 }, ],
+            },
+          },
+        }"#,
+    )
+    .unwrap();
+    let loaded = load(&dir).unwrap();
+    assert_eq!(loaded.config.permission, PermissionPreset::Blaze);
+    assert_eq!(loaded.config.language, Language::Id);
+    assert_eq!(loaded.config.context_window("model-x"), 64_000);
+    assert_eq!(
+        loaded.config.providers["openrouter"].base_url,
+        "https://openrouter.ai/api/v1"
+    );
+}
+
+#[test]
+fn save_and_load_round_trip_and_credentials_mode() {
+    let dir = temp_dir("roundtrip");
+    let mut config = Config::default();
+    config.permission = PermissionPreset::Guard;
+    config.language = Language::Id;
+    config.default_model = Some("anthropic:claude-x".into());
+    config.providers.insert(
+        "local".into(),
+        ProviderConfig {
+            name: "Local".into(),
+            service: ProviderService::OpenAiCompatible,
+            base_url: "http://127.0.0.1:8080/v1".into(),
+            models: vec![ModelConfig {
+                id: "qwen".into(),
+                context_window: Some(32_000),
+            }],
+        },
+    );
+    config.mcp.servers.insert(
+        "docs".into(),
+        McpServerConfig::Local {
+            command: vec!["npx".into(), "-y".into(), "docs-mcp".into()],
+            environment: HashMap::from([("LOG".into(), "info".into())]),
+            disabled: false,
+        },
+    );
+    config.mcp.servers.insert(
+        "remote".into(),
+        McpServerConfig::Remote {
+            url: "https://mcp.example.com/mcp".into(),
+            headers: HashMap::new(),
+            disabled: true,
+        },
+    );
+    save_config(&dir, &config).unwrap();
+
+    let credentials = Credentials {
+        keys: HashMap::from([("anthropic".into(), "sk-test".into())]),
+    };
+    save_credentials(&dir, &credentials).unwrap();
+
+    let loaded = load(&dir).unwrap();
+    assert_eq!(loaded.config, config);
+    assert_eq!(loaded.credentials, credentials);
+    assert!(loaded.config.mcp.servers["remote"].is_disabled());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.join("credentials.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
+
+#[test]
+fn config_file_credentials_and_env_precedence() {
+    let dir = temp_dir("resolve");
+    let mut config = Config::default();
+    config.default_model = Some("openrouter:or-model".into());
+    save_config(&dir, &config).unwrap();
+    let credentials = Credentials {
+        keys: HashMap::from([("openrouter".into(), "cred-key".into())]),
+    };
+    save_credentials(&dir, &credentials).unwrap();
+    let loaded = load(&dir).unwrap();
+
+    let empty = |_: &str| None;
+    let base = apatracode_config::resolve_model_with_env(&loaded.config, &loaded.credentials, empty)
+        .expect("resolved");
+    assert_eq!(base.provider_id, "openrouter");
+    assert_eq!(base.model, "or-model");
+    assert_eq!(base.api_key.as_deref(), Some("cred-key"));
+
+    let env = HashMap::from([
+        ("APATRACODE_MODEL", "anthropic:claude-x"),
+        ("APATRACODE_API_KEY", "env-key"),
+    ]);
+    let overridden = apatracode_config::resolve_model_with_env(
+        &loaded.config,
+        &loaded.credentials,
+        |name| env.get(name).map(|value| value.to_string()),
+    )
+    .expect("resolved");
+    assert_eq!(overridden.provider_id, "anthropic");
+    assert_eq!(overridden.model, "claude-x");
+    assert_eq!(overridden.api_key.as_deref(), Some("env-key"));
+    assert!(overridden.base_url.contains("anthropic.com"));
+}
