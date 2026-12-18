@@ -16,7 +16,7 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 
 fn is_public_v4(ip: Ipv4Addr) -> bool {
     let octets = ip.octets();
-    if ip.is_unspecified()
+    !(ip.is_unspecified()
         || ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
@@ -26,11 +26,7 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || octets[0] >= 240
         || (octets[0] == 100 && (64..=127).contains(&octets[1]))
         || (octets[0] == 198 && (18..=19).contains(&octets[1]))
-        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-    {
-        return false;
-    }
-    true
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0))
 }
 
 fn is_public_v6(ip: Ipv6Addr) -> bool {
