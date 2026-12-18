@@ -533,9 +533,8 @@ async fn key_rotation_custom_headers_and_thinking_body() {
     let mut stream = provider.stream(request());
     let mut texts = Vec::new();
     while let Some(item) = stream.next().await {
-        match item.unwrap() {
-            ProviderEvent::TextDelta(text) => texts.push(text),
-            _ => {}
+        if let ProviderEvent::TextDelta(text) = item.unwrap() {
+            texts.push(text);
         }
     }
     assert_eq!(texts, vec!["ok"]);
