@@ -109,6 +109,12 @@ enum Resume {
     Session(String),
 }
 
+struct ToolsColumn {
+    read: Vec<String>,
+    write: Vec<String>,
+    shell: Vec<String>,
+}
+
 struct ScreenCtx<'a> {
     model: &'a str,
     session_id: &'a str,
@@ -333,17 +339,17 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
     let mut read_tools = Vec::new();
     let mut write_tools = Vec::new();
     let mut shell_tools = Vec::new();
-    if let Ok(value) = engine.request(rpc::TOOLS_LIST, json!({})).await {
-        if let Some(tools) = value["tools"].as_array() {
-            for tool in tools {
-                let Some(id) = tool["id"].as_str() else {
-                    continue;
-                };
-                match tool["risk"].as_str() {
-                    Some("read") => read_tools.push(id.to_string()),
-                    Some("write") => write_tools.push(id.to_string()),
-                    _ => shell_tools.push(id.to_string()),
-                }
+    if let Ok(value) = engine.request(rpc::TOOLS_LIST, json!({})).await
+        && let Some(tools) = value["tools"].as_array()
+    {
+        for tool in tools {
+            let Some(id) = tool["id"].as_str() else {
+                continue;
+            };
+            match tool["risk"].as_str() {
+                Some("read") => read_tools.push(id.to_string()),
+                Some("write") => write_tools.push(id.to_string()),
+                _ => shell_tools.push(id.to_string()),
             }
         }
     }
@@ -361,9 +367,11 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
         &session_id,
         &model,
         &cwd_text,
-        &read_tools,
-        &write_tools,
-        &shell_tools,
+        &ToolsColumn {
+            read: read_tools,
+            write: write_tools,
+            shell: shell_tools,
+        },
     )
     .await;
     ratatui::restore();
@@ -377,9 +385,7 @@ async fn tui_loop(
     session_id: &str,
     model: &str,
     cwd: &str,
-    read_tools: &[String],
-    write_tools: &[String],
-    shell_tools: &[String],
+    tools: &ToolsColumn,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     std::thread::spawn(move || {
@@ -394,9 +400,9 @@ async fn tui_loop(
         model,
         session_id,
         cwd,
-        read_tools,
-        write_tools,
-        shell_tools,
+        read_tools: &tools.read,
+        write_tools: &tools.write,
+        shell_tools: &tools.shell,
     };
     let mut state = AnimState::new();
     state
