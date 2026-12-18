@@ -1106,3 +1106,59 @@ fn agent_state_reads_config_and_sets_params() {
     agent.apply_session(&json!({"agent": "  "}));
     assert!(agent.current.is_none());
 }
+
+#[test]
+fn automation_state_parses_adds_toggles_and_updates() {
+    let mut state = AutomationState::default();
+    state.apply(&json!({"automations": [
+        {"id": "a1", "prompt": "Nightly tests", "schedule": {"kind": "daily", "hour": 9, "minute": 5}, "enabled": true},
+        {"id": "a2", "prompt": "Ping", "schedule": {"kind": "hourly", "minute": 30}, "enabled": false, "model": "openai:m"}
+    ]}));
+    assert_eq!(state.items.len(), 2);
+    assert_eq!(state.items[0].schedule_label, "daily @ 09:05");
+    assert_eq!(state.items[1].schedule_label, "hourly @ :30");
+    assert_eq!(state.items[1].model.as_deref(), Some("openai:m"));
+
+    assert!(state.add_params().is_none());
+    assert!(state.error.as_deref().unwrap_or_default().contains("required"));
+    state.draft.prompt = "Run lint".into();
+    state.draft.workspace = "/w".into();
+    let params = state.add_params().expect("params");
+    assert_eq!(params["prompt"], "Run lint");
+    assert_eq!(params["schedule"], json!({"kind": "daily", "hour": 9, "minute": 0}));
+    assert_eq!(params["workspace"], "/w");
+    assert!(state.draft.prompt.is_empty());
+    assert_eq!(state.draft.kind, "daily");
+
+    state.draft.kind = "hourly".into();
+    state.draft.prompt = "Hourly".into();
+    state.draft.minute = "60".into();
+    assert!(state.add_params().is_none());
+    state.draft.minute = "15".into();
+    assert_eq!(
+        state.add_params().unwrap()["schedule"],
+        json!({"kind": "hourly", "minute": 15})
+    );
+
+    state.draft.kind = "once".into();
+    state.draft.prompt = "Once".into();
+    state.draft.at_minute = "42".into();
+    assert_eq!(
+        state.add_params().unwrap()["schedule"],
+        json!({"kind": "once", "at_minute": 42})
+    );
+
+    state.apply_one(&json!({"automation": {
+        "id": "a1", "prompt": "Nightly tests", "schedule": {"kind": "daily", "hour": 9, "minute": 5}, "enabled": false
+    }}));
+    assert!(!state.items.iter().find(|row| row.id == "a1").unwrap().enabled);
+    state.apply_one(&json!({"automation": {
+        "id": "a3", "prompt": "New", "schedule": {"kind": "once", "at_minute": 7}, "enabled": true
+    }}));
+    assert_eq!(state.items.len(), 3);
+    assert_eq!(
+        state.toggle_params("a1", true),
+        json!({"id": "a1", "enabled": true})
+    );
+    assert_eq!(state.remove_params("a1"), json!({"id": "a1"}));
+}

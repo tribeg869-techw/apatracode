@@ -519,7 +519,11 @@ fn queued_messages_update_reorder_and_take_survive_reload() {
             .collect::<Vec<_>>(),
         order
     );
-    assert!(engine.reorder_queued(&session_id, &[a.id.clone()]).is_err());
+    assert!(
+        engine
+            .reorder_queued(&session_id, std::slice::from_ref(&a.id))
+            .is_err()
+    );
     let taken = engine.take_queued(&session_id, &c.id).unwrap();
     assert_eq!(taken.content, "third");
     assert!(engine.take_queued(&session_id, &c.id).is_err());

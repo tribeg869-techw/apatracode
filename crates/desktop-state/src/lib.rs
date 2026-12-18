@@ -1986,6 +1986,167 @@ impl QueueState {
     }
 }
 
+// ---------- Automations ----------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationRow {
+    pub id: String,
+    pub prompt: String,
+    pub schedule_label: String,
+    pub enabled: bool,
+    pub workspace: Option<String>,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationDraft {
+    pub prompt: String,
+    pub kind: String,
+    pub minute: String,
+    pub hour: String,
+    pub at_minute: String,
+    pub workspace: String,
+    pub model: String,
+}
+
+impl Default for AutomationDraft {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            kind: "daily".to_string(),
+            minute: "0".to_string(),
+            hour: "9".to_string(),
+            at_minute: String::new(),
+            workspace: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct AutomationState {
+    pub items: Vec<AutomationRow>,
+    pub draft: AutomationDraft,
+    pub error: Option<String>,
+}
+
+fn automation_row(value: &Value) -> Option<AutomationRow> {
+    let id = value["id"].as_str()?;
+    let kind = value["schedule"]["kind"].as_str().unwrap_or_default();
+    let schedule_label = match kind {
+        "once" => format!(
+            "once @ {}",
+            value["schedule"]["at_minute"].as_i64().unwrap_or_default()
+        ),
+        "hourly" => format!(
+            "hourly @ :{:02}",
+            value["schedule"]["minute"].as_u64().unwrap_or_default()
+        ),
+        "daily" => format!(
+            "daily @ {:02}:{:02}",
+            value["schedule"]["hour"].as_u64().unwrap_or_default(),
+            value["schedule"]["minute"].as_u64().unwrap_or_default()
+        ),
+        other => other.to_string(),
+    };
+    Some(AutomationRow {
+        id: id.to_string(),
+        prompt: value["prompt"].as_str().unwrap_or_default().to_string(),
+        schedule_label,
+        enabled: value["enabled"].as_bool().unwrap_or(true),
+        workspace: value["workspace"].as_str().map(str::to_string),
+        model: value["model"].as_str().map(str::to_string),
+    })
+}
+
+impl AutomationState {
+    pub fn apply(&mut self, value: &Value) {
+        self.items = value["automations"]
+            .as_array()
+            .map(|items| items.iter().filter_map(automation_row).collect())
+            .unwrap_or_default();
+    }
+
+    /// Updates or inserts one automation from an `automation/*` response.
+    pub fn apply_one(&mut self, value: &Value) {
+        let Some(row) = automation_row(&value["automation"]) else {
+            return;
+        };
+        if let Some(existing) = self.items.iter_mut().find(|item| item.id == row.id) {
+            *existing = row;
+        } else {
+            self.items.push(row);
+        }
+    }
+
+    /// Params for `automation/add` from the draft; clears the draft on success.
+    pub fn add_params(&mut self) -> Option<Value> {
+        let prompt = self.draft.prompt.trim().to_string();
+        if prompt.is_empty() {
+            self.error = Some("Automation prompt is required".to_string());
+            return None;
+        }
+        let schedule = match self.draft.kind.as_str() {
+            "once" => match self.draft.at_minute.trim().parse::<i64>() {
+                Ok(at_minute) if at_minute >= 0 => {
+                    json!({"kind": "once", "at_minute": at_minute})
+                }
+                _ => {
+                    self.error = Some("Minute must be a non-negative number".to_string());
+                    return None;
+                }
+            },
+            "hourly" => match self.draft.minute.trim().parse::<u32>() {
+                Ok(value) if value < 60 => json!({"kind": "hourly", "minute": value}),
+                _ => {
+                    self.error = Some("Minute must be 0-59".to_string());
+                    return None;
+                }
+            },
+            "daily" => {
+                let hour = self.draft.hour.trim().parse::<u32>().ok();
+                let minute = self.draft.minute.trim().parse::<u32>().ok();
+                match (hour, minute) {
+                    (Some(hour), Some(minute)) if hour < 24 && minute < 60 => {
+                        json!({"kind": "daily", "hour": hour, "minute": minute})
+                    }
+                    _ => {
+                        self.error = Some("Time must be hour 0-23 and minute 0-59".to_string());
+                        return None;
+                    }
+                }
+            }
+            _ => {
+                self.error = Some("Choose once, hourly or daily".to_string());
+                return None;
+            }
+        };
+        let mut params = json!({"prompt": prompt, "schedule": schedule});
+        let workspace = self.draft.workspace.trim();
+        if !workspace.is_empty() {
+            params["workspace"] = Value::String(workspace.to_string());
+        }
+        let model = self.draft.model.trim();
+        if !model.is_empty() {
+            params["model"] = Value::String(model.to_string());
+        }
+        self.draft = AutomationDraft {
+            kind: self.draft.kind.clone(),
+            ..AutomationDraft::default()
+        };
+        self.error = None;
+        Some(params)
+    }
+
+    pub fn toggle_params(&self, id: &str, enabled: bool) -> Value {
+        json!({"id": id, "enabled": enabled})
+    }
+
+    pub fn remove_params(&self, id: &str) -> Value {
+        json!({"id": id})
+    }
+}
+
 // ---------- Agent ----------
 
 #[derive(Debug, Default)]
