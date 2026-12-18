@@ -61,9 +61,7 @@ enum RespKind {
     FindResults,
     FilesPreview { path: String },
     FindPreview { path: String },
-    Config,
     ConfigSet,
-    McpList,
     McpAction,
     ProviderTest,
     Compact,
@@ -262,13 +260,12 @@ impl ApatraApp {
                     if let Some(permission) = config["permission"].as_str() {
                         app.permission = permission.to_string();
                     }
-                    if let Some(default_model) = config["defaultModel"].as_str() {
-                        if let Some((provider_id, model)) = default_model.split_once(':') {
-                            app.model = model.to_string();
-                            if let Some(base) = config["providers"][provider_id]["baseUrl"].as_str()
-                            {
-                                app.base_url = base.to_string();
-                            }
+                    if let Some(default_model) = config["defaultModel"].as_str()
+                        && let Some((provider_id, model)) = default_model.split_once(':')
+                    {
+                        app.model = model.to_string();
+                        if let Some(base) = config["providers"][provider_id]["baseUrl"].as_str() {
+                            app.base_url = base.to_string();
                         }
                     }
                 }
@@ -522,22 +519,19 @@ impl ApatraApp {
                         self.running = false;
                         self.mode = "inferno".to_string();
                     }
-                    (RespKind::Config, Ok(value)) | (RespKind::ConfigSet, Ok(value)) => {
+                    (RespKind::ConfigSet, Ok(value)) => {
                         self.settings.apply_config(&value);
                         if let Some(permission) = value["permission"].as_str() {
                             self.permission = permission.to_string();
                         }
-                        if let Some(language) = value["language"].as_str() {
-                            if let Some(language) = apatracode_i18n::Language::parse(language) {
-                                set_language(language);
-                            }
+                        if let Some(language) = value["language"].as_str()
+                            && let Some(language) = apatracode_i18n::Language::parse(language)
+                        {
+                            set_language(language);
                         }
                     }
                     (RespKind::ConfigSet, Err(err)) => {
                         self.settings.set_test_result(false, err);
-                    }
-                    (RespKind::McpList, Ok(value)) => {
-                        self.settings.apply_mcp_status(&value["servers"]);
                     }
                     (RespKind::McpAction, Ok(value)) => {
                         let statuses = json!([value["server"].clone()]);
@@ -1781,19 +1775,18 @@ impl ApatraApp {
                 }
             });
         self.settings_open = open;
-        if let Some((provider_id, model)) = self
-            .settings
-            .default_model
-            .split_once(':')
-            .map(|(p, m)| (p.to_string(), m.to_string()))
+        if provider_test
+            && let Some((provider_id, model)) = self
+                .settings
+                .default_model
+                .split_once(':')
+                .map(|(p, m)| (p.to_string(), m.to_string()))
         {
-            if provider_test {
-                self.request(
-                    RespKind::ProviderTest,
-                    rpc::PROVIDER_TEST,
-                    json!({"providerId": provider_id, "model": model}),
-                );
-            }
+            self.request(
+                RespKind::ProviderTest,
+                rpc::PROVIDER_TEST,
+                json!({"providerId": provider_id, "model": model}),
+            );
         }
         if let Some(patch) = provider_patch {
             self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
