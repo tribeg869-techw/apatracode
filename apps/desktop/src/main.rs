@@ -1035,7 +1035,7 @@ impl ApatraApp {
                             .hint_text("Ask for follow-up changes…")
                             .desired_rows(2)
                             .desired_width((ui.available_width() - 70.0).max(120.0))
-                            .frame(false),
+                            .frame(Frame::new()),
                     );
                     ui.vertical(|ui| {
                         if ui.small_button("📎").on_hover_text("Attach a file").clicked()
