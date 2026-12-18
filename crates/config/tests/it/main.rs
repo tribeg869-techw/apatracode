@@ -68,10 +68,12 @@ fn jsonc_comments_and_trailing_commas_parse() {
 #[test]
 fn save_and_load_round_trip_and_credentials_mode() {
     let dir = temp_dir("roundtrip");
-    let mut config = Config::default();
-    config.permission = PermissionPreset::Guard;
-    config.language = Language::Id;
-    config.default_model = Some("anthropic:claude-x".into());
+    let mut config = Config {
+        permission: PermissionPreset::Guard,
+        language: Language::Id,
+        default_model: Some("anthropic:claude-x".into()),
+        ..Config::default()
+    };
     config.providers.insert(
         "local".into(),
         ProviderConfig {
@@ -127,8 +129,10 @@ fn save_and_load_round_trip_and_credentials_mode() {
 #[test]
 fn config_file_credentials_and_env_precedence() {
     let dir = temp_dir("resolve");
-    let mut config = Config::default();
-    config.default_model = Some("openrouter:or-model".into());
+    let config = Config {
+        default_model: Some("openrouter:or-model".into()),
+        ..Config::default()
+    };
     save_config(&dir, &config).unwrap();
     let credentials = Credentials {
         keys: HashMap::from([("openrouter".into(), "cred-key".into())]),
