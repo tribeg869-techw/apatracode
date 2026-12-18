@@ -32,16 +32,11 @@ pub enum EngineError {
     Compaction(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     Spark,
+    #[default]
     Inferno,
-}
-
-impl Default for Mode {
-    fn default() -> Self {
-        Mode::Inferno
-    }
 }
 
 impl Mode {
@@ -393,7 +388,7 @@ impl Engine {
             .permission_rules
             .iter()
             .filter(|rule| rule.action == action && rule_matches(resource, &rule.resource))
-            .last()
+            .next_back()
             .map(|rule| rule.effect)
     }
 
@@ -417,22 +412,22 @@ impl Engine {
         }
 
         let resource = tool_resource(call);
-        let ask = match self.permission_rule(spec.risk, &resource) {
-            Some(PermissionEffect::Deny) => {
-                return Ok(Some((
-                    false,
-                    "Denied by permission rules".to_string(),
-                    None,
-                )));
-            }
+        let rule = self.permission_rule(spec.risk, &resource);
+        if matches!(rule, Some(PermissionEffect::Deny)) {
+            return Ok(Some((
+                false,
+                "Denied by permission rules".to_string(),
+                None,
+            )));
+        }
+        let default_auto = matches!(
+            (self.permission(ctx.session_id), spec.risk),
+            (_, Risk::Read) | (PermissionPreset::Blaze, _) | (PermissionPreset::Forge, Risk::Write)
+        );
+        let ask = match rule {
             Some(PermissionEffect::Allow) => false,
             Some(PermissionEffect::Ask) => true,
-            None => match (self.permission(ctx.session_id), spec.risk) {
-                (_, Risk::Read) => false,
-                (PermissionPreset::Blaze, _) => false,
-                (PermissionPreset::Forge, Risk::Write) => false,
-                _ => true,
-            },
+            _ => !default_auto,
         };
 
         if ask && !self.is_allowed(ctx.session_id, spec.id) {
