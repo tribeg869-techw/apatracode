@@ -22,22 +22,28 @@ fn main() {
                 "capabilities": {},
                 "serverInfo": { "name": "fake", "version": "0.1" }
             }),
-            "tools/list" => json!({
-                "tools": [
-                    {
-                        "name": "echo",
-                        "description": "Echo text",
-                        "inputSchema": { "type": "object" },
-                        "annotations": { "readOnlyHint": false }
-                    },
-                    {
-                        "name": "read_thing",
-                        "description": "Read",
-                        "inputSchema": { "type": "object" },
-                        "annotations": { "readOnlyHint": true }
-                    }
-                ]
-            }),
+            "tools/list" => {
+                if value["params"]["cursor"].as_str() == Some("next") {
+                    json!({
+                        "tools": [{
+                            "name": "read_thing",
+                            "description": "Read",
+                            "inputSchema": { "type": "object" },
+                            "annotations": { "readOnlyHint": true }
+                        }]
+                    })
+                } else {
+                    json!({
+                        "tools": [{
+                            "name": "echo",
+                            "description": "Echo text",
+                            "inputSchema": { "type": "object" },
+                            "annotations": { "readOnlyHint": false }
+                        }],
+                        "nextCursor": "next"
+                    })
+                }
+            }
             "tools/call" => {
                 let name = value["params"]["name"].as_str().unwrap_or("");
                 let text = value["params"]["arguments"]["text"].as_str().unwrap_or("");

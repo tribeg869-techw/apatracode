@@ -227,11 +227,11 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
             let language = from_config_language(loaded.config.language);
             let model = apatracode_config::resolve_model(&loaded.config, &loaded.credentials)
                 .map(|resolved| resolved.model)
-                .unwrap_or_else(|| "no model".to_string());
+                .unwrap_or_else(|| t("no model"));
             (model, language)
         }
         Err(error) => {
-            config_notice = Some(format!("config error: {error}"));
+            config_notice = Some(format!("{}: {error}", t("config error")));
             let _ = UiLanguage::En;
             (
                 std::env::var("APATRACODE_MODEL").unwrap_or_else(|_| "no model".to_string()),
@@ -246,9 +246,9 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
             let path = std::path::PathBuf::from(&dir);
             let path = path
                 .canonicalize()
-                .map_err(|err| format!("cannot open `{dir}`: {err}"))?;
+                .map_err(|err| format!("{} `{dir}`: {err}", t("cannot open")))?;
             if !path.is_dir() {
-                return Err(format!("`{dir}` is not a directory").into());
+                return Err(format!("`{dir}` {}", t("is not a directory")).into());
             }
             path
         }
@@ -267,7 +267,7 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
                 .await?;
             session["session_id"]
                 .as_str()
-                .ok_or("session/new returned no session_id")?
+                .ok_or_else(|| t("session/new returned no session_id"))?
                 .to_string()
         }
         Resume::Latest => {
@@ -280,7 +280,7 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
                     .await?;
                 session["session_id"]
                     .as_str()
-                    .ok_or("session/new returned no session_id")?
+                    .ok_or_else(|| t("session/new returned no session_id"))?
                     .to_string()
             } else {
                 app.load_history(
@@ -291,7 +291,7 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
                 );
                 latest["session"]["session_id"]
                     .as_str()
-                    .ok_or("session/latest returned no session_id")?
+                    .ok_or_else(|| t("session/latest returned no session_id"))?
                     .to_string()
             }
         }
@@ -307,7 +307,7 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
             );
             session["session_id"]
                 .as_str()
-                .ok_or("session/resume returned no session_id")?
+                .ok_or_else(|| t("session/resume returned no session_id"))?
                 .to_string()
         }
     };
@@ -387,7 +387,7 @@ async fn tui_loop(
                         {
                             let params = json!({"approval_id": approval_id, "decision": decision});
                             if let Err(err) = engine.request(rpc::APPROVAL_RESPOND, params).await {
-                                app.transcript.push(Block::Notice(format!("error: {err}")));
+                                app.transcript.push(Block::Notice(format!("{}: {err}", t("error"))));
                             }
                         }
                     }
@@ -402,7 +402,7 @@ async fn tui_loop(
                         {
                             Ok(_) => app.set_permission(&next),
                             Err(err) => {
-                                app.transcript.push(Block::Notice(format!("error: {err}")));
+                                app.transcript.push(Block::Notice(format!("{}: {err}", t("error"))));
                             }
                         }
                     }
@@ -417,14 +417,14 @@ async fn tui_loop(
                         {
                             Ok(_) => {
                                 app.mode = next.to_string();
-                                app.transcript.push(Block::Notice(format!("mode: {next}")));
+                                app.transcript.push(Block::Notice(format!("{}: {next}", t("mode"))));
                                 state.header.add_effect(fx::fade_from_fg(
                                     Color::Rgb(255, 200, 0),
                                     (300, Interpolation::QuadOut),
                                 ));
                             }
                             Err(err) => {
-                                app.transcript.push(Block::Notice(format!("error: {err}")));
+                                app.transcript.push(Block::Notice(format!("{}: {err}", t("error"))));
                             }
                         }
                     }
@@ -442,7 +442,7 @@ async fn tui_loop(
                     }
                     KeyCode::Enter => {
                         if app.running {
-                            app.transcript.push(Block::Notice("a turn is already running".to_string()));
+                            app.transcript.push(Block::Notice(t("a turn is already running")));
                         } else {
                             match app.command() {
                                 CliCommand::None => {}
@@ -463,7 +463,7 @@ async fn tui_loop(
                                             )));
                                         }
                                         Err(err) => {
-                                            app.transcript.push(Block::Notice(format!("error: {err}")));
+                                            app.transcript.push(Block::Notice(format!("{}: {err}", t("error"))));
                                         }
                                     }
                                 }
@@ -492,7 +492,7 @@ async fn tui_loop(
                                     ));
                                 }
                                 Err(err) => {
-                                    app.transcript.push(Block::Notice(format!("error: {err}")));
+                                    app.transcript.push(Block::Notice(format!("{}: {err}", t("error"))));
                                 }
                             }
                                 }
@@ -563,6 +563,11 @@ fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &m
         ])
         .split(frame.area());
 
+    let header_mode = t(if app.mode == "spark" {
+        "Spark"
+    } else {
+        "Inferno"
+    });
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
             " Apatracode ",
@@ -575,7 +580,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &m
             " {} · {} · {}",
             env!("CARGO_PKG_VERSION"),
             screen.model,
-            app.mode
+            header_mode
         )),
     ]));
     frame.render_widget(header, chunks[0]);
@@ -598,14 +603,15 @@ fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &m
             "{} · {}",
             request.tool, request.summary
         ))];
-        let diff = request.diff.as_deref().unwrap_or("(no diff preview)");
+        let no_preview = t("(no diff preview)");
+        let diff = request.diff.as_deref().unwrap_or(no_preview.as_str());
         for line in diff.lines().take(10) {
             approval_lines.push(Line::from(line.to_string()));
         }
-        approval_lines.push(Line::from("y allow once · a allow session · n deny"));
+        approval_lines.push(Line::from(t("y allow once · a allow session · n deny")));
         let paragraph = Paragraph::new(Text::from(approval_lines)).block(
             WidgetBlock::bordered()
-                .title("approval needed")
+                .title(t("approval needed"))
                 .border_style(Style::default().fg(pulse_color(state.tick))),
         );
         frame.render_widget(paragraph, chunks[2]);
@@ -621,7 +627,9 @@ fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &m
         };
         let input = Paragraph::new(format!("{}{cursor}", app.input)).block(
             WidgetBlock::bordered()
-                .title("input (Enter send · Tab mode · Esc cancel · Ctrl+Q quit)")
+                .title(t(
+                    "input (Enter send · Tab mode · Esc cancel · Ctrl+Q quit)",
+                ))
                 .border_style(border),
         );
         frame.render_widget(input, chunks[2]);
@@ -663,52 +671,56 @@ fn draw_welcome(
 
     let tool_lines = vec![
         Line::from(vec![
-            Span::styled("read  ", Style::default().fg(Color::Green)),
+            Span::styled(t("read  "), Style::default().fg(Color::Green)),
             Span::raw("read_file"),
         ]),
         Line::from(vec![
-            Span::styled("write ", Style::default().fg(Color::Yellow)),
+            Span::styled(t("write "), Style::default().fg(Color::Yellow)),
             Span::raw("write_file, edit_file"),
         ]),
         Line::from(vec![
-            Span::styled("shell ", Style::default().fg(Color::Red)),
+            Span::styled(t("shell "), Style::default().fg(Color::Red)),
             Span::raw("run_command"),
         ]),
         Line::from(""),
-        Line::from("Tab switches plan/build; plan hides the write tools."),
+        Line::from(t("Tab switches plan/build; plan hides the write tools.")),
     ];
     frame.render_widget(
         Paragraph::new(Text::from(tool_lines))
             .wrap(Wrap { trim: false })
-            .block(WidgetBlock::bordered().title("tools")),
+            .block(WidgetBlock::bordered().title(t("tools"))),
         columns[0],
     );
 
     let short_session: String = screen.session_id.chars().take(8).collect();
     let info_lines = vec![
         Line::from(vec![
-            Span::styled("model   ", Style::default().fg(Color::DarkGray)),
+            Span::styled(t("model   "), Style::default().fg(Color::DarkGray)),
             Span::raw(screen.model.to_string()),
         ]),
         Line::from(vec![
-            Span::styled("mode    ", Style::default().fg(Color::DarkGray)),
-            Span::raw(app.mode.clone()),
+            Span::styled(t("mode    "), Style::default().fg(Color::DarkGray)),
+            Span::raw(t(if app.mode == "spark" {
+                "Spark"
+            } else {
+                "Inferno"
+            })),
         ]),
         Line::from(vec![
-            Span::styled("session ", Style::default().fg(Color::DarkGray)),
+            Span::styled(t("session "), Style::default().fg(Color::DarkGray)),
             Span::raw(short_session),
         ]),
         Line::from(vec![
-            Span::styled("cwd     ", Style::default().fg(Color::DarkGray)),
+            Span::styled(t("cwd     "), Style::default().fg(Color::DarkGray)),
             Span::raw(screen.cwd.to_string()),
         ]),
         Line::from(""),
-        Line::from("Type a prompt below and press Enter."),
+        Line::from(t("Type a prompt below and press Enter.")),
     ];
     frame.render_widget(
         Paragraph::new(Text::from(info_lines))
             .wrap(Wrap { trim: false })
-            .block(WidgetBlock::bordered().title("session")),
+            .block(WidgetBlock::bordered().title(t("session"))),
         columns[1],
     );
 }
@@ -717,14 +729,14 @@ fn draw_transcript(frame: &mut ratatui::Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     for block in &app.transcript {
         match block {
-            Block::User(text) => lines.push(Line::from(format!("you> {text}"))),
-            Block::Assistant(text) => lines.push(Line::from(format!("ai> {text}"))),
-            Block::ToolCall { tool } => lines.push(Line::from(format!("tool> {tool}"))),
+            Block::User(text) => lines.push(Line::from(format!("{}> {text}", t("you")))),
+            Block::Assistant(text) => lines.push(Line::from(format!("{}> {text}", t("ai")))),
+            Block::ToolCall { tool } => lines.push(Line::from(format!("{}> {tool}", t("tool")))),
             Block::ToolResult { ok, content } => {
                 let first = content.lines().next().unwrap_or("");
                 lines.push(Line::from(format!(
                     "{}> {}",
-                    if *ok { "ok" } else { "err" },
+                    &if *ok { t("ok") } else { t("err") },
                     first
                 )));
             }
@@ -746,9 +758,9 @@ fn draw_statusline(
 ) {
     let (bar, pct) = context_stats(app);
     let activity = if app.running {
-        format!("{} running", spinner(state.tick))
+        format!("{} {}", spinner(state.tick), t("running"))
     } else {
-        "idle".to_string()
+        t("idle")
     };
     let short_session: String = screen.session_id.chars().take(8).collect();
     let mode_label = t(if app.mode == "spark" {

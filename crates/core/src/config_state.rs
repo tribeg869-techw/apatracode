@@ -136,9 +136,22 @@ impl ConfigState {
                 }
             }
         }
-        if let Some(mcp) = patch.get("mcp") {
-            self.config.mcp = serde_json::from_value(mcp.clone())
-                .map_err(|error| ConfigError::Parse(format!("mcp: {error}")))?;
+        if let Some(servers) = patch
+            .get("mcp")
+            .and_then(|mcp| mcp.get("servers"))
+            .and_then(Value::as_object)
+        {
+            for (name, value) in servers {
+                if value.is_null() {
+                    self.config.mcp.servers.remove(name);
+                    continue;
+                }
+                let server: apatracode_config::McpServerConfig =
+                    serde_json::from_value(value.clone()).map_err(|error| {
+                        ConfigError::Parse(format!("mcp server `{name}`: {error}"))
+                    })?;
+                self.config.mcp.servers.insert(name.clone(), server);
+            }
         }
         self.persist()
     }

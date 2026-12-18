@@ -83,7 +83,8 @@ impl App {
                     TurnEnd::Cancelled => "Turn finished: Cancelled",
                     TurnEnd::Error => "Turn finished: Error",
                 };
-                self.transcript.push(Block::Notice(label.to_string()));
+                self.transcript
+                    .push(Block::Notice(apatracode_i18n::t(label)));
             }
         }
     }

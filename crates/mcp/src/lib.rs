@@ -98,24 +98,38 @@ impl McpClient {
         transport
             .notify("notifications/initialized", json!({}))
             .await?;
-        let list = transport.request("tools/list", json!({})).await?;
         let mut tools = Vec::new();
-        if let Some(items) = list["tools"].as_array() {
-            for item in items {
-                let Some(tool_name) = item["name"].as_str() else {
-                    continue;
-                };
-                tools.push(McpToolInfo {
-                    name: tool_name.to_string(),
-                    description: item["description"].as_str().unwrap_or("").to_string(),
-                    input_schema: item
-                        .get("inputSchema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"type": "object"})),
-                    read_only: item["annotations"]["readOnlyHint"]
-                        .as_bool()
-                        .unwrap_or(false),
-                });
+        let mut cursor: Option<String> = None;
+        loop {
+            let params = cursor
+                .as_ref()
+                .map(|cursor| json!({ "cursor": cursor }))
+                .unwrap_or_else(|| json!({}));
+            let list = transport.request("tools/list", params).await?;
+            if let Some(items) = list["tools"].as_array() {
+                for item in items {
+                    let Some(tool_name) = item["name"].as_str() else {
+                        continue;
+                    };
+                    tools.push(McpToolInfo {
+                        name: tool_name.to_string(),
+                        description: item["description"].as_str().unwrap_or("").to_string(),
+                        input_schema: item
+                            .get("inputSchema")
+                            .cloned()
+                            .unwrap_or_else(|| json!({"type": "object"})),
+                        read_only: item["annotations"]["readOnlyHint"]
+                            .as_bool()
+                            .unwrap_or(false),
+                    });
+                }
+            }
+            cursor = list["nextCursor"]
+                .as_str()
+                .filter(|cursor| !cursor.is_empty())
+                .map(str::to_string);
+            if cursor.is_none() {
+                break;
             }
         }
         Ok(Self {

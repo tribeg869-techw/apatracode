@@ -273,3 +273,38 @@ fn settings_mcp_status_merges_into_rows() {
     assert!(settings.servers[0].connected);
     assert_eq!(settings.servers[0].tool_count, 3);
 }
+
+#[test]
+fn settings_edit_server_preserves_headers_environment_and_disabled() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "mcp": {"servers": {
+            "remote": {
+                "type": "remote",
+                "url": "https://example.com/mcp",
+                "headers": {"Authorization": "Bearer x"},
+                "disabled": true
+            },
+            "local": {
+                "type": "local",
+                "command": ["npx", "docs"],
+                "environment": {"LOG": "info"},
+                "disabled": false
+            }
+        }}
+    }));
+    settings.edit_server("remote");
+    let form = settings.server_form.as_ref().unwrap();
+    assert!(form.disabled);
+    assert_eq!(form.headers, "Authorization: Bearer x");
+    let (_, config) = settings.save_server_form().unwrap();
+    assert_eq!(config["headers"]["Authorization"], "Bearer x");
+    assert_eq!(config["disabled"], true);
+
+    settings.edit_server("local");
+    let form = settings.server_form.as_ref().unwrap();
+    assert_eq!(form.environment, "LOG=info");
+    let (_, config) = settings.save_server_form().unwrap();
+    assert_eq!(config["environment"]["LOG"], "info");
+    assert_eq!(config["disabled"], false);
+}

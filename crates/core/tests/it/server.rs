@@ -827,3 +827,124 @@ async fn provider_test_reports_failure_message() {
         "{response}"
     );
 }
+
+#[tokio::test]
+async fn mcp_server_rpcs_persist_list_reconnect_and_remove() {
+    let dir = temp_dir("rpc-mcp");
+    let mut state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.compaction.auto = false;
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+
+    send(
+        &mut w,
+        json!({
+            "id": 2,
+            "method": "mcp/set_server",
+            "params": {
+                "name": "local-off",
+                "config": {
+                    "type": "local",
+                    "command": ["definitely-not-a-real-binary-apatracode"],
+                    "environment": {},
+                    "disabled": true
+                }
+            }
+        }),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["error"].is_null(), "{response}");
+    assert_eq!(
+        response["result"]["server"]["connected"], false,
+        "{response}"
+    );
+    assert!(
+        response["result"]["server"]["error"].is_null(),
+        "{response}"
+    );
+
+    let loaded = apatracode_config::load(&dir).unwrap();
+    assert!(loaded.config.mcp.servers.contains_key("local-off"));
+
+    send(&mut w, json!({"id": 3, "method": "mcp/list", "params": {}})).await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["servers"][0]["name"], "local-off",
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({
+            "id": 4,
+            "method": "mcp/set_server",
+            "params": {
+                "name": "broken",
+                "config": {
+                    "type": "local",
+                    "command": ["definitely-not-a-real-binary-apatracode"],
+                    "environment": {},
+                    "disabled": false
+                }
+            }
+        }),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["server"]["connected"], false,
+        "{response}"
+    );
+    assert!(
+        response["result"]["server"]["error"].is_string(),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "mcp/reconnect", "params": {"name": "broken"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["server"]["connected"], false,
+        "{response}"
+    );
+    assert!(
+        response["result"]["server"]["error"].is_string(),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "mcp/remove_server", "params": {"name": "broken"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["error"].is_null(), "{response}");
+
+    let loaded = apatracode_config::load(&dir).unwrap();
+    assert!(!loaded.config.mcp.servers.contains_key("broken"));
+    assert!(loaded.config.mcp.servers.contains_key("local-off"));
+
+    send(&mut w, json!({"id": 7, "method": "mcp/list", "params": {}})).await;
+    let response = read_value(&mut r).await;
+    let names: Vec<&str> = response["result"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|server| server["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["local-off"], "{response}");
+}

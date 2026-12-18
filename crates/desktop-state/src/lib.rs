@@ -432,6 +432,8 @@ pub struct McpRow {
     pub name: String,
     pub kind: String,
     pub target: String,
+    pub headers: String,
+    pub environment: String,
     pub disabled: bool,
     pub connected: bool,
     pub tool_count: usize,
@@ -455,6 +457,8 @@ pub struct ServerForm {
     pub command: String,
     pub url: String,
     pub headers: String,
+    pub environment: String,
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -538,6 +542,26 @@ impl SettingsState {
                 } else {
                     value["url"].as_str().unwrap_or_default().to_string()
                 };
+                let headers = value["headers"]
+                    .as_object()
+                    .map(|map| {
+                        map.iter()
+                            .map(|(key, val)| {
+                                format!("{key}: {}", val.as_str().unwrap_or_default())
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
+                let environment = value["environment"]
+                    .as_object()
+                    .map(|map| {
+                        map.iter()
+                            .map(|(key, val)| format!("{key}={}", val.as_str().unwrap_or_default()))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
                 servers.push(McpRow {
                     name: name.clone(),
                     kind: if local {
@@ -546,6 +570,8 @@ impl SettingsState {
                         "remote".into()
                     },
                     target,
+                    headers,
+                    environment,
                     disabled: value["disabled"].as_bool().unwrap_or(false),
                     connected: false,
                     tool_count: 0,
@@ -649,7 +675,9 @@ impl SettingsState {
                 } else {
                     row.target.clone()
                 },
-                headers: String::new(),
+                headers: row.headers.clone(),
+                environment: row.environment.clone(),
+                disabled: row.disabled,
             });
         }
     }
@@ -670,7 +698,16 @@ impl SettingsState {
             if command.is_empty() {
                 return None;
             }
-            json!({ "type": "local", "command": command, "environment": {}, "disabled": false })
+            let mut environment = serde_json::Map::new();
+            for line in form.environment.lines() {
+                if let Some((key, value)) = line.split_once('=') {
+                    environment.insert(
+                        key.trim().to_string(),
+                        Value::String(value.trim().to_string()),
+                    );
+                }
+            }
+            json!({ "type": "local", "command": command, "environment": environment, "disabled": form.disabled })
         } else {
             let url = form.url.trim();
             if url.is_empty() {
@@ -685,7 +722,7 @@ impl SettingsState {
                     );
                 }
             }
-            json!({ "type": "remote", "url": url, "headers": headers, "disabled": false })
+            json!({ "type": "remote", "url": url, "headers": headers, "disabled": form.disabled })
         };
         Some((name, config))
     }
