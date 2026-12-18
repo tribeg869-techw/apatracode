@@ -693,3 +693,331 @@ async fn oauth_discovery_registration_exchange_and_refresh() {
     assert_eq!(refreshed.access_token, "at2");
     assert_eq!(refreshed.refresh_token.as_deref(), Some("rt1"));
 }
+
+#[tokio::test]
+async fn interactive_oauth_sign_in_callback_stores_token_and_connects() {
+    use apatracode_config::{Credentials, McpServerConfig};
+    use apatracode_mcp::McpManager;
+    use apatracode_mcp::secrets::SecretContext;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn read_request(sock: &mut TcpStream) -> (String, String) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let read = sock.read(&mut chunk).await.unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..read]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= pos + 4 + length {
+                    return (
+                        head,
+                        String::from_utf8_lossy(&buf[pos + 4..pos + 4 + length]).to_string(),
+                    );
+                }
+            }
+        }
+        (String::from_utf8_lossy(&buf).to_string(), String::new())
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        for _ in 0..10 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (head, body) = read_request(&mut sock).await;
+            let first = head.lines().next().unwrap_or("");
+            let method = first.split_whitespace().next().unwrap_or("");
+            let path = first.split_whitespace().nth(1).unwrap_or("");
+            let lower = head.to_ascii_lowercase();
+            let (status, content_type, extra, payload) = if path
+                .starts_with("/.well-known/oauth-protected-resource")
+            {
+                (
+                    "200 OK",
+                    "application/json",
+                    String::new(),
+                    json!({"authorization_servers": [format!("http://{addr}")]}).to_string(),
+                )
+            } else if path.starts_with("/.well-known/oauth-authorization-server") {
+                (
+                    "200 OK",
+                    "application/json",
+                    String::new(),
+                    json!({
+                        "authorization_endpoint": format!("http://{addr}/authorize"),
+                        "token_endpoint": format!("http://{addr}/token"),
+                        "registration_endpoint": format!("http://{addr}/register")
+                    })
+                    .to_string(),
+                )
+            } else if path == "/register" {
+                (
+                    "200 OK",
+                    "application/json",
+                    String::new(),
+                    json!({"client_id":"cid"}).to_string(),
+                )
+            } else if path == "/token" {
+                (
+                    "200 OK",
+                    "application/json",
+                    String::new(),
+                    json!({"access_token":"at1","refresh_token":"rt1","expires_in":3600})
+                        .to_string(),
+                )
+            } else if path == "/mcp" {
+                if !lower.contains("authorization: bearer at1") {
+                    (
+                        "401 Unauthorized",
+                        "application/json",
+                        format!(
+                            "WWW-Authenticate: Bearer resource_metadata=\"http://{addr}/.well-known/oauth-protected-resource\"\r\n"
+                        ),
+                        "{\"error\":\"unauthorized\"}".to_string(),
+                    )
+                } else if method == "POST" {
+                    let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    if value.get("id").is_none() {
+                        (
+                            "202 Accepted",
+                            "application/json",
+                            String::new(),
+                            String::new(),
+                        )
+                    } else {
+                        let method = value["method"].as_str().unwrap_or("");
+                        let result = match method {
+                            "initialize" => {
+                                json!({"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"oauth-fake","version":"0.1"}})
+                            }
+                            "tools/list" => {
+                                json!({"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]})
+                            }
+                            _ => json!({}),
+                        };
+                        (
+                            "200 OK",
+                            "application/json",
+                            String::new(),
+                            json!({"jsonrpc":"2.0","id":value["id"],"result":result}).to_string(),
+                        )
+                    }
+                } else {
+                    (
+                        "401 Unauthorized",
+                        "application/json",
+                        String::new(),
+                        "{}".to_string(),
+                    )
+                }
+            } else {
+                (
+                    "404 Not Found",
+                    "application/json",
+                    String::new(),
+                    "{}".to_string(),
+                )
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n{payload}",
+                payload.len()
+            );
+            let _ = sock.write_all(response.as_bytes()).await;
+        }
+    });
+
+    let data_dir = std::env::temp_dir().join(format!("mcp-oauth-data-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_dir);
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let registry = Arc::new(Registry::new());
+    let manager = Arc::new(McpManager::new(registry.clone()));
+    manager.set_context(SecretContext::new(
+        Credentials::default(),
+        None,
+        Some(data_dir.clone()),
+    ));
+    let config = McpServerConfig::Remote {
+        url: format!("http://{addr}/mcp"),
+        headers: HashMap::new(),
+        disabled: false,
+        transport: None,
+        oauth: None,
+    };
+    manager.set_server("remote", config).await;
+    let auth_url = manager
+        .begin_sign_in("remote")
+        .await
+        .expect("begin sign-in");
+    let parsed = reqwest::Url::parse(&auth_url).unwrap();
+    let mut redirect_uri = None;
+    let mut state = None;
+    for (key, value) in parsed.query_pairs() {
+        if key == "redirect_uri" {
+            redirect_uri = Some(value.to_string());
+        } else if key == "state" {
+            state = Some(value.to_string());
+        }
+    }
+    let redirect_uri = reqwest::Url::parse(&redirect_uri.unwrap()).unwrap();
+    let port = redirect_uri.port().unwrap();
+    let state = state.unwrap();
+    let mut callback = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!(
+        "GET /callback?code=good&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    );
+    callback.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    callback.read_to_string(&mut response).await.unwrap();
+    assert!(response.contains("Signed in"), "{response}");
+
+    let mut connected = false;
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if manager
+            .list()
+            .into_iter()
+            .any(|status| status.name == "remote" && status.connected)
+        {
+            connected = true;
+            break;
+        }
+    }
+    assert!(
+        connected,
+        "server should reconnect after sign-in: {:?}",
+        manager.list()
+    );
+    assert!(registry.get("mcp_remote_echo").is_some());
+    let saved = apatracode_config::load(&data_dir).unwrap();
+    assert_eq!(saved.credentials.mcp_tokens["remote"].access_token, "at1");
+}
+
+#[tokio::test]
+async fn legacy_sse_refreshes_expired_token_once() {
+    use apatracode_config::McpToken;
+    use apatracode_mcp::http::TokenCallback;
+    use apatracode_mcp::sse::SseTransport;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn read_request(sock: &mut TcpStream) -> (String, String) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let read = sock.read(&mut chunk).await.unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..read]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= pos + 4 + length {
+                    return (
+                        head,
+                        String::from_utf8_lossy(&buf[pos + 4..pos + 4 + length]).to_string(),
+                    );
+                }
+            }
+        }
+        (String::from_utf8_lossy(&buf).to_string(), String::new())
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        // 1. expired token on SSE GET
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let (head, _) = read_request(&mut sock).await;
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("authorization: bearer old")
+        );
+        let _ = sock
+            .write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await;
+        drop(sock);
+        // 2. token refresh
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let (head, body) = read_request(&mut sock).await;
+        assert!(head.starts_with("POST /token"), "{head}");
+        assert!(body.contains("grant_type=refresh_token"));
+        let payload =
+            json!({"access_token":"new","refresh_token":"rt1","expires_in":3600}).to_string();
+        let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{payload}", payload.len()).as_bytes()).await;
+        drop(sock);
+        // 3. SSE GET with refreshed token
+        let (mut get_sock, _) = listener.accept().await.unwrap();
+        let (head, _) = read_request(&mut get_sock).await;
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("authorization: bearer new")
+        );
+        let _ = get_sock
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+            .await;
+        let _ = get_sock
+            .write_all(b"event: endpoint\ndata: /messages?sessionId=s1\n\n")
+            .await;
+        // 4. POST message
+        let (mut post_sock, _) = listener.accept().await.unwrap();
+        let (head, body) = read_request(&mut post_sock).await;
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("authorization: bearer new")
+        );
+        let value: Value = serde_json::from_str(&body).unwrap();
+        let event = format!(
+            "event: message\ndata: {}\n\n",
+            json!({"jsonrpc":"2.0","id":value["id"],"result":{"ok":true}})
+        );
+        let _ = get_sock.write_all(event.as_bytes()).await;
+        let _ = post_sock
+            .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+    });
+    let refreshed = Arc::new(std::sync::Mutex::new(None::<String>));
+    let flag = refreshed.clone();
+    let callback: TokenCallback = Arc::new(move |token| {
+        *flag.lock().unwrap() = Some(token.access_token);
+    });
+    let token = McpToken {
+        access_token: "old".into(),
+        refresh_token: Some("rt1".into()),
+        token_endpoint: Some(format!("http://{addr}/token")),
+        client_id: Some("cid".into()),
+        expires_at: None,
+    };
+    let mut transport = SseTransport::with_token(
+        &format!("http://{addr}/sse"),
+        &HashMap::new(),
+        Some(token),
+        Some(callback),
+    );
+    let result = transport.request("initialize", json!({})).await.unwrap();
+    assert_eq!(result["ok"], true);
+    assert_eq!(*refreshed.lock().unwrap(), Some("new".to_string()));
+}

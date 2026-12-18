@@ -245,6 +245,7 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::MCP_RECONNECT
         | rpc::MCP_APPROVE
         | rpc::MCP_IMPORT
+        | rpc::MCP_OAUTH_BEGIN
         | rpc::SKILLS_LIST
         | rpc::SKILLS_GET
         | rpc::SKILLS_SET_ENABLED
@@ -994,6 +995,36 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         &Response::error(Some(id), -32000, format!("unknown server `{name}`")),
                     )
                     .await?;
+                }
+            }
+        }
+        rpc::MCP_OAUTH_BEGIN => {
+            let Some(name) = request.params["name"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `name`"))
+                    .await;
+            };
+            let (manager, context) = {
+                let guard = engine.lock().await;
+                (
+                    guard.mcp().clone(),
+                    apatracode_mcp::secrets::SecretContext::new(
+                        guard.config_state().credentials.clone(),
+                        None,
+                        guard.config_state().data_dir(),
+                    ),
+                )
+            };
+            manager.set_context(context);
+            match manager.begin_sign_in(&name).await {
+                Ok(url) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "authorization_url": url })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
                 }
             }
         }

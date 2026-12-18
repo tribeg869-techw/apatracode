@@ -792,6 +792,7 @@ pub struct SettingsState {
     pub test_result: Option<TestResult>,
     pub skills: Vec<SkillRow>,
     pub skills_search: String,
+    pub mcp_import_text: String,
     pub skills_enabled_filter: SkillEnabledFilter,
     pub skills_source_filter: Option<String>,
     pub skill_selected: std::collections::BTreeSet<String>,

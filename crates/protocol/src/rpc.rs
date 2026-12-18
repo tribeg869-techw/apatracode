@@ -26,6 +26,7 @@ pub const MCP_REMOVE_SERVER: &str = "mcp/remove_server";
 pub const MCP_RECONNECT: &str = "mcp/reconnect";
 pub const MCP_APPROVE: &str = "mcp/approve";
 pub const MCP_IMPORT: &str = "mcp/import";
+pub const MCP_OAUTH_BEGIN: &str = "mcp/oauth_begin";
 pub const SKILLS_LIST: &str = "skills/list";
 pub const SKILLS_GET: &str = "skills/get";
 pub const SKILLS_SET_ENABLED: &str = "skills/set_enabled";

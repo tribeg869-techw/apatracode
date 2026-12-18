@@ -3,7 +3,7 @@
 A coding agent for the terminal and the desktop, written in pure Rust. One engine, one protocol,
 two clients: the terminal UI (`apatra`) and the desktop app (`apatra-desktop`).
 
-Status: **M5 + post-M5 improvements (Phases 1–5 complete; Phase 6 next)**.
+Status: **M5 + post-M5 improvements (Phases 1–5 complete incl. 5b; Phase 6 next)**.
 Reads, writes and edits files with history/restore, runs shell commands and background jobs with
 approval, git and web tools, config.jsonc + credentials, permission presets, MCP, skills,
 compaction, providers with fallback/usage/logs, a TUI and an egui desktop client.
@@ -322,11 +322,13 @@ approval bound to workspace + definition hash (`mcp/approve`); changing command/
 invalidates approval. UI-owned servers win on name conflicts and UI add/approve implies trust.
 Desktop Settings → MCP shows the source and an Approve button for untrusted workspace servers.
 
-OAuth for remote MCP: stored tokens (`credentials.json` `mcp_tokens`, 0600) are sent as Bearer;
-on 401 with a refresh token the transport refreshes once and saves the new token. The crate
-implements discovery (`WWW-Authenticate` resource metadata / OAuth server metadata), dynamic
-client registration, PKCE S256, authorization URL, code exchange and refresh helpers. Interactive
-browser sign-in UI is not wired yet.
+OAuth for remote MCP: stored tokens (`credentials.json` `mcpTokens`, 0600) are sent as Bearer;
+on 401 with a refresh token both Streamable HTTP and legacy SSE refresh once and save the new
+token. `mcp/oauth_begin` discovers endpoints from `WWW-Authenticate` resource metadata / OAuth
+server metadata, registers a client dynamically (or uses `oauth.clientId`), runs PKCE S256 on a
+localhost callback, exchanges the code, stores the token and reconnects. Desktop Settings → MCP
+has a **Sign in** button for remote servers; the browser opens to the authorization URL and the
+callback page confirms success. Paste-import JSON/CLI is also available in Settings → MCP.
 
 ## Models, usage and logs
 
@@ -361,7 +363,7 @@ export; RPCs `log/get`, `log/clear`, `log/export` expose the same data.
 Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills v2), Phase 2
 (provider robustness), and Phase 3 (core tools/shell safety incl. 3b) are complete; Phases 4
 (layered config, instructions, agent profiles, memory, session pin/fork/queue) and 5
-(MCP v2 transports/import/secrets/trust/OAuth helpers) are complete. Phase 6
+(MCP v2 transports/import/secrets/trust/OAuth incl. interactive sign-in) are complete. Phase 6
 (subagents/automations/goals), Phase 7 (UI polish) and Phase 8 (plugins/LSP) follow; M6
 packaging/publishing comes after.
 

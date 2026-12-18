@@ -79,6 +79,7 @@ enum RespKind {
     WorkspaceInit,
     Autocompact,
     SessionUsage,
+    OAuthBegin,
     Logs,
     LogsCleared,
     LogExport,
@@ -804,6 +805,20 @@ impl ApatraApp {
                     }
                     (RespKind::ConfigSet, Err(err)) => {
                         self.settings.set_test_result(false, err);
+                    }
+                    (RespKind::OAuthBegin, Ok(value)) => {
+                        let url = value["authorization_url"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string();
+                        self.ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
+                        self.notice(format!(
+                            "{}: {url}",
+                            tr("Complete sign-in in your browser then reconnect.")
+                        ));
+                    }
+                    (RespKind::OAuthBegin, Err(err)) => {
+                        self.notice(format!("{}: {err}", tr("error")));
                     }
                     (RespKind::McpAction, Ok(value)) => {
                         if !value["server"].is_null() {
@@ -2394,6 +2409,8 @@ impl ApatraApp {
         let mut approve_server: Option<String> = None;
         let mut edit_server: Option<String> = None;
         let mut remove_server: Option<String> = None;
+        let mut sign_in_server: Option<String> = None;
+        let mut import_mcp: Option<String> = None;
         let mut edit_provider: Option<String> = None;
         let mut toggle_provider: Option<String> = None;
         let mut make_default: Option<String> = None;
@@ -2556,6 +2573,9 @@ impl ApatraApp {
                                 if ui.button(tr("Edit")).clicked() {
                                     edit_server = Some(row.name.clone());
                                 }
+                                if row.kind == "remote" && !row.connected && ui.button(tr("Sign in")).clicked() {
+                                    sign_in_server = Some(row.name.clone());
+                                }
                                 if ui.button(tr("Remove")).clicked() {
                                     remove_server = Some(row.name.clone());
                                 }
@@ -2564,6 +2584,17 @@ impl ApatraApp {
                         }
                         if ui.button(tr("Add server")).clicked() {
                             self.settings.open_server_form();
+                        }
+                        ui.separator();
+                        ui.label(theme::bold(tr("Import MCP"), 12.0, text_primary()));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.settings.mcp_import_text)
+                                .hint_text(tr("Paste MCP JSON or CLI…"))
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if ui.button(tr("Import")).clicked() {
+                            import_mcp = Some(std::mem::take(&mut self.settings.mcp_import_text));
                         }
                         if self.settings.server_form.is_some() {
                             ui.separator();
@@ -3079,6 +3110,16 @@ impl ApatraApp {
                 rpc::MCP_REMOVE_SERVER,
                 json!({"name": name}),
             );
+        }
+        if let Some(name) = sign_in_server {
+            self.request(
+                RespKind::OAuthBegin,
+                rpc::MCP_OAUTH_BEGIN,
+                json!({"name": name}),
+            );
+        }
+        if let Some(text) = import_mcp {
+            self.request(RespKind::McpAction, rpc::MCP_IMPORT, json!({"text": text}));
         }
         if let Some(name) = preview_skill {
             self.request(

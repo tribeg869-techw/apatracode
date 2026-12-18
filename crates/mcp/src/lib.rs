@@ -112,7 +112,12 @@ impl McpClient {
                 ..
             } => {
                 if transport.as_deref() == Some("sse") {
-                    Transport::Sse(sse::SseTransport::new(url, headers))
+                    Transport::Sse(sse::SseTransport::with_token(
+                        url,
+                        headers,
+                        token.clone(),
+                        on_token.clone(),
+                    ))
                 } else {
                     Transport::Http(http::HttpTransport::with_token(
                         url, headers, token, on_token,
@@ -296,6 +301,188 @@ impl McpManager {
             self.set_server_internal(name, config.clone(), "config", None, true)
                 .await;
         }
+    }
+
+    /// Starts the OAuth authorization-code + PKCE loopback flow for a remote server.
+    /// Returns the authorization URL to open in a browser; a background task waits for
+    /// the localhost callback, exchanges the code, stores the token and reconnects.
+    pub async fn begin_sign_in(self: &Arc<Self>, name: &str) -> Result<String, McpError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = self
+            .servers()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| McpError::Config(format!("unknown server `{name}`")))?;
+        let context = self.context_snapshot();
+        let (resolved, _secrets) = context.expand_config(&server.config)?;
+        let McpServerConfig::Remote {
+            url,
+            headers,
+            oauth,
+            ..
+        } = &resolved
+        else {
+            return Err(McpError::Config(
+                "sign-in is only available for remote servers".into(),
+            ));
+        };
+        let oauth = oauth.clone().unwrap_or_default();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let mut probe = client.get(url).header("Accept", "application/json");
+        for (key, value) in headers {
+            probe = probe.header(key, value);
+        }
+        let www_authenticate = match probe.send().await {
+            Ok(response) => response
+                .headers()
+                .get("www-authenticate")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string),
+            Err(_) => None,
+        };
+        let metadata = crate::oauth::discover(&client, url, www_authenticate.as_deref()).await?;
+        let scopes = if oauth.scopes.is_empty() {
+            metadata.scopes_supported.clone()
+        } else {
+            oauth.scopes.clone()
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|error| McpError::Transport(error.to_string()))?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| McpError::Transport(error.to_string()))?
+            .port();
+        let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+        let client_id = if let Some(client_id) = oauth.client_id.clone() {
+            client_id
+        } else {
+            crate::oauth::register_client(&client, &metadata, &redirect_uri, &scopes).await?
+        };
+        let (verifier, challenge) = crate::oauth::pkce_pair();
+        let state = crate::oauth::new_state();
+        let authorization_url = crate::oauth::authorization_url(
+            &metadata,
+            &client_id,
+            &redirect_uri,
+            &scopes,
+            &state,
+            &challenge,
+        )?;
+        if let Some(entry) = self.servers().get_mut(name) {
+            entry.status.connected = false;
+            entry.status.error = Some("OAuth sign-in pending in browser".into());
+        }
+        let manager = self.clone();
+        let server_name = name.to_string();
+        let config = server.config.clone();
+        let source = server.source.clone();
+        let workspace = server.workspace.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let (mut stream, _) = tokio::time::timeout(
+                    std::time::Duration::from_secs(300),
+                    listener.accept(),
+                )
+                .await
+                .map_err(|_| McpError::Config("OAuth callback timed out".into()))?
+                .map_err(|error| McpError::Transport(error.to_string()))?;
+                let mut buf = vec![0u8; 8192];
+                let read = stream
+                    .read(&mut buf)
+                    .await
+                    .unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..read]);
+                let target = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let callback = reqwest::Url::parse(&format!("http://127.0.0.1:{port}{target}"))
+                    .or_else(|_| reqwest::Url::parse(target))
+                    .map_err(|error| McpError::Config(error.to_string()))?;
+                let mut code = None;
+                let mut returned_state = None;
+                for (key, value) in callback.query_pairs() {
+                    match key.as_ref() {
+                        "code" => code = Some(value.to_string()),
+                        "state" => returned_state = Some(value.to_string()),
+                        _ => {}
+                    }
+                }
+                let respond = |status: &str, body: &str| {
+                    format!(
+                        "HTTP/1.1 {status}
+Content-Type: text/html; charset=utf-8
+Connection: close
+Content-Length: {}
+
+{}",
+                        body.len(),
+                        body
+                    )
+                };
+                if returned_state.as_deref() != Some(state.as_str()) {
+                    let _ = stream
+                        .write_all(respond("400 Bad Request", "<html><body>Invalid OAuth state. Close this tab and try again.</body></html>").as_bytes())
+                        .await;
+                    return Err(McpError::Config("OAuth state mismatch".into()));
+                }
+                let Some(code) = code else {
+                    let _ = stream
+                        .write_all(respond("400 Bad Request", "<html><body>Missing OAuth code.</body></html>").as_bytes())
+                        .await;
+                    return Err(McpError::Config("OAuth callback has no code".into()));
+                };
+                let token = crate::oauth::exchange_code(
+                    &client,
+                    &metadata,
+                    &client_id,
+                    &code,
+                    &verifier,
+                    &redirect_uri,
+                )
+                .await?;
+                {
+                    let mut guard = manager
+                        .context
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    guard
+                        .credentials
+                        .mcp_tokens
+                        .insert(server_name.clone(), token);
+                    if let Some(data_dir) = &guard.data_dir {
+                        let _ = apatracode_config::save_credentials(data_dir, &guard.credentials);
+                    }
+                }
+                let _ = stream
+                    .write_all(respond("200 OK", "<html><body>Signed in. You can close this tab.</body></html>").as_bytes())
+                    .await;
+                manager
+                    .set_server_internal(
+                        &server_name,
+                        config,
+                        &source,
+                        workspace.as_deref(),
+                        true,
+                    )
+                    .await;
+                Ok::<(), McpError>(())
+            }
+            .await;
+            if let Err(error) = result
+                && let Some(entry) = manager.servers().get_mut(&server_name)
+            {
+                entry.status.connected = false;
+                entry.status.error = Some(error.to_string());
+            }
+        });
+        Ok(authorization_url)
     }
 
     /// Syncs config/workspace servers; UI-owned servers win on name conflicts.

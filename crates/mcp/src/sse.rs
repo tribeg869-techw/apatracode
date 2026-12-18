@@ -6,7 +6,10 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
+use apatracode_config::McpToken;
+
 use crate::McpError;
+use crate::http::TokenCallback;
 
 type ByteStream = std::pin::Pin<
     Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>,
@@ -17,10 +20,21 @@ pub struct SseTransport {
     url: String,
     headers: HashMap<String, String>,
     next_id: u64,
+    token: Option<McpToken>,
+    on_token: Option<TokenCallback>,
 }
 
 impl SseTransport {
     pub fn new(url: &str, headers: &HashMap<String, String>) -> Self {
+        Self::with_token(url, headers, None, None)
+    }
+
+    pub fn with_token(
+        url: &str,
+        headers: &HashMap<String, String>,
+        token: Option<McpToken>,
+        on_token: Option<TokenCallback>,
+    ) -> Self {
         Self {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
@@ -29,30 +43,76 @@ impl SseTransport {
             url: url.to_string(),
             headers: headers.clone(),
             next_id: 1,
+            token,
+            on_token,
         }
     }
 
-    async fn open_stream(&self) -> Result<reqwest::Response, McpError> {
-        let mut builder = self
-            .client
-            .get(&self.url)
-            .header("Accept", "text/event-stream");
-        for (key, value) in &self.headers {
-            builder = builder.header(key, value);
+    fn auth_header(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.token {
+            Some(token) => {
+                builder.header("Authorization", format!("Bearer {}", token.access_token))
+            }
+            None => builder,
         }
-        let response = builder
-            .send()
-            .await
-            .map_err(|error| McpError::Transport(error.to_string()))?;
-        let status = response.status();
-        if !status.is_success() {
-            let text = response.text().await.unwrap_or_default();
-            return Err(McpError::Transport(format!(
-                "SSE connect {status}: {}",
-                text.chars().take(200).collect::<String>()
-            )));
+    }
+
+    async fn refresh(&mut self) -> Result<(), McpError> {
+        let Some(token) = self.token.clone() else {
+            return Err(McpError::Config(
+                "OAuth sign-in required (no stored token)".into(),
+            ));
+        };
+        let refreshed = crate::oauth::refresh_token(&self.client, &token).await?;
+        self.token = Some(refreshed.clone());
+        if let Some(on_token) = &self.on_token {
+            on_token(refreshed);
         }
-        Ok(response)
+        Ok(())
+    }
+
+    async fn open_stream(&mut self) -> Result<reqwest::Response, McpError> {
+        let mut refreshed = false;
+        loop {
+            let mut builder = self
+                .client
+                .get(&self.url)
+                .header("Accept", "text/event-stream");
+            for (key, value) in &self.headers {
+                builder = builder.header(key, value);
+            }
+            builder = self.auth_header(builder);
+            let response = builder
+                .send()
+                .await
+                .map_err(|error| McpError::Transport(error.to_string()))?;
+            let status = response.status();
+            if status.as_u16() == 401
+                && !refreshed
+                && self
+                    .token
+                    .as_ref()
+                    .and_then(|token| token.refresh_token.as_ref())
+                    .is_some()
+            {
+                self.refresh().await?;
+                refreshed = true;
+                continue;
+            }
+            if status.as_u16() == 401 {
+                return Err(McpError::Config(
+                    "OAuth sign-in required for SSE server".into(),
+                ));
+            }
+            if !status.is_success() {
+                let text = response.text().await.unwrap_or_default();
+                return Err(McpError::Transport(format!(
+                    "SSE connect {status}: {}",
+                    text.chars().take(200).collect::<String>()
+                )));
+            }
+            return Ok(response);
+        }
     }
 
     async fn next_event(
@@ -157,10 +217,29 @@ impl SseTransport {
         for (key, value) in &self.headers {
             post = post.header(key, value);
         }
-        let post_response = post
+        post = self.auth_header(post);
+        let mut post_response = post
             .send()
             .await
             .map_err(|error| McpError::Transport(error.to_string()))?;
+        if post_response.status().as_u16() == 401
+            && self
+                .token
+                .as_ref()
+                .and_then(|token| token.refresh_token.as_ref())
+                .is_some()
+        {
+            self.refresh().await?;
+            let mut retry = self.client.post(&endpoint).json(&message);
+            for (key, value) in &self.headers {
+                retry = retry.header(key, value);
+            }
+            retry = self.auth_header(retry);
+            post_response = retry
+                .send()
+                .await
+                .map_err(|error| McpError::Transport(error.to_string()))?;
+        }
         if !post_response.status().is_success() {
             let status = post_response.status();
             let text = post_response.text().await.unwrap_or_default();
@@ -207,6 +286,7 @@ impl SseTransport {
         for (key, value) in &self.headers {
             post = post.header(key, value);
         }
+        post = self.auth_header(post);
         let post_response = post
             .send()
             .await

@@ -376,6 +376,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Queued", "Masuk antrean"),
     ("Approve", "Setujui"),
     ("needs approval", "butuh persetujuan"),
+    ("Import", "Impor"),
+    ("Import MCP", "Impor MCP"),
+    ("Paste MCP JSON or CLI…", "Tempel JSON MCP atau CLI…"),
+    ("Sign in", "Masuk"),
+    (
+        "Complete sign-in in your browser then reconnect.",
+        "Selesaikan sign-in di browser lalu sambung ulang.",
+    ),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
