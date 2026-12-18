@@ -520,9 +520,6 @@ impl ApatraApp {
             .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::symmetric(8, 6)))
             .show(root, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("☰").on_hover_text("Toggle sidebar (Ctrl+B)").clicked() {
-                        self.left_open = !self.left_open;
-                    }
                     ui.add(
                         egui::Image::new(egui::include_image!("../../../assets/logo.png"))
                             .fit_to_exact_size(egui::vec2(22.0, 22.0)),
@@ -540,9 +537,6 @@ impl ApatraApp {
                     ui.label(theme::text(title.chars().take(60).collect::<String>(), 13.0, TEXT_SECONDARY));
 
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("▥").on_hover_text("Toggle panel (Ctrl+Shift+B)").clicked() {
-                            self.right_open = !self.right_open;
-                        }
                         if ui.button("⚙").on_hover_text("Settings (Ctrl+,)").clicked() {
                             self.settings_open = true;
                         }
@@ -556,12 +550,27 @@ impl ApatraApp {
     }
 
     fn sidebar_ui(&mut self, root: &mut egui::Ui) {
-        egui::Panel::left("sidebar")
+        let collapsed = egui::Panel::left("sidebar_collapsed")
+            .exact_size(0.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new());
+        let expanded_panel = egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(260.0)
             .size_range(200.0..=420.0)
-            .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::same(10)))
-            .show(root, |ui| {
+            .show_separator_line(false)
+            .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::same(10)));
+        let mut open = self.left_open;
+        egui::Panel::show_switched(
+            root,
+            &mut open,
+            collapsed,
+            expanded_panel,
+            |ui, expanded| {
+            if !expanded {
+                return;
+            }
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::Image::new(egui::include_image!("../../../assets/logo.png"))
@@ -614,16 +623,33 @@ impl ApatraApp {
                         TEXT_SECONDARY,
                     ));
                 });
-            });
+            },
+        );
+        self.left_open = open;
     }
 
     fn right_panel_ui(&mut self, root: &mut egui::Ui) {
-        egui::Panel::right("panel")
+        let collapsed = egui::Panel::right("panel_collapsed")
+            .exact_size(0.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new());
+        let expanded_panel = egui::Panel::right("panel")
             .resizable(true)
             .default_size(340.0)
             .size_range(280.0..=560.0)
-            .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::same(10)))
-            .show(root, |ui| {
+            .show_separator_line(false)
+            .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::same(10)));
+        let mut open = self.right_open;
+        egui::Panel::show_switched(
+            root,
+            &mut open,
+            collapsed,
+            expanded_panel,
+            |ui, expanded| {
+                if !expanded {
+                    return;
+                }
                 let changes_count = self.changes.files.len();
                 ui.horizontal(|ui| {
                     for tab in RightTab::ALL {
@@ -645,7 +671,9 @@ impl ApatraApp {
                     RightTab::Context => self.context_ui(ui),
                     RightTab::Find => self.find_ui(ui),
                 }
-            });
+            },
+        );
+        self.right_open = open;
     }
 
     fn changes_ui(&mut self, ui: &mut egui::Ui) {
@@ -852,7 +880,20 @@ impl ApatraApp {
         if self.timeline.cards.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
-                ui.add(
+                let (glow_rect, _) = ui.allocate_exact_size(egui::vec2(120.0, 120.0), egui::Sense::hover());
+                let t = if self.reduce_motion {
+                    0.4
+                } else {
+                    theme::pulse(self.started.elapsed().as_secs_f32() / 1.4)
+                };
+                let alpha = 14 + (t * 34.0) as u8;
+                ui.painter().circle_filled(
+                    glow_rect.center(),
+                    54.0 + 6.0 * t,
+                    Color32::from_rgba_unmultiplied(0xE8, 0x77, 0x22, alpha),
+                );
+                ui.put(
+                    glow_rect.shrink(12.0),
                     egui::Image::new(egui::include_image!("../../../assets/logo.png"))
                         .fit_to_exact_size(egui::vec2(96.0, 96.0)),
                 );
@@ -1146,17 +1187,16 @@ impl eframe::App for ApatraApp {
         let ctx = root.ctx().clone();
         self.drain_messages();
         self.handle_shortcuts(&ctx);
-        if self.running || self.approval.pending.is_some() {
+        if self.running
+            || self.approval.pending.is_some()
+            || (self.timeline.cards.is_empty() && !self.reduce_motion)
+        {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
         self.top_bar(root);
-        if self.left_open {
-            self.sidebar_ui(root);
-        }
-        if self.right_open {
-            self.right_panel_ui(root);
-        }
+        self.sidebar_ui(root);
+        self.right_panel_ui(root);
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_BASE).inner_margin(Margin::same(12)))
             .show(root, |ui| {
@@ -1185,9 +1225,41 @@ impl eframe::App for ApatraApp {
                     ui.ctx().request_repaint_after(Duration::from_millis(50));
                 }
             });
+        self.edge_handles(&ctx);
         if self.settings_open {
             self.settings_window(&ctx);
         }
+    }
+}
+
+impl ApatraApp {
+    fn edge_handles(&mut self, ctx: &egui::Context) {
+        egui::Area::new(egui::Id::new("left_edge_handle"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::LEFT_CENTER, [4.0, 0.0])
+            .show(ctx, |ui| {
+                let label = if self.left_open { "<" } else { ">" };
+                if ui
+                    .add(egui::Button::new(theme::bold(label, 14.0, TEXT_PRIMARY)).fill(BG_RAISED))
+                    .on_hover_text("Toggle sidebar (Ctrl+B)")
+                    .clicked()
+                {
+                    self.left_open = !self.left_open;
+                }
+            });
+        egui::Area::new(egui::Id::new("right_edge_handle"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_CENTER, [-4.0, 0.0])
+            .show(ctx, |ui| {
+                let label = if self.right_open { ">" } else { "<" };
+                if ui
+                    .add(egui::Button::new(theme::bold(label, 14.0, TEXT_PRIMARY)).fill(BG_RAISED))
+                    .on_hover_text("Toggle panel (Ctrl+Shift+B)")
+                    .clicked()
+                {
+                    self.right_open = !self.right_open;
+                }
+            });
     }
 }
 
