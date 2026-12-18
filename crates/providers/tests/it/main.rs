@@ -1,5 +1,5 @@
 use apatracode_providers::{
-    Message, OpenAiCompat, Provider, ProviderEvent, ProviderRequest, StopReason,
+    Anthropic, Gemini, Message, OpenAiCompat, Provider, ProviderEvent, ProviderRequest, StopReason,
 };
 use futures_util::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -55,7 +55,9 @@ async fn stream_parses_text_tool_calls_and_finish() {
                 name: "read_file".into(),
                 arguments: serde_json::json!({"path": "a.rs"}),
             },
-            ProviderEvent::Finished { stop: StopReason::ToolCalls },
+            ProviderEvent::Finished {
+                stop: StopReason::ToolCalls
+            },
         ]
     );
 }
@@ -86,7 +88,10 @@ async fn truncated_stream_reports_an_error() {
         }
     }
     assert_eq!(events, vec![ProviderEvent::TextDelta("partial".into())]);
-    assert!(saw_error, "stream ended without [DONE] must report an error");
+    assert!(
+        saw_error,
+        "stream ended without [DONE] must report an error"
+    );
 }
 
 #[tokio::test]
@@ -103,9 +108,83 @@ async fn invalid_tool_argument_json_still_emits_a_tool_call() {
     while let Some(item) = stream.next().await {
         events.push(item.expect("stream item"));
     }
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ProviderEvent::ToolCall { id, name, arguments }
-            if id == "c1" && name == "read_file" && arguments.is_null()
-    )), "got: {events:?}");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::ToolCall { id, name, arguments }
+                if id == "c1" && name == "read_file" && arguments.is_null()
+        )),
+        "got: {events:?}"
+    );
+}
+
+const ANTHROPIC_BODY: &str = concat!(
+    "event: content_block_start\n",
+    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_file\"}}\n\n",
+    "event: content_block_delta\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}\n\n",
+    "event: content_block_stop\n",
+    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+    "event: content_block_delta\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+    "event: message_delta\n",
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+    "event: message_stop\n",
+    "data: {\"type\":\"message_stop\"}\n\n",
+);
+
+const GEMINI_BODY: &str = concat!(
+    "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello \"}]}}]}\n\n",
+    "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"read_file\",\"args\":{\"path\":\"a.rs\"}}}]}}]}\n\n",
+    "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"STOP\"}]}\n\n",
+);
+
+#[tokio::test]
+async fn anthropic_stream_parses_text_tool_calls_and_finish() {
+    let base = serve_once(ANTHROPIC_BODY).await;
+    let provider = Anthropic::new(base, Some("key".into()), "claude-test".into());
+    let mut stream = provider.stream(request());
+    let mut events = Vec::new();
+    while let Some(item) = stream.next().await {
+        events.push(item.expect("stream item"));
+    }
+    assert_eq!(
+        events,
+        vec![
+            ProviderEvent::ToolCall {
+                id: "toolu_1".into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({"path": "a.rs"}),
+            },
+            ProviderEvent::TextDelta("Hi".into()),
+            ProviderEvent::Finished {
+                stop: StopReason::ToolCalls
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn gemini_stream_parses_text_tool_calls_and_finish() {
+    let base = serve_once(GEMINI_BODY).await;
+    let provider = Gemini::new(base, Some("key".into()), "gemini-test".into());
+    let mut stream = provider.stream(request());
+    let mut events = Vec::new();
+    while let Some(item) = stream.next().await {
+        events.push(item.expect("stream item"));
+    }
+    assert_eq!(
+        events,
+        vec![
+            ProviderEvent::TextDelta("Hello ".into()),
+            ProviderEvent::ToolCall {
+                id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({"path": "a.rs"}),
+            },
+            ProviderEvent::Finished {
+                stop: StopReason::ToolCalls
+            },
+        ]
+    );
 }

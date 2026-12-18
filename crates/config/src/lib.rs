@@ -190,7 +190,9 @@ impl Default for Config {
             ProviderConfig {
                 name: "OpenAI".to_string(),
                 service: ProviderService::OpenAiCompatible,
-                base_url: ProviderService::OpenAiCompatible.default_base_url().to_string(),
+                base_url: ProviderService::OpenAiCompatible
+                    .default_base_url()
+                    .to_string(),
                 models: Vec::new(),
             },
         );
@@ -272,8 +274,8 @@ pub fn load(data_dir: &Path) -> Result<Loaded, ConfigError> {
 
 pub fn save_config(data_dir: &Path, config: &Config) -> Result<(), ConfigError> {
     fs::create_dir_all(data_dir)?;
-    let text = serde_json::to_string_pretty(config)
-        .map_err(|err| ConfigError::Parse(err.to_string()))?;
+    let text =
+        serde_json::to_string_pretty(config).map_err(|err| ConfigError::Parse(err.to_string()))?;
     fs::write(config_path(data_dir), format!("{text}\n"))?;
     Ok(())
 }
@@ -295,6 +297,7 @@ pub fn save_credentials(data_dir: &Path, credentials: &Credentials) -> Result<()
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedModel {
     pub provider_id: String,
+    pub service: ProviderService,
     pub model: String,
     pub base_url: String,
     pub api_key: Option<String>,
@@ -364,8 +367,12 @@ pub fn resolve_model_with_env(
                 .cloned()
         });
 
+    let service = provider
+        .map(|p| p.service)
+        .unwrap_or(ProviderService::OpenAiCompatible);
     Some(ResolvedModel {
         provider_id,
+        service,
         model,
         base_url,
         api_key,

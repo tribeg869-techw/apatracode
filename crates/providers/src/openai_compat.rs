@@ -1,7 +1,7 @@
 //! Adapter for any server that speaks the OpenAI Chat Completions SSE format.
 
 use futures_util::StreamExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{
     Message, Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream, Role,
@@ -117,11 +117,17 @@ async fn run(
     if let Some(key) = &api_key {
         builder = builder.bearer_auth(key);
     }
-    let response = builder.send().await.map_err(|e| ProviderError::Http(e.to_string()))?;
+    let response = builder
+        .send()
+        .await
+        .map_err(|e| ProviderError::Http(e.to_string()))?;
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
-        return Err(ProviderError::Http(format!("{status}: {}", text.chars().take(300).collect::<String>())));
+        return Err(ProviderError::Http(format!(
+            "{status}: {}",
+            text.chars().take(300).collect::<String>()
+        )));
     }
 
     let mut acc = ToolAccumulator::default();
@@ -172,7 +178,9 @@ async fn run(
         }
         if saw_end {
             flush_tools(&mut acc, tx);
-            let _ = tx.send(Ok(ProviderEvent::Finished { stop: StopReason::EndTurn }));
+            let _ = tx.send(Ok(ProviderEvent::Finished {
+                stop: StopReason::EndTurn,
+            }));
             return Ok(());
         }
     }
@@ -213,7 +221,11 @@ impl ToolAccumulator {
     fn push(&mut self, fragment: &Value) {
         let index = fragment["index"].as_u64().unwrap_or(0) as usize;
         while self.calls.len() <= index {
-            self.calls.push(AccumCall { id: String::new(), name: String::new(), arguments: String::new() });
+            self.calls.push(AccumCall {
+                id: String::new(),
+                name: String::new(),
+                arguments: String::new(),
+            });
         }
         let call = &mut self.calls[index];
         let function = &fragment["function"];

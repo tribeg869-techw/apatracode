@@ -3,12 +3,15 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apatracode_config::{
-    Config, Credentials, Language, McpServerConfig, ModelConfig, PermissionPreset,
-    ProviderConfig, ProviderService, load, save_config, save_credentials,
+    Config, Credentials, Language, McpServerConfig, ModelConfig, PermissionPreset, ProviderConfig,
+    ProviderService, load, save_config, save_credentials,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!(
         "apatracode-config-{tag}-{}-{nanos}",
         std::process::id()
@@ -141,8 +144,9 @@ fn config_file_credentials_and_env_precedence() {
     let loaded = load(&dir).unwrap();
 
     let empty = |_: &str| None;
-    let base = apatracode_config::resolve_model_with_env(&loaded.config, &loaded.credentials, empty)
-        .expect("resolved");
+    let base =
+        apatracode_config::resolve_model_with_env(&loaded.config, &loaded.credentials, empty)
+            .expect("resolved");
     assert_eq!(base.provider_id, "openrouter");
     assert_eq!(base.model, "or-model");
     assert_eq!(base.api_key.as_deref(), Some("cred-key"));
@@ -151,12 +155,11 @@ fn config_file_credentials_and_env_precedence() {
         ("APATRACODE_MODEL", "anthropic:claude-x"),
         ("APATRACODE_API_KEY", "env-key"),
     ]);
-    let overridden = apatracode_config::resolve_model_with_env(
-        &loaded.config,
-        &loaded.credentials,
-        |name| env.get(name).map(|value| value.to_string()),
-    )
-    .expect("resolved");
+    let overridden =
+        apatracode_config::resolve_model_with_env(&loaded.config, &loaded.credentials, |name| {
+            env.get(name).map(|value| value.to_string())
+        })
+        .expect("resolved");
     assert_eq!(overridden.provider_id, "anthropic");
     assert_eq!(overridden.model, "claude-x");
     assert_eq!(overridden.api_key.as_deref(), Some("env-key"));

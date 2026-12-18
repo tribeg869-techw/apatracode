@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+apatracode-config = { path = "../config" }
 apatracode-core = { path = "../core" }
 apatracode-protocol = { path = "../protocol" }
 apatracode-providers = { path = "../providers" }

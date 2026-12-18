@@ -230,6 +230,7 @@ dependencies = [
 name = "apatracode-client"
 version = "0.1.0"
 dependencies = [
+ "apatracode-config",
  "apatracode-core",
  "apatracode-protocol",
  "apatracode-providers",
@@ -285,6 +286,7 @@ dependencies = [
 name = "apatracode-providers"
 version = "0.1.0"
 dependencies = [
+ "apatracode-config",
  "futures-util",
  "reqwest",
  "serde",

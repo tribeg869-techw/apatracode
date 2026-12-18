@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use apatracode_core::{Engine, SessionStore};
 use apatracode_protocol::rpc::Notification;
-use apatracode_providers::{OpenAiCompat, Provider};
+use apatracode_providers::Provider;
 use apatracode_tools::{EditFile, Grep, ListFiles, ReadFile, Registry, RunCommand, WriteFile};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -186,17 +186,21 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(".apatracode")
 }
 
-/// Builds the engine from the `APATRACODE_*` environment variables.
+/// Builds the engine from `config.jsonc` and credentials, with
+/// `APATRACODE_*` environment variables taking precedence.
 pub fn engine_from_env() -> Result<Engine, ClientError> {
-    let base_url = std::env::var("APATRACODE_BASE_URL")
-        .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
-    let api_key = std::env::var("APATRACODE_API_KEY")
-        .ok()
-        .filter(|key| !key.is_empty());
-    let model = std::env::var("APATRACODE_MODEL")
-        .map_err(|_| ClientError::Config("APATRACODE_MODEL is required".into()))?;
-    let store = SessionStore::new(data_dir().join("sessions"));
-    let provider: Arc<dyn Provider> = Arc::new(OpenAiCompat::new(base_url, api_key, model.clone()));
+    let dir = data_dir();
+    let loaded =
+        apatracode_config::load(&dir).map_err(|error| ClientError::Config(error.to_string()))?;
+    let resolved = apatracode_config::resolve_model(&loaded.config, &loaded.credentials)
+        .ok_or_else(|| {
+            ClientError::Config(
+                "no model configured (set APATRACODE_MODEL or defaultModel in config.jsonc)".into(),
+            )
+        })?;
+    let model = resolved.model.clone();
+    let store = SessionStore::new(dir.join("sessions"));
+    let provider: Arc<dyn Provider> = apatracode_providers::from_resolved(&resolved);
     let mut registry = Registry::new();
     registry.register(Arc::new(ReadFile));
     registry.register(Arc::new(WriteFile));

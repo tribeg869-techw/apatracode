@@ -5,12 +5,18 @@
 
 use std::fmt;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 
+pub mod anthropic;
+pub mod gemini;
 pub mod openai_compat;
+pub mod sse;
 
+pub use anthropic::Anthropic;
+pub use gemini::Gemini;
 pub use openai_compat::OpenAiCompat;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,19 +56,39 @@ pub struct Message {
 
 impl Message {
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: Role::User, content: content.into(), tool_calls: Vec::new(), tool_call_id: None }
+        Self {
+            role: Role::User,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
     }
 
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self { role: Role::Assistant, content: content.into(), tool_calls: Vec::new(), tool_call_id: None }
+        Self {
+            role: Role::Assistant,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
     }
 
     pub fn assistant_tool_calls(tool_calls: Vec<ToolCall>, content: impl Into<String>) -> Self {
-        Self { role: Role::Assistant, content: content.into(), tool_calls, tool_call_id: None }
+        Self {
+            role: Role::Assistant,
+            content: content.into(),
+            tool_calls,
+            tool_call_id: None,
+        }
     }
 
     pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
-        Self { role: Role::Tool, content: content.into(), tool_calls: Vec::new(), tool_call_id: Some(tool_call_id.into()) }
+        Self {
+            role: Role::Tool,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(tool_call_id.into()),
+        }
     }
 }
 
@@ -90,8 +116,14 @@ pub enum StopReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderEvent {
     TextDelta(String),
-    ToolCall { id: String, name: String, arguments: serde_json::Value },
-    Finished { stop: StopReason },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: serde_json::Value,
+    },
+    Finished {
+        stop: StopReason,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -104,9 +136,23 @@ pub enum ProviderError {
     Truncated,
 }
 
-pub type ProviderStream =
-    Pin<Box<dyn Stream<Item = Result<ProviderEvent, ProviderError>> + Send>>;
+pub type ProviderStream = Pin<Box<dyn Stream<Item = Result<ProviderEvent, ProviderError>> + Send>>;
 
 pub trait Provider: Send + Sync {
     fn stream(&self, request: ProviderRequest) -> ProviderStream;
+}
+
+/// Builds the adapter for a resolved model configuration.
+pub fn from_resolved(resolved: &apatracode_config::ResolvedModel) -> Arc<dyn Provider> {
+    use apatracode_config::ProviderService;
+    let model = resolved.model.clone();
+    let base_url = resolved.base_url.clone();
+    let api_key = resolved.api_key.clone();
+    match resolved.service {
+        ProviderService::Anthropic => Arc::new(Anthropic::new(base_url, api_key, model)),
+        ProviderService::Gemini => Arc::new(Gemini::new(base_url, api_key, model)),
+        ProviderService::OpenRouter | ProviderService::OpenAiCompatible => {
+            Arc::new(OpenAiCompat::new(base_url, api_key, model))
+        }
+    }
 }
