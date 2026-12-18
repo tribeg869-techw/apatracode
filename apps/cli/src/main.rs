@@ -736,7 +736,7 @@ fn draw_transcript(frame: &mut ratatui::Frame, app: &App, area: Rect) {
                 let first = content.lines().next().unwrap_or("");
                 lines.push(Line::from(format!(
                     "{}> {}",
-                    &if *ok { t("ok") } else { t("err") },
+                    if *ok { t("ok") } else { t("err") },
                     first
                 )));
             }
