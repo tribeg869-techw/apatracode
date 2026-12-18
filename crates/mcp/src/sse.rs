@@ -87,7 +87,7 @@ impl SseTransport {
                         if let Some(pos) = buffer.iter().position(|byte| *byte == b'\n') {
                             next_line.extend(buffer.drain(..=pos));
                         } else if !buffer.is_empty() {
-                            next_line.extend(buffer.drain(..));
+                            next_line.append(buffer);
                         } else {
                             return Err(McpError::Transport("SSE stream ended".into()));
                         }

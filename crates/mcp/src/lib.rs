@@ -567,10 +567,10 @@ impl McpManager {
                 approved,
             )
             .await;
-            if let Some(status) = self.servers().get(name).map(|server| server.status.clone()) {
-                if status.connected || status.requires_approval || status.error.is_none() {
-                    return Some(status);
-                }
+            if let Some(status) = self.servers().get(name).map(|server| server.status.clone())
+                && (status.connected || status.requires_approval || status.error.is_none())
+            {
+                return Some(status);
             }
         }
         self.servers().get(name).map(|server| server.status.clone())

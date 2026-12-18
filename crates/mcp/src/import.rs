@@ -132,18 +132,18 @@ fn parse_cli(input: &str) -> Result<Vec<(String, McpServerConfig)>, McpError> {
                 index += 2;
             }
             "-e" | "--env" => {
-                if let Some(pair) = tokens.get(index + 1) {
-                    if let Some((key, value)) = pair.split_once('=') {
-                        environment.insert(key.to_string(), value.to_string());
-                    }
+                if let Some(pair) = tokens.get(index + 1)
+                    && let Some((key, value)) = pair.split_once('=')
+                {
+                    environment.insert(key.to_string(), value.to_string());
                 }
                 index += 2;
             }
             "--header" | "-H" => {
-                if let Some(pair) = tokens.get(index + 1) {
-                    if let Some((key, value)) = pair.split_once(':') {
-                        headers.insert(key.trim().to_string(), value.trim().to_string());
-                    }
+                if let Some(pair) = tokens.get(index + 1)
+                    && let Some((key, value)) = pair.split_once(':')
+                {
+                    headers.insert(key.trim().to_string(), value.trim().to_string());
                 }
                 index += 2;
             }

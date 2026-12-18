@@ -79,17 +79,17 @@ fn resource_metadata_url(
     www_authenticate: Option<&str>,
     resource_url: &str,
 ) -> Result<String, McpError> {
-    if let Some(header) = www_authenticate {
-        if let Some(pos) = header.to_ascii_lowercase().find("resource_metadata=") {
-            let rest = &header[pos + "resource_metadata=".len()..];
-            let rest = rest.trim_start_matches('"');
-            let value: String = rest
-                .chars()
-                .take_while(|ch| *ch != '"' && *ch != ',' && !ch.is_whitespace())
-                .collect();
-            if !value.is_empty() {
-                return Ok(value);
-            }
+    if let Some(header) = www_authenticate
+        && let Some(pos) = header.to_ascii_lowercase().find("resource_metadata=")
+    {
+        let rest = &header[pos + "resource_metadata=".len()..];
+        let rest = rest.trim_start_matches('"');
+        let value: String = rest
+            .chars()
+            .take_while(|ch| *ch != '"' && *ch != ',' && !ch.is_whitespace())
+            .collect();
+        if !value.is_empty() {
+            return Ok(value);
         }
     }
     let url =
