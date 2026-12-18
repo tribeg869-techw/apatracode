@@ -48,6 +48,13 @@ pub const SESSION_FORK: &str = "session/fork";
 pub const QUEUE_ADD: &str = "queue/add";
 pub const QUEUE_LIST: &str = "queue/list";
 pub const QUEUE_REMOVE: &str = "queue/remove";
+pub const SESSION_SET_GOAL: &str = "session/set_goal";
+pub const SESSION_GOAL: &str = "session/goal";
+pub const AUTOMATION_LIST: &str = "automation/list";
+pub const AUTOMATION_ADD: &str = "automation/add";
+pub const AUTOMATION_REMOVE: &str = "automation/remove";
+pub const AUTOMATION_SET_ENABLED: &str = "automation/set_enabled";
+pub const AUTOMATION_RUN_DUE: &str = "automation/run_due";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {

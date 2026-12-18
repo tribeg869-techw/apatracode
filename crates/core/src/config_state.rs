@@ -169,6 +169,14 @@ impl ConfigState {
             self.config.memory = serde_json::from_value(value.clone())
                 .map_err(|error| ConfigError::Parse(format!("memory: {error}")))?;
         }
+        if let Some(value) = patch.get("subagents") {
+            self.config.subagents = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("subagents: {error}")))?;
+        }
+        if let Some(value) = patch.get("autoContinue") {
+            self.config.auto_continue = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("autoContinue: {error}")))?;
+        }
         if let Some(value) = patch.get("steering") {
             self.config.steering = serde_json::from_value(value.clone())
                 .map_err(|error| ConfigError::Parse(format!("steering: {error}")))?;

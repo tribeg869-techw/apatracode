@@ -343,6 +343,42 @@ impl Default for MemoryConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SubagentConfig {
+    pub enabled: bool,
+    pub allow_action_tools: bool,
+    pub model: Option<String>,
+    pub max_steps: usize,
+}
+
+impl Default for SubagentConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_action_tools: false,
+            model: None,
+            max_steps: 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoContinueConfig {
+    pub enabled: bool,
+    pub max_retries: u8,
+}
+
+impl Default for AutoContinueConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_retries: 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum SteeringMode {
@@ -362,6 +398,8 @@ pub struct Config {
     pub permissions: PermissionSettings,
     pub memory: MemoryConfig,
     pub steering: SteeringMode,
+    pub subagents: SubagentConfig,
+    pub auto_continue: AutoContinueConfig,
     pub permission: PermissionPreset,
     pub permission_rules: Vec<PermissionRule>,
     pub language: Language,
@@ -443,6 +481,8 @@ impl Default for Config {
             permissions: PermissionSettings::default(),
             memory: MemoryConfig::default(),
             steering: SteeringMode::default(),
+            subagents: SubagentConfig::default(),
+            auto_continue: AutoContinueConfig::default(),
             permission: PermissionPreset::Forge,
             permission_rules: Vec::new(),
             language: Language::En,
@@ -603,6 +643,17 @@ impl Config {
             || self.memory.max_entries_per_folder == 0
         {
             return Err("memory limits must be positive".into());
+        }
+        if self.subagents.max_steps == 0 || self.subagents.max_steps > 30 {
+            return Err("subagents.maxSteps must be between 1 and 30".into());
+        }
+        if let Some(model) = &self.subagents.model
+            && !model.contains(':')
+        {
+            return Err("subagents.model must be `provider:model`".into());
+        }
+        if self.auto_continue.max_retries > 5 {
+            return Err("autoContinue.maxRetries must be between 0 and 5".into());
         }
         for provider in self.providers.values() {
             for model in &provider.models {

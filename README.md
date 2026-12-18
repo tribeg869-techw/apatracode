@@ -3,7 +3,7 @@
 A coding agent for the terminal and the desktop, written in pure Rust. One engine, one protocol,
 two clients: the terminal UI (`apatra`) and the desktop app (`apatra-desktop`).
 
-Status: **M5 + post-M5 improvements (Phases 1–5 complete incl. 5b; Phase 6 next)**.
+Status: **M5 + post-M5 improvements (Phases 1–6 complete; Phase 7 next)**.
 Reads, writes and edits files with history/restore, runs shell commands and background jobs with
 approval, git and web tools, config.jsonc + credentials, permission presets, MCP, skills,
 compaction, providers with fallback/usage/logs, a TUI and an egui desktop client.
@@ -150,6 +150,32 @@ Three columns, all animated:
   remain English.
 - Motion: panel slide open/close, card fade+slide, pulsing approval border and running dot,
   logo glow; Reduce motion turns them off.
+
+## Subagents, automations and goals
+
+`subagents` config: `enabled` (master switch; hides `task` tool), `allowActionTools` (default
+true = read-only subagents; opt in to action tools), `model` (`provider:model` default override)
+and `maxSteps` (1–30). The `task` tool runs 1–8 subagents in parallel with args `prompt` or
+`tasks[{prompt, model?}]`; results merge as `Task 1: ...`. Subagents run with the workspace
+system prompt, filtered tools (read-only by default), optional per-task model override, and
+cancel with the parent turn; action subagents are refused in Spark mode.
+
+Automations (`automation/list|add|remove|set_enabled|run_due`) store prompt, schedule
+(`once` atMinute, `hourly` minute, `daily` hour+minute), optional workspace/model, enabled flag
+and `lastRunMinute` in `<data_dir>/automations.json`. Due selection is occurrence-safe (same
+minute never runs twice, restart does not duplicate; paused items never run). The server ticks
+every 30 seconds and runs due automations in the workspace session (creating/reusing the latest
+session; model override temporarily swaps provider/model). `automation/run_due` accepts
+`now_minute` for tests/fake clocks.
+
+Goals (`session/set_goal`, `session/goal`; TUI `/goal <goal> | <check command> [| max=N]`,
+`/goal status`, `/goal clear`): after each final answer the engine runs the check command; a
+passing check ends the goal, a failing check injects a "continue improving" prompt until
+`max_turns` (1–50) or optional `max_budget_tokens` is reached. `GoalStatus` events show status
+in TUI notices and desktop timeline cards.
+
+Auto-continue (`autoContinue {enabled, maxRetries}`) retries a failed provider step (without
+partial output) by injecting a continue message, up to `maxRetries` (0–5).
 
 ## Config layers, instructions, agents and memory
 
@@ -363,9 +389,9 @@ export; RPCs `log/get`, `log/clear`, `log/export` expose the same data.
 Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills v2), Phase 2
 (provider robustness), and Phase 3 (core tools/shell safety incl. 3b) are complete; Phases 4
 (layered config, instructions, agent profiles, memory, session pin/fork/queue) and 5
-(MCP v2 transports/import/secrets/trust/OAuth incl. interactive sign-in) are complete. Phase 6
-(subagents/automations/goals), Phase 7 (UI polish) and Phase 8 (plugins/LSP) follow; M6
-packaging/publishing comes after.
+(MCP v2 transports/import/secrets/trust/OAuth incl. interactive sign-in) and Phase 6
+(subagents, automations, goals, auto-continue) are complete. Phase 7 (UI polish) and Phase 8
+(plugins/LSP) follow; M6 packaging/publishing comes after.
 
 ## License
 

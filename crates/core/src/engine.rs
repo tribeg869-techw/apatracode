@@ -18,6 +18,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
+use crate::automation::{Automation, AutomationSchedule, AutomationStore};
 use crate::config_state::ConfigState;
 use crate::session::{
     QueuedMessage, Record, Session, SessionStore, SessionSummary, StoreError, compaction_message,
@@ -88,6 +89,16 @@ pub struct SessionCost {
     pub tools_tokens: u32,
     pub summary_tokens: u32,
     pub estimated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalState {
+    pub goal: String,
+    pub check_command: String,
+    pub max_turns: u32,
+    pub turns: u32,
+    pub max_budget_tokens: Option<u32>,
+    pub active: bool,
 }
 
 #[derive(Default)]
@@ -174,6 +185,8 @@ pub struct Engine {
     autocompact: HashMap<String, Option<u32>>,
     usage: HashMap<String, SessionUsage>,
     asker: Arc<dyn Asker>,
+    automations: AutomationStore,
+    goals: HashMap<String, GoalState>,
 }
 
 struct CallContext<'a> {
@@ -207,6 +220,8 @@ impl Engine {
             autocompact: HashMap::new(),
             usage: HashMap::new(),
             asker: Arc::new(AutoAsker),
+            automations: AutomationStore::default(),
+            goals: HashMap::new(),
         }
     }
 
@@ -331,7 +346,9 @@ impl Engine {
     }
 
     pub fn with_config(mut self, config: ConfigState) -> Self {
+        let automations = AutomationStore::load(config.data_dir().as_deref());
         self.config = config;
+        self.automations = automations;
         self
     }
 
@@ -741,6 +758,275 @@ impl Engine {
         }
     }
 
+    pub fn automations(&self) -> &AutomationStore {
+        &self.automations
+    }
+
+    fn persist_automations(&self) -> Result<(), EngineError> {
+        self.automations
+            .save(self.config.data_dir().as_deref())
+            .map_err(EngineError::Config)
+    }
+
+    pub fn add_automation(
+        &mut self,
+        prompt: String,
+        schedule: AutomationSchedule,
+        workspace: Option<String>,
+        model: Option<String>,
+    ) -> Result<Automation, EngineError> {
+        let automation = self
+            .automations
+            .add(prompt, schedule, workspace, model)
+            .map_err(EngineError::Config)?;
+        self.persist_automations()?;
+        Ok(automation)
+    }
+
+    pub fn remove_automation(&mut self, id: &str) -> Result<bool, EngineError> {
+        let removed = self.automations.remove(id);
+        if removed {
+            self.persist_automations()?;
+        }
+        Ok(removed)
+    }
+
+    pub fn set_automation_enabled(
+        &mut self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<Option<Automation>, EngineError> {
+        let automation = self.automations.set_enabled(id, enabled);
+        if automation.is_some() {
+            self.persist_automations()?;
+        }
+        Ok(automation)
+    }
+
+    /// Runs each due automation once for `now_minute`, marking it before execution.
+    pub async fn run_due_automations(
+        &mut self,
+        now_minute: i64,
+    ) -> Result<Vec<String>, EngineError> {
+        let due = self.automations.due(now_minute);
+        let mut ran = Vec::new();
+        for automation in due {
+            self.automations.mark_run(&automation.id, now_minute);
+            self.persist_automations()?;
+            let cwd = std::path::PathBuf::from(
+                automation.workspace.clone().unwrap_or_else(|| ".".into()),
+            );
+            let session_id = if let Some(session) = self.store.latest_for_cwd(&cwd) {
+                let id = session.id.clone();
+                self.sessions.insert(id.clone(), session);
+                id
+            } else {
+                self.new_session(&cwd)?
+            };
+            let previous = automation.model.as_deref().and_then(|spec| {
+                let (provider_id, model) = spec.split_once(':')?;
+                let resolved = self.config.resolved_for(provider_id, model)?;
+                let provider = apatracode_providers::try_from_resolved(&resolved).ok()?;
+                Some((model.to_string(), provider))
+            });
+            let saved = previous.as_ref().map(|(model, provider)| {
+                (
+                    std::mem::replace(&mut self.model, model.clone()),
+                    std::mem::replace(&mut self.provider, provider.clone()),
+                )
+            });
+            let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let cancel = CancellationToken::new();
+            let result = self
+                .run_turn(&session_id, automation.prompt.clone(), events, cancel)
+                .await;
+            if let Some((old_model, old_provider)) = saved {
+                self.model = old_model;
+                self.provider = old_provider;
+            }
+            result?;
+            ran.push(automation.id);
+        }
+        Ok(ran)
+    }
+
+    pub fn set_goal(
+        &mut self,
+        session_id: &str,
+        goal: Option<(String, String, u32, Option<u32>)>,
+    ) -> Result<Option<GoalState>, EngineError> {
+        if !self.sessions.contains_key(session_id) {
+            return Err(EngineError::UnknownSession(session_id.to_string()));
+        }
+        let Some((goal, check, max_turns, budget)) = goal else {
+            self.goals.remove(session_id);
+            return Ok(None);
+        };
+        let goal = goal.trim().to_string();
+        let check = check.trim().to_string();
+        if goal.is_empty() || check.is_empty() {
+            return Err(EngineError::Config(
+                "goal and check command must not be empty".into(),
+            ));
+        }
+        let state = GoalState {
+            goal,
+            check_command: check,
+            max_turns: max_turns.clamp(1, 50),
+            turns: 0,
+            max_budget_tokens: budget,
+            active: true,
+        };
+        self.goals.insert(session_id.to_string(), state.clone());
+        Ok(Some(state))
+    }
+
+    pub fn goal(&self, session_id: &str) -> Option<&GoalState> {
+        self.goals.get(session_id)
+    }
+
+    fn run_goal_check(&self, command: &str, cwd: &Path) -> (bool, String) {
+        #[cfg(windows)]
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", command])
+            .current_dir(cwd)
+            .output();
+        #[cfg(not(windows))]
+        let output = std::process::Command::new("sh")
+            .args(["-c", command])
+            .current_dir(cwd)
+            .output();
+        match output {
+            Ok(output) => {
+                let ok = output.status.success();
+                let mut detail = String::from_utf8_lossy(&output.stdout).to_string();
+                detail.push_str(&String::from_utf8_lossy(&output.stderr));
+                (ok, detail.chars().take(500).collect())
+            }
+            Err(error) => (false, format!("cannot run check: {error}")),
+        }
+    }
+
+    fn subagent_target(&self, model_override: Option<&str>) -> (String, Arc<dyn Provider>) {
+        let model_spec = model_override.or(self.config.config.subagents.model.as_deref());
+        if let Some(spec) = model_spec
+            && let Some((provider_id, model)) = spec.split_once(':')
+        {
+            let primary_id = self
+                .config
+                .config
+                .default_model
+                .as_deref()
+                .and_then(|value| value.split_once(':'))
+                .map(|(provider, _)| provider.to_string())
+                .unwrap_or_else(|| "primary".to_string());
+            if provider_id == primary_id {
+                return (model.to_string(), self.provider.clone());
+            }
+            if let Some(resolved) = self.config.resolved_for(provider_id, model)
+                && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
+            {
+                return (model.to_string(), provider);
+            }
+        }
+        (self.model.clone(), self.provider.clone())
+    }
+
+    async fn run_subagent(
+        &self,
+        prompt: String,
+        model_override: Option<String>,
+        allow_actions: bool,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> String {
+        let (model, provider) = self.subagent_target(model_override.as_deref());
+        let system = crate::context::build_system_prompt(cwd, &self.config.config);
+        let tools: Vec<ToolSchema> = self
+            .tools
+            .specs()
+            .into_iter()
+            .filter(|spec| allow_actions || spec.risk == Risk::Read)
+            .map(|spec| ToolSchema {
+                name: spec.id.to_string(),
+                description: spec.description.to_string(),
+                parameters: spec.parameters,
+            })
+            .collect();
+        let mut messages = vec![Message::user(prompt)];
+        let max_steps = self.config.config.subagents.max_steps.clamp(1, 30);
+        let mut last_text = String::new();
+        for _ in 0..max_steps {
+            if cancel.is_cancelled() {
+                return "(cancelled)".into();
+            }
+            let request = ProviderRequest {
+                model: model.clone(),
+                messages: messages.clone(),
+                tools: tools.clone(),
+                system: system.clone(),
+            };
+            let mut stream = provider.stream(request);
+            let mut text = String::new();
+            let mut calls: Vec<ToolCall> = Vec::new();
+            loop {
+                let item = tokio::select! {
+                    _ = cancel.cancelled() => return "(cancelled)".into(),
+                    item = stream.next() => item,
+                };
+                match item {
+                    None => break,
+                    Some(Ok(ProviderEvent::TextDelta(delta))) => text.push_str(&delta),
+                    Some(Ok(ProviderEvent::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    })) => {
+                        calls.push(ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        });
+                    }
+                    Some(Ok(ProviderEvent::Finished { .. })) => break,
+                    Some(Ok(ProviderEvent::Usage { .. })) => {}
+                    Some(Err(error)) => {
+                        return format!("subagent error: {error}");
+                    }
+                }
+            }
+            if text.is_empty() && calls.is_empty() {
+                return "(empty subagent response)".into();
+            }
+            last_text = text.clone();
+            if calls.is_empty() {
+                return text;
+            }
+            messages.push(Message::assistant_tool_calls(calls.clone(), text));
+            for call in calls {
+                let result = match self.tools.get(&call.name) {
+                    None => "unknown tool".to_string(),
+                    Some(tool) if !allow_actions && tool.spec().risk != Risk::Read => {
+                        "tool not available in a read-only subagent".to_string()
+                    }
+                    Some(tool) => match tokio::select! {
+                        _ = cancel.cancelled() => return "(cancelled)".into(),
+                        result = tool.execute(call.arguments.clone(), cwd) => result,
+                    } {
+                        Ok(output) => output.content,
+                        Err(error) => error.to_string(),
+                    },
+                };
+                messages.push(Message::tool(call.id, result));
+            }
+        }
+        if last_text.is_empty() {
+            "(max subagent steps reached)".into()
+        } else {
+            last_text
+        }
+    }
+
     fn candidate_targets(&self) -> Vec<AttemptTarget> {
         let primary_id = self
             .config
@@ -887,6 +1173,69 @@ impl Engine {
         ctx: &CallContext<'_>,
         events: &UnboundedSender<TurnEvent>,
     ) -> Result<Option<(bool, String, Option<TurnEvent>)>, EngineError> {
+        if call.name == "task" {
+            if !self.config.config.subagents.enabled {
+                return Ok(Some((false, "subagents are disabled".to_string(), None)));
+            }
+            let allow_actions = self.config.config.subagents.allow_action_tools;
+            if allow_actions && ctx.mode == Mode::Spark {
+                return Ok(Some((
+                    false,
+                    "action subagents are not available in spark mode".to_string(),
+                    None,
+                )));
+            }
+            let mut tasks: Vec<(String, Option<String>)> = Vec::new();
+            if let Some(items) = call.arguments["tasks"].as_array() {
+                for item in items {
+                    if let Some(prompt) = item["prompt"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|prompt| !prompt.is_empty())
+                    {
+                        tasks.push((
+                            prompt.to_string(),
+                            item["model"].as_str().map(str::to_string),
+                        ));
+                    }
+                }
+            } else if let Some(prompt) = call.arguments["prompt"]
+                .as_str()
+                .map(str::trim)
+                .filter(|prompt| !prompt.is_empty())
+            {
+                tasks.push((prompt.to_string(), None));
+            }
+            if tasks.is_empty() || tasks.len() > 8 {
+                return Ok(Some((
+                    false,
+                    "task needs 1-8 prompts (`prompt` or `tasks[{prompt, model?}]`)".to_string(),
+                    None,
+                )));
+            }
+            let cwd = ctx.cwd.to_path_buf();
+            let cancel = ctx.cancel.clone();
+            let futures: Vec<_> = tasks
+                .into_iter()
+                .map(|(prompt, model)| {
+                    self.run_subagent(prompt, model, allow_actions, &cwd, &cancel)
+                })
+                .collect();
+            let results = tokio::select! {
+                _ = ctx.cancel.cancelled() => {
+                    self.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)?;
+                    return Ok(None);
+                }
+                results = futures_util::future::join_all(futures) => results,
+            };
+            let combined = results
+                .into_iter()
+                .enumerate()
+                .map(|(index, result)| format!("Task {}:\n{result}", index + 1))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            return Ok(Some((true, combined, None)));
+        }
         if call.name == "ask_user" {
             let question = call.arguments["question"]
                 .as_str()
@@ -1130,6 +1479,7 @@ impl Engine {
 
         let system_prompt = crate::context::build_system_prompt(&session.cwd, &self.config.config);
         let mut context_retries = 0u8;
+        let mut auto_continue_retries = 0u8;
         let mut verification: Vec<VerificationEntry> = Vec::new();
         let mut rounds_without_todo = 0u8;
         let mut todo_reminded = false;
@@ -1139,7 +1489,7 @@ impl Engine {
             }
 
             let mode = self.mode(&session_id);
-            let tools: Vec<ToolSchema> = self
+            let mut tools: Vec<ToolSchema> = self
                 .tools
                 .specs()
                 .into_iter()
@@ -1151,6 +1501,32 @@ impl Engine {
                     parameters: spec.parameters,
                 })
                 .collect();
+            if self.config.config.subagents.enabled
+                && !(mode == Mode::Spark && self.config.config.subagents.allow_action_tools)
+            {
+                tools.push(ToolSchema {
+                    name: "task".to_string(),
+                    description: "Run 1-8 parallel read-only subagents; each returns a concise result. Args: prompt or tasks[{prompt, model?}]."
+                        .to_string(),
+                    parameters: serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "prompt": {"type": "string"},
+                            "tasks": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "prompt": {"type": "string"},
+                                        "model": {"type": "string"}
+                                    },
+                                    "required": ["prompt"]
+                                }
+                            }
+                        }
+                    }),
+                });
+            }
             let window = self.effective_context_window(&self.model) as usize;
             let trigger_percent = self.config.config.compaction.trigger_percent as usize;
             let estimate = estimate_tokens(&session.messages) as usize;
@@ -1176,6 +1552,7 @@ impl Engine {
             let mut success: Option<(AttemptResult, AttemptTarget)> = None;
             let mut cancelled_attempt: Option<AttemptResult> = None;
             let mut context_error: Option<(String, Option<u32>)> = None;
+            let mut partial_failure = false;
 
             'candidates: for (index, target) in candidates.iter().enumerate() {
                 let mut attempt_no = 0usize;
@@ -1228,6 +1605,7 @@ impl Engine {
                     let error = result.error.clone().unwrap_or_default();
                     if result.emitted_any {
                         // A partial streamed response is never retried or replayed.
+                        partial_failure = true;
                         break 'candidates;
                     }
                     let kind = apatracode_providers::fallback::classify_text(&error);
@@ -1326,6 +1704,16 @@ impl Engine {
             }
 
             let Some((result, target)) = success else {
+                if !partial_failure
+                    && self.config.config.auto_continue.enabled
+                    && auto_continue_retries < self.config.config.auto_continue.max_retries.min(5)
+                {
+                    auto_continue_retries += 1;
+                    let message = Message::user("Continue from where you left off.");
+                    session.messages.push(message.clone());
+                    self.persist(&session_id, &message)?;
+                    continue 'steps;
+                }
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Error, events);
             };
             let assistant_text = result.text;
@@ -1361,6 +1749,64 @@ impl Engine {
                     let reply = Message::assistant(assistant_text);
                     session.messages.push(reply.clone());
                     self.persist(&session_id, &reply)?;
+                }
+                if let Some(goal) = self.goals.get(&session_id).cloned()
+                    && goal.active
+                {
+                    let used = self
+                        .usage
+                        .get(&session_id)
+                        .map(|usage| usage.input_tokens + usage.output_tokens)
+                        .unwrap_or(0);
+                    let budget_exceeded = goal
+                        .max_budget_tokens
+                        .is_some_and(|budget| used >= budget as u64);
+                    if budget_exceeded {
+                        self.goals.remove(&session_id);
+                        let _ = events.send(TurnEvent::GoalStatus {
+                            active: false,
+                            turns: goal.turns,
+                            max_turns: goal.max_turns,
+                            message: "goal stopped at token budget".into(),
+                        });
+                    } else {
+                        let (ok, detail) = self.run_goal_check(&goal.check_command, &session.cwd);
+                        let turns = goal.turns + 1;
+                        if ok {
+                            self.goals.remove(&session_id);
+                            let _ = events.send(TurnEvent::GoalStatus {
+                                active: false,
+                                turns,
+                                max_turns: goal.max_turns,
+                                message: "goal check passed".into(),
+                            });
+                        } else if turns >= goal.max_turns {
+                            self.goals.remove(&session_id);
+                            let _ = events.send(TurnEvent::GoalStatus {
+                                active: false,
+                                turns,
+                                max_turns: goal.max_turns,
+                                message: format!("goal stopped at max turns: {detail}"),
+                            });
+                        } else {
+                            if let Some(state) = self.goals.get_mut(&session_id) {
+                                state.turns = turns;
+                            }
+                            let _ = events.send(TurnEvent::GoalStatus {
+                                active: true,
+                                turns,
+                                max_turns: goal.max_turns,
+                                message: format!("goal check failed: {detail}"),
+                            });
+                            let message = Message::user(format!(
+                                "Goal check failed: {detail}\nContinue improving toward the goal: {}",
+                                goal.goal
+                            ));
+                            session.messages.push(message.clone());
+                            self.persist(&session_id, &message)?;
+                            continue 'steps;
+                        }
+                    }
                 }
                 if !session.queue.is_empty() {
                     let next = self.pop_queued(session)?;

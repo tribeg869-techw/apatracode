@@ -384,6 +384,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Complete sign-in in your browser then reconnect.",
         "Selesaikan sign-in di browser lalu sambung ulang.",
     ),
+    ("Goal", "Goal"),
+    ("Goal set", "Goal diatur"),
+    ("Goal cleared", "Goal dihapus"),
+    (
+        "Use: /goal <goal> | <check command> [| max=N]",
+        "Pakai: /goal <tujuan> | <perintah cek> [| max=N]",
+    ),
+    ("Status", "Status"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

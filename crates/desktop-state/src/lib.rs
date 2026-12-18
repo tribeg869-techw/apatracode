@@ -205,6 +205,19 @@ impl TimelineState {
                     text: format!("model fallback → {to}"),
                 });
             }
+            TurnEvent::GoalStatus {
+                active,
+                turns,
+                max_turns,
+                message,
+            } => {
+                self.cards.push(Card::Notice {
+                    text: format!(
+                        "goal{}{message} ({turns}/{max_turns})",
+                        if *active { ": " } else { " done: " }
+                    ),
+                });
+            }
             TurnEvent::Verification { commands } => {
                 let passed = commands.iter().filter(|entry| entry.ok).count();
                 self.cards.push(Card::Notice {

@@ -59,6 +59,12 @@ pub enum TurnEvent {
     Verification {
         commands: Vec<VerificationEntry>,
     },
+    GoalStatus {
+        active: bool,
+        turns: u32,
+        max_turns: u32,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

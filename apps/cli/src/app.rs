@@ -42,7 +42,7 @@ pub enum CliCommand {
     Autocompact(Option<String>),
     Cost,
     Doctor,
-    Goal,
+    Goal { rest: String },
     Turn(String),
 }
 
@@ -88,6 +88,18 @@ impl App {
             }
             TurnEvent::FileChanged { .. } => {}
             TurnEvent::Usage { .. } => {}
+            TurnEvent::GoalStatus {
+                message,
+                active,
+                turns,
+                max_turns,
+            } => {
+                self.transcript.push(Block::Notice(format!(
+                    "{}: {message} ({turns}/{max_turns}){}",
+                    apatracode_i18n::t("Goal"),
+                    if *active { "" } else { " ✓" }
+                )));
+            }
             TurnEvent::Verification { commands } => {
                 let passed = commands.iter().filter(|entry| entry.ok).count();
                 let total = commands.len();
@@ -180,8 +192,12 @@ impl App {
             CliCommand::Cost
         } else if text == "/doctor" {
             CliCommand::Doctor
-        } else if text == "/goal" {
-            CliCommand::Goal
+        } else if let Some(rest) = text.strip_prefix("/goal")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            CliCommand::Goal {
+                rest: rest.trim().to_string(),
+            }
         } else if let Some(rest) = text.strip_prefix("/skill")
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
@@ -377,7 +393,18 @@ mod command_tests {
         assert_eq!(parse("/autocompact"), CliCommand::Autocompact(None));
         assert_eq!(parse("/cost"), CliCommand::Cost);
         assert_eq!(parse("/doctor"), CliCommand::Doctor);
-        assert_eq!(parse("/goal"), CliCommand::Goal);
+        assert_eq!(
+            parse("/goal"),
+            CliCommand::Goal {
+                rest: String::new()
+            }
+        );
+        assert_eq!(
+            parse("/goal ship it | test -f x"),
+            CliCommand::Goal {
+                rest: "ship it | test -f x".into()
+            }
+        );
         assert_eq!(parse("/planning"), CliCommand::Turn("/planning".into()));
     }
 }

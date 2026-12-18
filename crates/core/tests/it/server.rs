@@ -1562,3 +1562,81 @@ async fn mcp_import_and_approve_rpc() {
     let response = read_value(&mut r).await;
     assert!(response["error"].is_object(), "{response}");
 }
+
+#[tokio::test]
+async fn automation_and_goal_rpc_round_trip() {
+    let dir = temp_dir("rpc-auto-goal");
+    let state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    let provider = Scripted::new(vec![text_reply("auto reply")]);
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(provider, registry(), store, "test-model".into()).with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let workspace = temp_dir("rpc-auto-cwd");
+    let cwd_text = workspace.display().to_string();
+
+    send(
+        &mut w,
+        json!({
+            "id": 2,
+            "method": "automation/add",
+            "params": {
+                "prompt": "do it",
+                "schedule": {"kind": "once", "at_minute": 100},
+                "workspace": cwd_text
+            }
+        }),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let automation_id = response["result"]["automation"]["id"].as_str().expect("automation id").to_string();
+    assert_eq!(response["result"]["automation"]["prompt"], "do it", "{response}");
+
+    send(&mut w, json!({"id": 3, "method": "automation/list", "params": {}})).await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["automations"].as_array().unwrap().len(), 1, "{response}");
+
+    send(&mut w, json!({"id": 4, "method": "automation/run_due", "params": {"now_minute": 100}})).await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["ran"][0], automation_id, "{response}");
+    send(&mut w, json!({"id": 5, "method": "automation/run_due", "params": {"now_minute": 100}})).await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["ran"].as_array().unwrap().len(), 0, "{response}");
+    send(&mut w, json!({"id": 6, "method": "automation/list", "params": {}})).await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["automations"][0]["lastRunMinute"], 100, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 7, "method": "automation/set_enabled", "params": {"id": automation_id, "enabled": false}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["automation"]["enabled"], false, "{response}");
+    send(&mut w, json!({"id": 8, "method": "automation/remove", "params": {"id": automation_id}})).await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["removed"], true, "{response}");
+
+    let session_id = new_session(&mut w, &mut r, &workspace).await;
+    send(
+        &mut w,
+        json!({
+            "id": 9,
+            "method": "session/set_goal",
+            "params": {"session_id": session_id, "goal": "ship it", "check_command": "true", "max_turns": 3}
+        }),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["goal"]["goal"], "ship it", "{response}");
+    assert_eq!(response["result"]["goal"]["max_turns"], 3, "{response}");
+    send(
+        &mut w,
+        json!({"id": 10, "method": "session/set_goal", "params": {"session_id": session_id, "goal": null}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["result"]["goal"].is_null(), "{response}");
+}

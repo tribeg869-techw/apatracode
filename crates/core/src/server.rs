@@ -108,11 +108,30 @@ where
     let engine = Arc::new(Mutex::new(engine.with_approver(approver).with_asker(asker)));
     let cancels: CancelMap = Arc::new(Mutex::new(HashMap::new()));
     let mut line = String::new();
+    let mut ticker = tokio::time::interval_at(
+        tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(30),
+    );
 
     loop {
         line.clear();
-        if input.read_line(&mut line).await? == 0 {
-            return Ok(());
+        tokio::select! {
+            read = input.read_line(&mut line) => {
+                if read? == 0 {
+                    return Ok(());
+                }
+            }
+            _ = ticker.tick() => {
+                let engine = engine.clone();
+                tokio::spawn(async move {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| (duration.as_secs() / 60) as i64)
+                        .unwrap_or(0);
+                    let _ = engine.lock().await.run_due_automations(now).await;
+                });
+                continue;
+            }
         }
         match rpc::parse_line(line.trim()) {
             Ok(ClientMessage::Request(request)) => {
@@ -230,6 +249,13 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::QUEUE_ADD
         | rpc::QUEUE_LIST
         | rpc::QUEUE_REMOVE
+        | rpc::SESSION_SET_GOAL
+        | rpc::SESSION_GOAL
+        | rpc::AUTOMATION_LIST
+        | rpc::AUTOMATION_ADD
+        | rpc::AUTOMATION_REMOVE
+        | rpc::AUTOMATION_SET_ENABLED
+        | rpc::AUTOMATION_RUN_DUE
         | rpc::WORKSPACE_INIT_AGENTS
         | rpc::DOCTOR_RUN
         | rpc::LOG_GET
@@ -1343,6 +1369,209 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         &Response::error(Some(id), -32000, format!("unknown skill `{name}`")),
                     )
                     .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_SET_GOAL => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let goal_value = request.params.get("goal");
+            let goal = match goal_value {
+                None | Some(Value::Null) => None,
+                Some(value) => {
+                    let Some(goal) = value.as_str().map(str::to_string) else {
+                        return write_line(
+                            writer,
+                            &Response::error(Some(id), -32602, "`goal` must be a string or null"),
+                        )
+                        .await;
+                    };
+                    if goal.trim().is_empty() {
+                        None
+                    } else {
+                        let Some(check) = request.params["check_command"]
+                            .as_str()
+                            .or_else(|| request.params["checkCommand"].as_str())
+                            .map(str::to_string)
+                        else {
+                            return write_line(
+                                writer,
+                                &Response::error(Some(id), -32602, "missing `check_command`"),
+                            )
+                            .await;
+                        };
+                        let max_turns = request.params["max_turns"]
+                            .as_u64()
+                            .or_else(|| request.params["maxTurns"].as_u64())
+                            .unwrap_or(5) as u32;
+                        let budget = request.params["max_budget_tokens"]
+                            .as_u64()
+                            .or_else(|| request.params["maxBudgetTokens"].as_u64())
+                            .map(|value| value as u32);
+                        Some((goal, check, max_turns, budget))
+                    }
+                }
+            };
+            match engine.lock().await.set_goal(&session_id, goal) {
+                Ok(state) => {
+                    let payload = match state {
+                        Some(state) => json!({
+                            "active": state.active,
+                            "goal": state.goal,
+                            "check_command": state.check_command,
+                            "max_turns": state.max_turns,
+                            "turns": state.turns,
+                        }),
+                        None => Value::Null,
+                    };
+                    write_line(writer, &Response::ok(id, json!({ "goal": payload }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_GOAL => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let guard = engine.lock().await;
+            let goal = guard.goal(&session_id);
+            let payload = match goal {
+                Some(state) => json!({
+                    "active": state.active,
+                    "goal": state.goal,
+                    "check_command": state.check_command,
+                    "max_turns": state.max_turns,
+                    "turns": state.turns,
+                }),
+                None => Value::Null,
+            };
+            write_line(writer, &Response::ok(id, json!({ "goal": payload }))).await?;
+        }
+        rpc::AUTOMATION_LIST => {
+            let guard = engine.lock().await;
+            let items = guard.automations().items.clone();
+            write_line(writer, &Response::ok(id, json!({ "automations": items }))).await?;
+        }
+        rpc::AUTOMATION_ADD => {
+            let Some(prompt) = request.params["prompt"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `prompt`"),
+                )
+                .await;
+            };
+            let Some(schedule_value) = request.params.get("schedule").cloned() else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `schedule`"),
+                )
+                .await;
+            };
+            let schedule: crate::automation::AutomationSchedule =
+                match serde_json::from_value(schedule_value) {
+                    Ok(schedule) => schedule,
+                    Err(err) => {
+                        return write_line(
+                            writer,
+                            &Response::error(Some(id), -32602, err.to_string()),
+                        )
+                        .await;
+                    }
+                };
+            let workspace = request.params["workspace"].as_str().map(str::to_string);
+            let model = request.params["model"].as_str().map(str::to_string);
+            match engine
+                .lock()
+                .await
+                .add_automation(prompt, schedule, workspace, model)
+            {
+                Ok(automation) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "automation": automation })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32602, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::AUTOMATION_REMOVE => {
+            let Some(automation_id) = request.params["id"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `id`"))
+                    .await;
+            };
+            match engine.lock().await.remove_automation(&automation_id) {
+                Ok(removed) => {
+                    write_line(writer, &Response::ok(id, json!({ "removed": removed }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::AUTOMATION_SET_ENABLED => {
+            let automation_id = request.params["id"].as_str().map(str::to_string);
+            let enabled = request.params["enabled"].as_bool();
+            let (Some(automation_id), Some(enabled)) = (automation_id, enabled) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `id` or `enabled`"),
+                )
+                .await;
+            };
+            match engine
+                .lock()
+                .await
+                .set_automation_enabled(&automation_id, enabled)
+            {
+                Ok(Some(automation)) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "automation": automation })),
+                    )
+                    .await?;
+                }
+                Ok(None) => {
+                    write_line(
+                        writer,
+                        &Response::error(Some(id), -32000, "unknown automation"),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::AUTOMATION_RUN_DUE => {
+            let now_minute = request.params["now_minute"]
+                .as_i64()
+                .or_else(|| request.params["nowMinute"].as_i64())
+                .unwrap_or_else(|| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| (duration.as_secs() / 60) as i64)
+                        .unwrap_or(0)
+                });
+            match engine.lock().await.run_due_automations(now_minute).await {
+                Ok(ran) => {
+                    write_line(writer, &Response::ok(id, json!({ "ran": ran }))).await?;
                 }
                 Err(err) => {
                     write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;

@@ -917,9 +917,94 @@ async fn tui_loop(
                                         }
                                     }
                                 }
-                                CliCommand::Goal => {
-                                    app.transcript
-                                        .push(Block::Notice(t("Goal tracking is not available yet")));
+                                CliCommand::Goal { rest } => {
+                                    if session_id.is_empty() {
+                                        app.transcript
+                                            .push(Block::Notice(t("Session is not ready")));
+                                    } else if rest.is_empty() || rest == "status" {
+                                        match engine
+                                            .request(
+                                                rpc::SESSION_GOAL,
+                                                json!({"session_id": session_id}),
+                                            )
+                                            .await
+                                        {
+                                            Ok(result) => {
+                                                let message = if result["goal"].is_null() {
+                                                    "no active goal".to_string()
+                                                } else {
+                                                    format!(
+                                                        "{} ({}/{})",
+                                                        result["goal"]["goal"]
+                                                            .as_str()
+                                                            .unwrap_or(""),
+                                                        result["goal"]["turns"].as_u64().unwrap_or(0),
+                                                        result["goal"]["max_turns"]
+                                                            .as_u64()
+                                                            .unwrap_or(0)
+                                                    )
+                                                };
+                                                app.transcript.push(Block::Notice(format!(
+                                                    "{}: {message}",
+                                                    t("Goal")
+                                                )));
+                                            }
+                                            Err(err) => {
+                                                app.transcript.push(Block::Notice(format!(
+                                                    "{}: {err}",
+                                                    t("error")
+                                                )));
+                                            }
+                                        }
+                                    } else if rest == "clear" || rest == "off" {
+                                        match engine
+                                            .request(
+                                                rpc::SESSION_SET_GOAL,
+                                                json!({"session_id": session_id, "goal": null}),
+                                            )
+                                            .await
+                                        {
+                                            Ok(_) => app.transcript.push(Block::Notice(t("Goal cleared"))),
+                                            Err(err) => app.transcript.push(Block::Notice(format!(
+                                                "{}: {err}",
+                                                t("error")
+                                            ))),
+                                        }
+                                    } else {
+                                        let mut parts = rest.splitn(3, '|').map(str::trim);
+                                        let goal = parts.next().unwrap_or("");
+                                        let check = parts.next().unwrap_or("");
+                                        let third = parts.next().unwrap_or("");
+                                        let max_turns = third
+                                            .strip_prefix("max=")
+                                            .and_then(|value| value.parse::<u32>().ok())
+                                            .unwrap_or(5);
+                                        if goal.is_empty() || check.is_empty() {
+                                            app.transcript.push(Block::Notice(t(
+                                                "Use: /goal <goal> | <check command> [| max=N]",
+                                            )));
+                                        } else {
+                                            match engine
+                                                .request(
+                                                    rpc::SESSION_SET_GOAL,
+                                                    json!({
+                                                        "session_id": session_id,
+                                                        "goal": goal,
+                                                        "check_command": check,
+                                                        "max_turns": max_turns
+                                                    }),
+                                                )
+                                                .await
+                                            {
+                                                Ok(_) => app
+                                                    .transcript
+                                                    .push(Block::Notice(t("Goal set"))),
+                                                Err(err) => app.transcript.push(Block::Notice(
+                                                    format!("{}: {err}", t("error")),
+                                                )),
+                                            }
+                                        }
+                                    }
                                 }
                                 CliCommand::Turn(prompt) => {
                             match engine

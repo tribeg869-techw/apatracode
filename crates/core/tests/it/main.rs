@@ -5,6 +5,7 @@ mod permissions;
 mod phase2;
 mod phase3;
 mod phase4;
+mod phase6;
 mod server;
 mod skills;
 
