@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use apatracode_config::{
     Config, Credentials, FallbackTarget, Language, McpServerConfig, ModelConfig, PermissionPreset,
-    ProviderConfig, ProviderService, load, resolve_model_with_env, save_config, save_credentials,
+    ProviderConfig, ProviderService, load, mask_key, resolve_model_with_env, save_config,
+    save_credentials,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -513,4 +514,11 @@ fn config_paths_resolve_relative_to_declaring_document() {
     )
     .unwrap();
     assert!(load_layered_with_env(&data, Some(&workspace), |_| None).is_err());
+}
+
+#[test]
+fn mask_key_hides_short_keys_and_trims_long_keys() {
+    assert_eq!(mask_key("short"), "••••");
+    assert_eq!(mask_key("12345678901"), "••••");
+    assert_eq!(mask_key("123456789012"), "1234…9012");
 }

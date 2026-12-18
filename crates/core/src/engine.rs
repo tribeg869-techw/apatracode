@@ -1984,6 +1984,27 @@ fn write_provider_log(state: &ConfigState, record: ProviderLog<'_>) {
     if let Some(error) = record.error {
         entry["error"] = serde_json::Value::String(error.to_string());
     }
+    if config.include_headers {
+        let mut headers: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        if let Some(resolved) = state.resolved_for(record.provider_id, record.model) {
+            for (name, value) in &resolved.headers {
+                headers.insert(name.clone(), value.clone());
+            }
+            if resolved.api_key.is_some() || !resolved.api_keys.is_empty() {
+                let auth = match resolved.service {
+                    apatracode_config::ProviderService::Anthropic => "x-api-key",
+                    apatracode_config::ProviderService::Gemini => "x-goog-api-key",
+                    apatracode_config::ProviderService::OpenRouter
+                    | apatracode_config::ProviderService::OpenAiCompatible => "authorization",
+                };
+                headers
+                    .entry(auth.to_string())
+                    .or_insert_with(|| "***".to_string());
+            }
+        }
+        entry["headers"] = apatracode_providers::debug_log::mask_headers(&headers);
+    }
     if config.include_bodies {
         let tools: Vec<serde_json::Value> = record
             .tools

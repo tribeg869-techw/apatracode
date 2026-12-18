@@ -2247,6 +2247,13 @@ impl ApatraApp {
                                 .hint_text(tr("Leave blank to keep existing key")),
                         );
                     });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Proxy"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.proxy)
+                                .hint_text("http://host:port"),
+                        );
+                    });
                     ui.checkbox(&mut form.enabled, tr("Enabled"));
                     ui.horizontal(|ui| {
                         ui.label(tr("Models (id or id=contextWindow)"));
@@ -2431,6 +2438,16 @@ impl ApatraApp {
         let mut chosen_model: Option<String> = None;
         let mut new_permission: Option<String> = None;
         let mut new_language: Option<&'static str> = None;
+        let mut add_fallback_row = false;
+        let mut remove_fallback: Option<usize> = None;
+        let mut save_fallback = false;
+        let mut save_thinking = false;
+        let mut model_thinking_apply: Option<(String, String, String)> = None;
+        let mut save_proxy = false;
+        let mut add_key_pool = false;
+        let mut toggle_key_pool: Option<(String, String)> = None;
+        let mut remove_key_pool: Option<(String, String)> = None;
+        let mut test_key_pool: Option<(String, String)> = None;
         egui::Window::new(tr("Settings"))
             .open(&mut open)
             .collapsible(false)
@@ -2537,6 +2554,228 @@ impl ApatraApp {
                         if ui.button(tr("Add provider")).clicked() {
                             self.settings.open_provider_form();
                         }
+                        ui.separator();
+                        ui.label(theme::bold(tr("Fallback chain"), 13.0, text_primary()));
+                        ui.label(theme::text(
+                            tr("Tried in order when the main model fails (max 4)."),
+                            11.0,
+                            text_secondary(),
+                        ));
+                        let fallback_providers: Vec<String> = self
+                            .settings
+                            .providers
+                            .iter()
+                            .map(|row| row.id.clone())
+                            .collect();
+                        for index in 0..self.settings.fallback.len() {
+                            ui.horizontal(|ui| {
+                                let current = self.settings.fallback[index].provider.clone();
+                                egui::ComboBox::from_id_salt(("fallback_provider", index))
+                                    .selected_text(if current.is_empty() {
+                                        tr("Choose provider")
+                                    } else {
+                                        current
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        for id in &fallback_providers {
+                                            ui.selectable_value(
+                                                &mut self.settings.fallback[index].provider,
+                                                id.clone(),
+                                                id.clone(),
+                                            );
+                                        }
+                                    });
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.settings.fallback[index].model,
+                                    )
+                                    .hint_text(tr("Model"))
+                                    .desired_width(130.0),
+                                );
+                                if ui.button(tr("Remove")).clicked() {
+                                    remove_fallback = Some(index);
+                                }
+                            });
+                        }
+                        ui.horizontal(|ui| {
+                            if self.settings.fallback.len() < SettingsState::MAX_FALLBACK
+                                && ui.button(tr("Add fallback")).clicked()
+                            {
+                                add_fallback_row = true;
+                            }
+                            if ui.button(tr("Save fallback")).clicked() {
+                                save_fallback = true;
+                            }
+                        });
+                        ui.separator();
+                        ui.label(theme::bold(tr("Thinking"), 13.0, text_primary()));
+                        ui.horizontal_wrapped(|ui| {
+                            let current = self.settings.thinking.clone().unwrap_or_default();
+                            let options = [
+                                ("", tr("Inherit")),
+                                ("off", tr("Off")),
+                                ("low", tr("Low")),
+                                ("medium", tr("Medium")),
+                                ("high", tr("High")),
+                            ];
+                            for (value, label) in options {
+                                if ui.selectable_label(current == value, label).clicked() {
+                                    self.settings.thinking = if value.is_empty() {
+                                        None
+                                    } else {
+                                        Some(value.to_string())
+                                    };
+                                }
+                            }
+                        });
+                        if ui.button(tr("Save thinking")).clicked() {
+                            save_thinking = true;
+                        }
+                        ui.label(theme::text(
+                            tr("Per-model thinking"),
+                            12.0,
+                            text_secondary(),
+                        ));
+                        ui.horizontal_wrapped(|ui| {
+                            let providers: Vec<String> = self
+                                .settings
+                                .providers
+                                .iter()
+                                .map(|row| row.id.clone())
+                                .collect();
+                            egui::ComboBox::from_id_salt("model_thinking_provider")
+                                .selected_text(self.settings.model_thinking_provider.clone())
+                                .show_ui(ui, |ui| {
+                                    for id in &providers {
+                                        ui.selectable_value(
+                                            &mut self.settings.model_thinking_provider,
+                                            id.clone(),
+                                            id.clone(),
+                                        );
+                                    }
+                                });
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.settings.model_thinking_model,
+                                )
+                                .hint_text(tr("Model"))
+                                .desired_width(110.0),
+                            );
+                            let level_label = if self.settings.model_thinking_level.is_empty() {
+                                tr("Inherit")
+                            } else {
+                                self.settings.model_thinking_level.clone()
+                            };
+                            egui::ComboBox::from_id_salt("model_thinking_level")
+                                .selected_text(level_label)
+                                .show_ui(ui, |ui| {
+                                    let options = [
+                                        ("", tr("Inherit")),
+                                        ("off", tr("Off")),
+                                        ("low", tr("Low")),
+                                        ("medium", tr("Medium")),
+                                        ("high", tr("High")),
+                                    ];
+                                    for (value, label) in options {
+                                        ui.selectable_value(
+                                            &mut self.settings.model_thinking_level,
+                                            value.to_string(),
+                                            label,
+                                        );
+                                    }
+                                });
+                            if ui.button(tr("Set")).clicked() {
+                                let provider =
+                                    self.settings.model_thinking_provider.trim().to_string();
+                                let model = self.settings.model_thinking_model.trim().to_string();
+                                if !provider.is_empty() && !model.is_empty() {
+                                    model_thinking_apply = Some((
+                                        provider,
+                                        model,
+                                        self.settings.model_thinking_level.clone(),
+                                    ));
+                                }
+                            }
+                        });
+                        ui.separator();
+                        ui.label(theme::bold(tr("Key pools"), 13.0, text_primary()));
+                        ui.label(theme::text(
+                            tr("Stored keys are never shown. Entries rotate on auth or rate-limit errors."),
+                            11.0,
+                            text_secondary(),
+                        ));
+                        let pools = self.settings.key_pools.clone();
+                        for row in pools {
+                            ui.horizontal(|ui| {
+                                ui.label(theme::bold(row.name.clone(), 12.0, text_primary()));
+                                ui.label(theme::mono(
+                                    row.provider_id.clone(),
+                                    11.0,
+                                    text_secondary(),
+                                ));
+                                ui.label(theme::mono(
+                                    row.masked.clone(),
+                                    11.0,
+                                    text_secondary(),
+                                ));
+                                if ui
+                                    .button(if row.enabled {
+                                        tr("Disable")
+                                    } else {
+                                        tr("Enable")
+                                    })
+                                    .clicked()
+                                {
+                                    toggle_key_pool =
+                                        Some((row.provider_id.clone(), row.name.clone()));
+                                }
+                                if ui.button(tr("Test")).clicked() {
+                                    test_key_pool =
+                                        Some((row.provider_id.clone(), row.name.clone()));
+                                }
+                                if ui.button(tr("Remove")).clicked() {
+                                    remove_key_pool =
+                                        Some((row.provider_id.clone(), row.name.clone()));
+                                }
+                            });
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let providers: Vec<String> = self
+                                .settings
+                                .providers
+                                .iter()
+                                .map(|row| row.id.clone())
+                                .collect();
+                            egui::ComboBox::from_id_salt("key_pool_provider")
+                                .selected_text(if self.settings.key_pool_provider.is_empty() {
+                                    tr("Provider")
+                                } else {
+                                    self.settings.key_pool_provider.clone()
+                                })
+                                .show_ui(ui, |ui| {
+                                    for id in &providers {
+                                        ui.selectable_value(
+                                            &mut self.settings.key_pool_provider,
+                                            id.clone(),
+                                            id.clone(),
+                                        );
+                                    }
+                                });
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.settings.key_pool_name)
+                                    .hint_text(tr("Key name"))
+                                    .desired_width(90.0),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.settings.key_pool_key)
+                                    .password(true)
+                                    .hint_text(tr("Secret key"))
+                                    .desired_width(120.0),
+                            );
+                            if ui.button(tr("Add key")).clicked() {
+                                add_key_pool = true;
+                            }
+                        });
                     }
                     SettingsTab::Mcp => {
                         ui.label(theme::bold("MCP".to_string(), 13.0, text_primary()));
@@ -2815,6 +3054,10 @@ impl ApatraApp {
                             tr("Include bodies"),
                         );
                         ui.checkbox(
+                            &mut self.settings.request_log_include_headers,
+                            tr("Include headers (redacted)"),
+                        );
+                        ui.checkbox(
                             &mut self.settings.request_log_keep_on_device,
                             tr("Keep on device"),
                         );
@@ -2913,6 +3156,18 @@ impl ApatraApp {
                                 .clicked()
                             {
                                 new_language = Some("id");
+                            }
+                        });
+                        ui.separator();
+                        ui.label(theme::bold(tr("Proxy"), 13.0, text_primary()));
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.settings.proxy)
+                                    .hint_text("http://host:port")
+                                    .desired_width(220.0),
+                            );
+                            if ui.button(tr("Save proxy")).clicked() {
+                                save_proxy = true;
                             }
                         });
                         ui.separator();
@@ -3206,6 +3461,78 @@ impl ApatraApp {
                 rpc::CONFIG_SET,
                 json!({"language": code}),
             );
+        }
+        if add_fallback_row {
+            self.settings.add_fallback_row();
+        }
+        if let Some(index) = remove_fallback {
+            self.settings.remove_fallback_row(index);
+        }
+        if save_fallback {
+            self.request(
+                RespKind::ConfigSet,
+                rpc::CONFIG_SET,
+                self.settings.fallback_patch(),
+            );
+        }
+        if save_thinking {
+            let level = self.settings.thinking.clone().unwrap_or_default();
+            let patch = self.settings.set_thinking_patch(&level);
+            self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+        }
+        if let Some((provider_id, model, level)) = model_thinking_apply {
+            let level = (!level.trim().is_empty()).then_some(level.trim());
+            if let Some(patch) = self
+                .settings
+                .model_thinking_patch(&provider_id, &model, level)
+            {
+                self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+            }
+        }
+        if save_proxy {
+            self.request(
+                RespKind::ConfigSet,
+                rpc::CONFIG_SET,
+                self.settings.proxy_patch(),
+            );
+        }
+        if add_key_pool {
+            if let Some(patch) = self.settings.add_key_pool_patch() {
+                self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+            } else {
+                self.settings
+                    .set_test_result(false, tr("Provider, key name and key value are required"));
+            }
+        }
+        if let Some((provider_id, name)) = toggle_key_pool
+            && let Some(patch) = self.settings.toggle_key_pool_patch(&provider_id, &name)
+        {
+            self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+        }
+        if let Some((provider_id, name)) = remove_key_pool
+            && let Some(patch) = self.settings.remove_key_pool_patch(&provider_id, &name)
+        {
+            self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+        }
+        if let Some((provider_id, name)) = test_key_pool {
+            if let Some((provider_id, model, key_name)) =
+                self.settings.test_target_with_key(&provider_id, &name)
+            {
+                self.request(
+                    RespKind::ProviderTest {
+                        provider_id: provider_id.clone(),
+                    },
+                    rpc::PROVIDER_TEST,
+                    json!({
+                        "providerId": provider_id,
+                        "model": model,
+                        "keyName": key_name,
+                    }),
+                );
+            } else {
+                self.settings
+                    .set_test_result(false, tr("No models configured"));
+            }
         }
         self.provider_modal(ctx);
         self.skill_preview_modal(ctx);

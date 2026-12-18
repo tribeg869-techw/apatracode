@@ -750,3 +750,233 @@ fn todo_state_and_verification_state_reducers() {
     verification.record_event(&TurnEvent::TextDelta { text: "hi".into() });
     assert_eq!(verification.total(), 2);
 }
+
+#[test]
+fn settings_fallback_rows_are_limited_and_patch_skips_incomplete() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "fallback": [{"provider": "openai", "model": "gpt-b"}, {"provider": "", "model": "skip"}]
+    }));
+    assert_eq!(settings.fallback.len(), 1);
+    assert_eq!(settings.fallback[0].model, "gpt-b");
+    while settings.add_fallback_row() {}
+    assert_eq!(settings.fallback.len(), SettingsState::MAX_FALLBACK);
+    assert!(!settings.add_fallback_row());
+    settings.fallback[1] = FallbackRow {
+        provider: "anthropic".into(),
+        model: "claude".into(),
+    };
+    settings.fallback[2] = FallbackRow {
+        provider: "anthropic".into(),
+        model: String::new(),
+    };
+    let patch = settings.fallback_patch();
+    let targets = patch["fallback"].as_array().unwrap();
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[1]["provider"], "anthropic");
+    assert_eq!(targets[1]["model"], "claude");
+    settings.remove_fallback_row(0);
+    assert_eq!(settings.fallback.len(), 3);
+    assert_eq!(settings.fallback[0].provider, "anthropic");
+}
+
+#[test]
+fn settings_thinking_level_and_per_model_patch_preserves_provider_fields() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "thinking": "medium",
+        "providers": {
+            "local": {
+                "name": "Local",
+                "service": "openai-compatible",
+                "baseUrl": "http://x",
+                "models": [{"id": "m1", "contextWindow": 64000, "reasoning": true, "thinking": "low"}]
+            }
+        }
+    }));
+    assert_eq!(settings.thinking.as_deref(), Some("medium"));
+    assert_eq!(
+        settings.providers[0].model_thinking,
+        vec![("m1".to_string(), Some("low".to_string()))]
+    );
+    let patch = settings.set_thinking_patch("high");
+    assert_eq!(patch["thinking"], "high");
+    assert_eq!(settings.thinking.as_deref(), Some("high"));
+    let patch = settings.set_thinking_patch("bogus");
+    assert!(patch["thinking"].is_null());
+    assert_eq!(settings.thinking, None);
+
+    let patch = settings
+        .model_thinking_patch("local", "m1", Some("off"))
+        .expect("patch");
+    let model = &patch["providers"]["local"]["models"][0];
+    assert_eq!(model["id"], "m1");
+    assert_eq!(model["contextWindow"], 64000);
+    assert_eq!(model["reasoning"], true);
+    assert_eq!(model["thinking"], "off");
+    assert_eq!(patch["providers"]["local"]["name"], "Local");
+    assert_eq!(patch["providers"]["local"]["baseUrl"], "http://x");
+
+    let patch = settings
+        .model_thinking_patch("local", "m2", Some("high"))
+        .expect("patch");
+    let models = patch["providers"]["local"]["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[1]["id"], "m2");
+    assert_eq!(models[1]["thinking"], "high");
+
+    let patch = settings
+        .model_thinking_patch("local", "m1", None)
+        .expect("patch");
+    let model = &patch["providers"]["local"]["models"][0];
+    assert!(model.get("thinking").is_none());
+    assert_eq!(model["reasoning"], true);
+    assert!(
+        settings
+            .model_thinking_patch("local", "m1", Some("nope"))
+            .is_none()
+    );
+}
+
+#[test]
+fn settings_key_pools_mask_values_and_patch_never_echoes_keys() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "defaultModel": "local:m1",
+        "providers": {
+            "local": {
+                "name": "Local",
+                "service": "openai-compatible",
+                "baseUrl": "http://x",
+                "headers": {"X-Team": "alpha"},
+                "proxy": "http://p:1",
+                "models": [{"id": "m1"}]
+            }
+        },
+        "hasKey": {"local": true},
+        "keyPools": {"local": [{"name": "primary", "masked": "sk-p…last", "enabled": true}]}
+    }));
+    assert_eq!(settings.key_pools.len(), 1);
+    assert_eq!(settings.key_pools[0].provider_id, "local");
+    assert_eq!(settings.key_pools[0].masked, "sk-p…last");
+    assert_eq!(settings.key_pool_provider, "local");
+    assert!(!format!("{:?}", settings.key_pools).contains("sk-primary-secret"));
+
+    settings.key_pool_name = "backup".into();
+    settings.key_pool_key = "sk-backup-secret-value".into();
+    let patch = settings.add_key_pool_patch().expect("patch");
+    let local = &patch["providers"]["local"];
+    assert_eq!(local["name"], "Local");
+    assert_eq!(local["baseUrl"], "http://x");
+    assert_eq!(local["headers"]["X-Team"], "alpha");
+    assert_eq!(local["proxy"], "http://p:1");
+    let keys = local["apiKeys"].as_array().unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], json!({"name": "primary", "enabled": true}));
+    assert_eq!(
+        keys[1],
+        json!({"name": "backup", "enabled": true, "key": "sk-backup-secret-value"})
+    );
+    assert!(settings.key_pool_key.is_empty());
+    assert_eq!(settings.key_pools.len(), 2);
+    let added = settings
+        .key_pools
+        .iter()
+        .find(|row| row.name == "backup")
+        .unwrap();
+    assert_eq!(added.masked, "sk-b…alue");
+    assert!(settings.add_key_pool_patch().is_none());
+    settings.key_pool_name = "backup".into();
+    settings.key_pool_key = "sk-other-secret-value".into();
+    assert!(settings.add_key_pool_patch().is_none());
+
+    let patch = settings
+        .toggle_key_pool_patch("local", "primary")
+        .expect("patch");
+    let keys = patch["providers"]["local"]["apiKeys"].as_array().unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0]["enabled"], true);
+    assert!(keys.iter().all(|entry| entry.get("key").is_none()));
+    assert_eq!(keys[0]["name"], "backup");
+    assert!(!settings.key_pools.iter().all(|row| row.enabled));
+
+    assert_eq!(
+        settings.test_target_with_key("local", "primary"),
+        Some(("local".to_string(), "m1".to_string(), "primary".to_string()))
+    );
+
+    let patch = settings
+        .remove_key_pool_patch("local", "backup")
+        .expect("patch");
+    assert_eq!(
+        patch["providers"]["local"]["apiKeys"],
+        json!([{"name": "primary", "enabled": false}])
+    );
+    let patch = settings
+        .remove_key_pool_patch("local", "primary")
+        .expect("patch");
+    assert_eq!(patch["providers"]["local"]["apiKeys"], json!([]));
+    assert!(settings.key_pools.is_empty());
+    assert!(settings.remove_key_pool_patch("local", "primary").is_none());
+}
+
+#[test]
+fn settings_proxy_and_provider_form_keep_existing_fields() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "providers": {
+            "local": {
+                "name": "Local",
+                "service": "openai-compatible",
+                "baseUrl": "http://x",
+                "headers": {"X-Team": "alpha"},
+                "proxy": "http://p:1",
+                "models": [{"id": "m1", "contextWindow": 64000, "reasoning": true, "thinking": "low"}]
+            }
+        },
+        "hasKey": {"local": true}
+    }));
+    assert_eq!(settings.providers[0].proxy, "http://p:1");
+    settings.proxy = "  http://proxy:8080 ".into();
+    assert_eq!(
+        settings.proxy_patch(),
+        json!({"proxy": "http://proxy:8080"})
+    );
+    settings.proxy.clear();
+    assert_eq!(settings.proxy_patch(), json!({"proxy": null}));
+
+    settings.edit_provider("local");
+    assert_eq!(settings.provider_form.as_ref().unwrap().proxy, "http://p:1");
+    let form = settings.provider_form.as_mut().unwrap();
+    form.base_url = "http://new".into();
+    form.models = "m1=32000".into();
+    let patch = settings.save_provider_form().expect("patch");
+    let local = &patch["providers"]["local"];
+    assert_eq!(local["baseUrl"], "http://new");
+    assert_eq!(local["proxy"], "http://p:1");
+    assert_eq!(local["headers"]["X-Team"], "alpha");
+    assert_eq!(local["models"][0]["contextWindow"], 32000);
+    assert_eq!(local["models"][0]["reasoning"], true);
+    assert_eq!(local["models"][0]["thinking"], "low");
+
+    settings.edit_provider("local");
+    settings.provider_form.as_mut().unwrap().proxy = String::new();
+    let patch = settings.save_provider_form().expect("patch");
+    assert!(patch["providers"]["local"]["proxy"].is_null());
+
+    let patch = settings.toggle_provider_patch("local").expect("patch");
+    assert_eq!(patch["providers"]["local"]["enabled"], false);
+    assert_eq!(patch["providers"]["local"]["proxy"], "http://p:1");
+    assert_eq!(patch["providers"]["local"]["headers"]["X-Team"], "alpha");
+    assert_eq!(patch["providers"]["local"]["models"][0]["thinking"], "low");
+}
+
+#[test]
+fn settings_request_log_include_headers_round_trip() {
+    let mut settings = SettingsState::default();
+    assert!(!settings.request_log_include_headers);
+    settings.apply_config(&json!({"requestLog": {"enabled": true, "includeHeaders": true}}));
+    assert!(settings.request_log_include_headers);
+    let patch = settings.request_log_patch();
+    assert_eq!(patch["requestLog"]["includeHeaders"], true);
+}

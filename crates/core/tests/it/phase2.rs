@@ -352,6 +352,7 @@ async fn request_log_redacts_secrets_and_records_retry_reasons() {
     state.config.request_log = RequestLogConfig {
         enabled: true,
         include_bodies: true,
+        include_headers: false,
         keep_on_device: true,
         paused: false,
         max_entries: 50,
@@ -377,4 +378,109 @@ async fn request_log_redacts_secrets_and_records_retry_reasons() {
     assert!(actions.contains(&"retry"), "{actions:?}");
     assert!(actions.contains(&"request"), "{actions:?}");
     assert!(entries.iter().any(|entry| entry.get("body").is_some()));
+}
+
+#[tokio::test]
+async fn request_log_header_capture_masks_auth_and_custom_headers() {
+    let provider = Scripted::new(vec![text_reply("ok")]);
+    let dir = temp_dir("request-log-headers");
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:test-model".into());
+    state.config.request_log = RequestLogConfig {
+        enabled: true,
+        include_bodies: false,
+        include_headers: true,
+        keep_on_device: true,
+        paused: false,
+        max_entries: 50,
+    };
+    let openai = state.config.providers.get_mut("openai").unwrap();
+    openai.headers.insert("X-Trace".into(), "abc123".into());
+    openai
+        .headers
+        .insert("X-Api-Secret".into(), "header-secret".into());
+    state
+        .credentials
+        .keys
+        .insert("openai".into(), "sk-secret".into());
+    let (mut engine, _store) = engine_with_config(provider, "request-log-headers", state);
+    let cwd = temp_dir("request-log-headers-cwd");
+    let session_id = engine.new_session(&cwd).unwrap();
+    run_turn_text(&mut engine, &session_id, "go").await;
+    let entries = apatracode_providers::debug_log::read_entries(&dir);
+    let entry = entries
+        .iter()
+        .find(|entry| entry["action"] == "request")
+        .expect("request entry");
+    assert_eq!(entry["headers"]["X-Trace"], "abc123", "{entry}");
+    assert_eq!(entry["headers"]["X-Api-Secret"], "***", "{entry}");
+    assert_eq!(entry["headers"]["authorization"], "***", "{entry}");
+    let text = apatracode_providers::debug_log::export_text(&dir);
+    assert!(!text.contains("sk-secret"), "secret leaked in log: {text}");
+    assert!(
+        !text.contains("header-secret"),
+        "header leaked in log: {text}"
+    );
+}
+
+#[test]
+fn key_pool_patches_merge_by_name_and_sanitized_masks_values() {
+    let dir = temp_dir("key-pools");
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    let provider = |api_keys: serde_json::Value| {
+        serde_json::json!({
+            "providers": {
+                "openai": {
+                    "name": "OpenAI",
+                    "service": "openai-compatible",
+                    "baseUrl": "http://127.0.0.1:1/v1",
+                    "apiKeys": api_keys
+                }
+            }
+        })
+    };
+    state
+        .apply_patch(&provider(serde_json::json!([
+            {"name": "first", "key": "sk-first-secret-value", "enabled": true},
+            {"name": "second", "key": "sk-second-secret-value", "enabled": true}
+        ])))
+        .unwrap();
+    // Names only: stored keys are kept, enabled flag changes, new name carries its own key.
+    state
+        .apply_patch(&provider(serde_json::json!([
+            {"name": "first", "enabled": false},
+            {"name": "second"},
+            {"name": "third", "key": "sk-third-secret-value"}
+        ])))
+        .unwrap();
+    let pool = &state.credentials.pools["openai"];
+    assert_eq!(pool.len(), 3);
+    assert_eq!(pool[0].key, "sk-first-secret-value");
+    assert!(!pool[0].enabled);
+    assert_eq!(pool[1].key, "sk-second-secret-value");
+    assert!(pool[1].enabled);
+    assert_eq!(pool[2].name, "third");
+    // A new name without a key is rejected, and the stored pool stays intact.
+    let error = state
+        .apply_patch(&provider(serde_json::json!([{"name": "fourth"}])))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("needs a key"), "{error}");
+    assert_eq!(state.credentials.pools["openai"].len(), 3);
+
+    let sanitized = state.sanitized();
+    let text = sanitized.to_string();
+    assert!(!text.contains("sk-first-secret-value"), "{text}");
+    assert!(!text.contains("sk-second-secret-value"), "{text}");
+    assert!(!text.contains("sk-third-secret-value"), "{text}");
+    assert_eq!(sanitized["keyPools"]["openai"][0]["name"], "first");
+    assert_eq!(sanitized["keyPools"]["openai"][0]["enabled"], false);
+    assert_eq!(sanitized["keyPools"]["openai"][0]["masked"], "sk-f…alue");
+    assert_eq!(sanitized["hasKey"]["openai"], true);
 }

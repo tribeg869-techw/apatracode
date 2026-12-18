@@ -3,7 +3,7 @@
 A coding agent for the terminal and the desktop, written in pure Rust. One engine, one protocol,
 two clients: the terminal UI (`apatra`) and the desktop app (`apatra-desktop`).
 
-Status: **M5 + post-M5 improvements (Phases 1–6 complete; Phase 7 next)**.
+Status: **M5 + post-M5 improvements (Phases 1–6 complete, Phase 7 in progress)**.
 Reads, writes and edits files with history/restore, runs shell commands and background jobs with
 approval, git and web tools, config.jsonc + credentials, permission presets, MCP, skills,
 compaction, providers with fallback/usage/logs, a TUI and an egui desktop client.
@@ -38,7 +38,7 @@ Environment variables still win over both: `APATRACODE_MODEL` (`provider:model` 
   ],
   "retry": { "maxRetries": 2, "baseDelayMs": 500, "streamStallTimeoutMs": 60000 },
   "proxy": null,                      // optional global proxy URL, per-provider override below
-  "requestLog": { "enabled": false, "includeBodies": false, "keepOnDevice": true, "paused": false, "maxEntries": 200 },
+  "requestLog": { "enabled": false, "includeBodies": false, "includeHeaders": false, "keepOnDevice": true, "paused": false, "maxEntries": 200 },
   "providers": {
     "openrouter": {
       "name": "OpenRouter",
@@ -380,8 +380,10 @@ the composer shows a context progress bar. Compaction, fallback and cost events 
 The redacted provider request log is optional (`requestLog`): when enabled, entries record
 session/turn, provider/model, action (`request`, `error`, `retry`, `fallback`), attempt, duration
 and redacted error/body in `<data_dir>/provider-log.jsonl` (ring-limited to `maxEntries`).
-Headers/secrets are masked and configured API keys redacted. Desktop Settings → **Provider logs**
-controls capture/include bodies/keep on device/pause/max entries, clears the log and copies its
+Headers/secrets are masked and configured API keys redacted. With `includeHeaders`, each entry
+also stores the outgoing request headers (configured headers plus the auth header name) with
+sensitive header values and configured secrets masked as `***`. Desktop Settings → **Provider logs**
+controls capture/include bodies/include headers/keep on device/pause/max entries, clears the log and copies its
 export; RPCs `log/get`, `log/clear`, `log/export` expose the same data.
 
 ## Status
@@ -390,8 +392,9 @@ Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills 
 (provider robustness), and Phase 3 (core tools/shell safety incl. 3b) are complete; Phases 4
 (layered config, instructions, agent profiles, memory, session pin/fork/queue) and 5
 (MCP v2 transports/import/secrets/trust/OAuth incl. interactive sign-in) and Phase 6
-(subagents, automations, goals, auto-continue) are complete. Phase 7 (UI polish) and Phase 8
-(plugins/LSP) follow; M6 packaging/publishing comes after.
+(subagents, automations, goals, auto-continue) are complete. Phase 7 (UI polish) is in progress:
+provider settings forms (fallback chain, thinking levels, named key pools, proxy fields and
+redacted request header capture) are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

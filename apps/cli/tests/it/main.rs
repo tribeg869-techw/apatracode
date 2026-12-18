@@ -25,8 +25,13 @@ fn tool_blocks_append_in_order() {
     assert_eq!(
         app.transcript,
         vec![
-            Block::ToolCall { tool: "read_file".into() },
-            Block::ToolResult { ok: false, content: "missing".into() },
+            Block::ToolCall {
+                tool: "read_file".into()
+            },
+            Block::ToolResult {
+                ok: false,
+                content: "missing".into()
+            },
         ]
     );
 }
@@ -36,7 +41,9 @@ fn cancelled_turn_marks_the_app_idle_with_a_notice() {
     let mut app = App::new();
     app.running = true;
     app.turn_id = Some("t1".into());
-    app.apply(&TurnEvent::TurnFinished { reason: TurnEnd::Cancelled });
+    app.apply(&TurnEvent::TurnFinished {
+        reason: TurnEnd::Cancelled,
+    });
     assert!(!app.running);
     assert_eq!(app.turn_id, None);
     match app.transcript.last() {
@@ -105,7 +112,10 @@ fn load_history_maps_messages_in_order() {
         vec![
             Block::User("hello".into()),
             Block::Assistant("hi".into()),
-            Block::ToolResult { ok: true, content: "file text".into() },
+            Block::ToolResult {
+                ok: true,
+                content: "file text".into()
+            },
         ]
     );
 }

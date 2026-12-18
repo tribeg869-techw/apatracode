@@ -1334,6 +1334,7 @@ async fn log_rpc_get_export_and_clear() {
     let log_config = apatracode_config::RequestLogConfig {
         enabled: true,
         include_bodies: false,
+        include_headers: false,
         keep_on_device: true,
         paused: false,
         max_entries: 10,
@@ -1591,22 +1592,55 @@ async fn automation_and_goal_rpc_round_trip() {
     )
     .await;
     let response = read_value(&mut r).await;
-    let automation_id = response["result"]["automation"]["id"].as_str().expect("automation id").to_string();
-    assert_eq!(response["result"]["automation"]["prompt"], "do it", "{response}");
+    let automation_id = response["result"]["automation"]["id"]
+        .as_str()
+        .expect("automation id")
+        .to_string();
+    assert_eq!(
+        response["result"]["automation"]["prompt"], "do it",
+        "{response}"
+    );
 
-    send(&mut w, json!({"id": 3, "method": "automation/list", "params": {}})).await;
+    send(
+        &mut w,
+        json!({"id": 3, "method": "automation/list", "params": {}}),
+    )
+    .await;
     let response = read_value(&mut r).await;
-    assert_eq!(response["result"]["automations"].as_array().unwrap().len(), 1, "{response}");
+    assert_eq!(
+        response["result"]["automations"].as_array().unwrap().len(),
+        1,
+        "{response}"
+    );
 
-    send(&mut w, json!({"id": 4, "method": "automation/run_due", "params": {"now_minute": 100}})).await;
+    send(
+        &mut w,
+        json!({"id": 4, "method": "automation/run_due", "params": {"now_minute": 100}}),
+    )
+    .await;
     let response = read_value(&mut r).await;
     assert_eq!(response["result"]["ran"][0], automation_id, "{response}");
-    send(&mut w, json!({"id": 5, "method": "automation/run_due", "params": {"now_minute": 100}})).await;
+    send(
+        &mut w,
+        json!({"id": 5, "method": "automation/run_due", "params": {"now_minute": 100}}),
+    )
+    .await;
     let response = read_value(&mut r).await;
-    assert_eq!(response["result"]["ran"].as_array().unwrap().len(), 0, "{response}");
-    send(&mut w, json!({"id": 6, "method": "automation/list", "params": {}})).await;
+    assert_eq!(
+        response["result"]["ran"].as_array().unwrap().len(),
+        0,
+        "{response}"
+    );
+    send(
+        &mut w,
+        json!({"id": 6, "method": "automation/list", "params": {}}),
+    )
+    .await;
     let response = read_value(&mut r).await;
-    assert_eq!(response["result"]["automations"][0]["lastRunMinute"], 100, "{response}");
+    assert_eq!(
+        response["result"]["automations"][0]["lastRunMinute"], 100,
+        "{response}"
+    );
 
     send(
         &mut w,
@@ -1614,8 +1648,15 @@ async fn automation_and_goal_rpc_round_trip() {
     )
     .await;
     let response = read_value(&mut r).await;
-    assert_eq!(response["result"]["automation"]["enabled"], false, "{response}");
-    send(&mut w, json!({"id": 8, "method": "automation/remove", "params": {"id": automation_id}})).await;
+    assert_eq!(
+        response["result"]["automation"]["enabled"], false,
+        "{response}"
+    );
+    send(
+        &mut w,
+        json!({"id": 8, "method": "automation/remove", "params": {"id": automation_id}}),
+    )
+    .await;
     let response = read_value(&mut r).await;
     assert_eq!(response["result"]["removed"], true, "{response}");
 

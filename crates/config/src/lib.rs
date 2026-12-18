@@ -108,6 +108,7 @@ impl Default for RetryConfig {
 pub struct RequestLogConfig {
     pub enabled: bool,
     pub include_bodies: bool,
+    pub include_headers: bool,
     pub keep_on_device: bool,
     pub paused: bool,
     pub max_entries: usize,
@@ -118,6 +119,7 @@ impl Default for RequestLogConfig {
         Self {
             enabled: false,
             include_bodies: false,
+            include_headers: false,
             keep_on_device: true,
             paused: false,
             max_entries: 200,
@@ -135,6 +137,17 @@ pub struct NamedKey {
 
 fn default_true() -> bool {
     true
+}
+
+/// Masked form of a stored key for display. Short keys never show any characters.
+pub fn mask_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() < 12 {
+        return "••••".to_string();
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

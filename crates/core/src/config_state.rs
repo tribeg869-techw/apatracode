@@ -43,7 +43,7 @@ impl ConfigState {
         }
     }
 
-    /// Config plus `hasKey` flags. Credentials are never included.
+    /// Config plus `hasKey` flags and masked key pools. Credentials are never included.
     pub fn sanitized(&self) -> Value {
         let mut value = serde_json::to_value(&self.config).unwrap_or(Value::Null);
         let mut has_key = Map::new();
@@ -53,10 +53,29 @@ impl ConfigState {
                     .credentials
                     .keys
                     .get(id)
-                    .is_some_and(|key| !key.is_empty());
+                    .is_some_and(|key| !key.is_empty())
+                || self.credentials.pools.get(id).is_some_and(|pool| {
+                    pool.iter()
+                        .any(|entry| entry.enabled && !entry.key.is_empty())
+                });
             has_key.insert(id.clone(), Value::Bool(present));
         }
         value["hasKey"] = Value::Object(has_key);
+        let mut pools = Map::new();
+        for (id, pool) in &self.credentials.pools {
+            let rows: Vec<Value> = pool
+                .iter()
+                .map(|entry| {
+                    serde_json::json!({
+                        "name": entry.name,
+                        "enabled": entry.enabled,
+                        "masked": apatracode_config::mask_key(&entry.key),
+                    })
+                })
+                .collect();
+            pools.insert(id.clone(), Value::Array(rows));
+        }
+        value["keyPools"] = Value::Object(pools);
         value
     }
 
@@ -263,10 +282,8 @@ impl ConfigState {
                     }
                 }
                 if let Some(keys) = api_keys {
-                    let parsed: Vec<apatracode_config::NamedKey> = serde_json::from_value(keys)
-                        .map_err(|error| {
-                            ConfigError::Parse(format!("provider `{id}` apiKeys: {error}"))
-                        })?;
+                    let existing = self.credentials.pools.get(id).cloned().unwrap_or_default();
+                    let parsed = parse_named_keys(id, &keys, &existing)?;
                     if parsed.is_empty() {
                         self.credentials.pools.remove(id);
                     } else {
@@ -381,6 +398,59 @@ impl ConfigState {
         save_credentials(&dir, &self.credentials)?;
         Ok(())
     }
+}
+
+/// Parses a named-key list patch. Entries without a key keep the stored key of the
+/// same name; a new name must carry its key. Removed names are dropped.
+fn parse_named_keys(
+    provider_id: &str,
+    keys: &Value,
+    existing: &[apatracode_config::NamedKey],
+) -> Result<Vec<apatracode_config::NamedKey>, ConfigError> {
+    let items = keys.as_array().ok_or_else(|| {
+        ConfigError::Parse(format!("provider `{provider_id}` apiKeys must be a list"))
+    })?;
+    let mut parsed: Vec<apatracode_config::NamedKey> = Vec::new();
+    for item in items {
+        let name = item["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                ConfigError::Parse(format!(
+                    "provider `{provider_id}` apiKeys entries need a name"
+                ))
+            })?
+            .to_string();
+        if parsed.iter().any(|entry| entry.name == name) {
+            return Err(ConfigError::Parse(format!(
+                "provider `{provider_id}` apiKeys has duplicate name `{name}`"
+            )));
+        }
+        let enabled = match item.get("enabled") {
+            None | Some(Value::Null) => true,
+            Some(value) => value.as_bool().ok_or_else(|| {
+                ConfigError::Parse(format!(
+                    "provider `{provider_id}` key `{name}` enabled must be true or false"
+                ))
+            })?,
+        };
+        let key = match item.get("key") {
+            Some(Value::String(key)) if !key.is_empty() => key.clone(),
+            _ => existing
+                .iter()
+                .find(|entry| entry.name == name)
+                .map(|entry| entry.key.clone())
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| {
+                    ConfigError::Parse(format!(
+                        "provider `{provider_id}` key `{name}` needs a key value"
+                    ))
+                })?,
+        };
+        parsed.push(apatracode_config::NamedKey { name, key, enabled });
+    }
+    Ok(parsed)
 }
 
 pub async fn list_models_catalog(

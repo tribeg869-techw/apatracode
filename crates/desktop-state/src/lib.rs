@@ -713,7 +713,21 @@ pub enum SettingsTab {
     Logs,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+fn is_thinking_level(level: &str) -> bool {
+    matches!(level, "off" | "low" | "medium" | "high")
+}
+
+fn masked_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() < 12 {
+        return "••••".to_string();
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProviderRow {
     pub id: String,
     pub name: String,
@@ -721,8 +735,25 @@ pub struct ProviderRow {
     pub base_url: String,
     pub has_key: bool,
     pub enabled: bool,
+    pub proxy: String,
     pub models: Vec<String>,
     pub context_windows: Vec<(String, u32)>,
+    pub model_thinking: Vec<(String, Option<String>)>,
+    pub raw: Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FallbackRow {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyPoolRow {
+    pub provider_id: String,
+    pub name: String,
+    pub masked: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -749,6 +780,7 @@ pub struct ProviderForm {
     pub service: String,
     pub base_url: String,
     pub api_key: String,
+    pub proxy: String,
     pub models: String,
     pub enabled: bool,
 }
@@ -815,9 +847,20 @@ pub struct SettingsState {
     pub skills_batch_delete_confirm: bool,
     pub request_log_enabled: bool,
     pub request_log_include_bodies: bool,
+    pub request_log_include_headers: bool,
     pub request_log_keep_on_device: bool,
     pub request_log_paused: bool,
     pub request_log_max_entries: usize,
+    pub fallback: Vec<FallbackRow>,
+    pub thinking: Option<String>,
+    pub model_thinking_provider: String,
+    pub model_thinking_model: String,
+    pub model_thinking_level: String,
+    pub key_pools: Vec<KeyPoolRow>,
+    pub key_pool_provider: String,
+    pub key_pool_name: String,
+    pub key_pool_key: String,
+    pub proxy: String,
     pub permission: String,
     pub language: String,
     pub theme: String,
@@ -841,6 +884,9 @@ impl SettingsState {
         self.request_log_include_bodies = config["requestLog"]["includeBodies"]
             .as_bool()
             .unwrap_or(false);
+        self.request_log_include_headers = config["requestLog"]["includeHeaders"]
+            .as_bool()
+            .unwrap_or(false);
         self.request_log_keep_on_device = config["requestLog"]["keepOnDevice"]
             .as_bool()
             .unwrap_or(true);
@@ -854,11 +900,59 @@ impl SettingsState {
         self.keep_tokens = config["compaction"]["keepTokens"]
             .as_u64()
             .unwrap_or(15_000) as u32;
+        self.thinking = config["thinking"]
+            .as_str()
+            .filter(|level| is_thinking_level(level))
+            .map(str::to_string);
+        self.proxy = config["proxy"].as_str().unwrap_or_default().to_string();
+        self.fallback = config["fallback"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let provider = item["provider"].as_str()?.to_string();
+                        let model = item["model"].as_str()?.to_string();
+                        if provider.is_empty() || model.is_empty() {
+                            return None;
+                        }
+                        Some(FallbackRow { provider, model })
+                    })
+                    .take(SettingsState::MAX_FALLBACK)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut key_pools = Vec::new();
+        if let Some(map) = config["keyPools"].as_object() {
+            for (provider_id, value) in map {
+                let Some(rows) = value.as_array() else {
+                    continue;
+                };
+                for row in rows {
+                    let Some(name) = row["name"].as_str() else {
+                        continue;
+                    };
+                    key_pools.push(KeyPoolRow {
+                        provider_id: provider_id.clone(),
+                        name: name.to_string(),
+                        masked: row["masked"].as_str().unwrap_or("••••").to_string(),
+                        enabled: row["enabled"].as_bool().unwrap_or(true),
+                    });
+                }
+            }
+        }
+        key_pools.sort_by(|a, b| {
+            a.provider_id
+                .cmp(&b.provider_id)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        self.key_pools = key_pools;
         let mut providers = Vec::new();
         if let Some(map) = config["providers"].as_object() {
             for (id, value) in map {
                 let mut models = Vec::new();
                 let mut context_windows = Vec::new();
+                let mut model_thinking = Vec::new();
                 if let Some(items) = value["models"].as_array() {
                     for model in items {
                         let Some(model_id) = model["id"].as_str() else {
@@ -867,6 +961,9 @@ impl SettingsState {
                         models.push(model_id.to_string());
                         if let Some(tokens) = model["contextWindow"].as_u64() {
                             context_windows.push((model_id.to_string(), tokens as u32));
+                        }
+                        if let Some(level) = model["thinking"].as_str() {
+                            model_thinking.push((model_id.to_string(), Some(level.to_string())));
                         }
                     }
                 }
@@ -877,12 +974,33 @@ impl SettingsState {
                     base_url: value["baseUrl"].as_str().unwrap_or_default().to_string(),
                     has_key: config["hasKey"][id].as_bool().unwrap_or(false),
                     enabled: value["enabled"].as_bool().unwrap_or(true),
+                    proxy: value["proxy"].as_str().unwrap_or_default().to_string(),
                     models,
                     context_windows,
+                    model_thinking,
+                    raw: value.clone(),
                 });
             }
         }
         providers.sort_by(|a, b| a.id.cmp(&b.id));
+        if !providers
+            .iter()
+            .any(|provider| provider.id == self.key_pool_provider)
+        {
+            self.key_pool_provider = providers
+                .first()
+                .map(|provider| provider.id.clone())
+                .unwrap_or_default();
+        }
+        if !providers
+            .iter()
+            .any(|provider| provider.id == self.model_thinking_provider)
+        {
+            self.model_thinking_provider = providers
+                .first()
+                .map(|provider| provider.id.clone())
+                .unwrap_or_default();
+        }
         self.providers = providers;
 
         let mut servers = Vec::new();
@@ -1108,6 +1226,7 @@ impl SettingsState {
             "requestLog": {
                 "enabled": self.request_log_enabled,
                 "includeBodies": self.request_log_include_bodies,
+                "includeHeaders": self.request_log_include_headers,
                 "keepOnDevice": self.request_log_keep_on_device,
                 "paused": self.request_log_paused,
                 "maxEntries": self.request_log_max_entries.max(1),
@@ -1131,6 +1250,7 @@ impl SettingsState {
                 service: row.service.clone(),
                 base_url: row.base_url.clone(),
                 api_key: String::new(),
+                proxy: row.proxy.clone(),
                 enabled: row.enabled,
                 models: row
                     .models
@@ -1169,17 +1289,44 @@ impl SettingsState {
         } else {
             form.service.trim()
         };
+        let existing_raw = form
+            .original_id
+            .as_deref()
+            .and_then(|orig| self.providers.iter().find(|row| row.id == orig))
+            .map(|row| row.raw.clone());
+        let existing_models: Vec<Value> = existing_raw
+            .as_ref()
+            .and_then(|raw| raw["models"].as_array().cloned())
+            .unwrap_or_default();
         let models: Vec<Value> = form
             .models
             .split(',')
             .map(str::trim)
             .filter(|entry| !entry.is_empty())
-            .map(|entry| match entry.split_once('=') {
-                Some((id, window)) => match window.trim().parse::<u32>() {
-                    Ok(tokens) => json!({ "id": id.trim(), "contextWindow": tokens }),
-                    Err(_) => json!({ "id": id.trim() }),
-                },
-                None => json!({ "id": entry }),
+            .map(|entry| {
+                let (model_id, window) = match entry.split_once('=') {
+                    Some((id, window)) => (id.trim(), window.trim().parse::<u32>().ok()),
+                    None => (entry, None),
+                };
+                let mut model = existing_models
+                    .iter()
+                    .find(|model| model["id"].as_str() == Some(model_id))
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let mut object = serde_json::Map::new();
+                        object.insert("id".into(), Value::String(model_id.to_string()));
+                        object
+                    });
+                match window {
+                    Some(tokens) => {
+                        model.insert("contextWindow".into(), json!(tokens));
+                    }
+                    None => {
+                        model.remove("contextWindow");
+                    }
+                }
+                Value::Object(model)
             })
             .collect();
         let mut value = json!({
@@ -1189,6 +1336,18 @@ impl SettingsState {
             "enabled": form.enabled,
             "models": models,
         });
+        if let Some(headers) = existing_raw.as_ref().and_then(|raw| raw.get("headers")) {
+            value["headers"] = headers.clone();
+        }
+        let proxy = form.proxy.trim();
+        if !proxy.is_empty() {
+            value["proxy"] = Value::String(proxy.to_string());
+        } else if existing_raw
+            .as_ref()
+            .is_some_and(|raw| raw.get("proxy").is_some_and(|proxy| !proxy.is_null()))
+        {
+            value["proxy"] = Value::Null;
+        }
         if !form.api_key.trim().is_empty() {
             value["apiKey"] = Value::String(form.api_key.trim().to_string());
         }
@@ -1229,29 +1388,239 @@ impl SettingsState {
             .iter_mut()
             .find(|row| row.id == provider_id)?;
         row.enabled = !row.enabled;
-        let mut models = Vec::new();
-        for model in &row.models {
-            match row
-                .context_windows
-                .iter()
-                .find(|(id, _)| id == model)
-                .map(|(_, tokens)| *tokens)
-            {
-                Some(tokens) => models.push(json!({"id": model, "contextWindow": tokens})),
-                None => models.push(json!({"id": model})),
-            }
+        let mut provider = row.raw.as_object().cloned().unwrap_or_default();
+        if !provider.contains_key("name") {
+            provider.insert("name".into(), Value::String(row.name.clone()));
         }
-        let mut provider = serde_json::Map::new();
-        provider.insert("name".into(), Value::String(row.name.clone()));
-        provider.insert("service".into(), Value::String(row.service.clone()));
-        provider.insert("baseUrl".into(), Value::String(row.base_url.clone()));
+        if !provider.contains_key("service") {
+            provider.insert("service".into(), Value::String(row.service.clone()));
+        }
+        if !provider.contains_key("baseUrl") {
+            provider.insert("baseUrl".into(), Value::String(row.base_url.clone()));
+        }
         provider.insert("enabled".into(), Value::Bool(row.enabled));
-        provider.insert("models".into(), Value::Array(models));
+        row.raw = Value::Object(provider.clone());
         let mut providers = serde_json::Map::new();
         providers.insert(provider_id.to_string(), Value::Object(provider));
         let mut patch = serde_json::Map::new();
         patch.insert("providers".into(), Value::Object(providers));
         Some(Value::Object(patch))
+    }
+
+    pub const MAX_FALLBACK: usize = 4;
+
+    fn provider_patch_with(
+        &self,
+        provider_id: &str,
+        api_keys: Option<Vec<Value>>,
+    ) -> Option<Value> {
+        let row = self.providers.iter().find(|row| row.id == provider_id)?;
+        let mut provider = row.raw.as_object().cloned().unwrap_or_default();
+        if !provider.contains_key("name") {
+            provider.insert("name".into(), Value::String(row.name.clone()));
+        }
+        if !provider.contains_key("service") {
+            provider.insert("service".into(), Value::String(row.service.clone()));
+        }
+        if !provider.contains_key("baseUrl") {
+            provider.insert("baseUrl".into(), Value::String(row.base_url.clone()));
+        }
+        if let Some(keys) = api_keys {
+            provider.insert("apiKeys".into(), Value::Array(keys));
+        }
+        let mut providers = serde_json::Map::new();
+        providers.insert(provider_id.to_string(), Value::Object(provider));
+        let mut patch = serde_json::Map::new();
+        patch.insert("providers".into(), Value::Object(providers));
+        Some(Value::Object(patch))
+    }
+
+    /// Named keys of one provider as `config/set` entries: names and flags only, never values.
+    fn key_pool_entries(&self, provider_id: &str) -> Vec<Value> {
+        self.key_pools
+            .iter()
+            .filter(|row| row.provider_id == provider_id)
+            .map(|row| json!({ "name": row.name, "enabled": row.enabled }))
+            .collect()
+    }
+
+    /// Appends a fallback target row; returns false when the four-row limit is reached.
+    pub fn add_fallback_row(&mut self) -> bool {
+        if self.fallback.len() >= Self::MAX_FALLBACK {
+            return false;
+        }
+        self.fallback.push(FallbackRow::default());
+        true
+    }
+
+    pub fn remove_fallback_row(&mut self, index: usize) {
+        if index < self.fallback.len() {
+            self.fallback.remove(index);
+        }
+    }
+
+    /// `config/set` patch for the fallback chain; incomplete rows are skipped.
+    pub fn fallback_patch(&self) -> Value {
+        let targets: Vec<Value> = self
+            .fallback
+            .iter()
+            .filter(|row| !row.provider.trim().is_empty() && !row.model.trim().is_empty())
+            .take(Self::MAX_FALLBACK)
+            .map(|row| json!({"provider": row.provider.trim(), "model": row.model.trim()}))
+            .collect();
+        json!({ "fallback": targets })
+    }
+
+    /// Stores the global thinking level and returns its `config/set` patch.
+    pub fn set_thinking_patch(&mut self, level: &str) -> Value {
+        let level = level.trim();
+        if is_thinking_level(level) {
+            self.thinking = Some(level.to_string());
+            json!({ "thinking": level })
+        } else {
+            self.thinking = None;
+            json!({ "thinking": null })
+        }
+    }
+
+    /// `config/set` patch for a per-model thinking override; `None` clears it.
+    pub fn model_thinking_patch(
+        &mut self,
+        provider_id: &str,
+        model: &str,
+        level: Option<&str>,
+    ) -> Option<Value> {
+        if let Some(level) = level
+            && !is_thinking_level(level)
+        {
+            return None;
+        }
+        let row = self
+            .providers
+            .iter_mut()
+            .find(|row| row.id == provider_id)?;
+        row.model_thinking.retain(|(id, _)| id != model);
+        if let Some(level) = level {
+            row.model_thinking
+                .push((model.to_string(), Some(level.to_string())));
+        }
+        let mut provider = row.raw.as_object().cloned().unwrap_or_default();
+        let mut models: Vec<Value> = provider
+            .get("models")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(entry) = models
+            .iter_mut()
+            .find(|entry| entry["id"].as_str() == Some(model))
+        {
+            if let Some(object) = entry.as_object_mut() {
+                match level {
+                    Some(level) => {
+                        object.insert("thinking".into(), Value::String(level.to_string()));
+                    }
+                    None => {
+                        object.remove("thinking");
+                    }
+                }
+            }
+        } else if let Some(level) = level {
+            models.push(json!({"id": model, "thinking": level}));
+        } else {
+            return None;
+        }
+        if !provider.contains_key("name") {
+            provider.insert("name".into(), Value::String(row.name.clone()));
+        }
+        if !provider.contains_key("service") {
+            provider.insert("service".into(), Value::String(row.service.clone()));
+        }
+        if !provider.contains_key("baseUrl") {
+            provider.insert("baseUrl".into(), Value::String(row.base_url.clone()));
+        }
+        provider.insert("models".into(), Value::Array(models));
+        row.raw = Value::Object(provider.clone());
+        let mut providers = serde_json::Map::new();
+        providers.insert(provider_id.to_string(), Value::Object(provider));
+        let mut patch = serde_json::Map::new();
+        patch.insert("providers".into(), Value::Object(providers));
+        Some(Value::Object(patch))
+    }
+
+    /// `config/set` patch for the global proxy; an empty field clears it.
+    pub fn proxy_patch(&self) -> Value {
+        let proxy = self.proxy.trim();
+        if proxy.is_empty() {
+            json!({ "proxy": null })
+        } else {
+            json!({ "proxy": proxy })
+        }
+    }
+
+    /// `config/set` patch that adds the key pool entry typed in the pool form.
+    pub fn add_key_pool_patch(&mut self) -> Option<Value> {
+        let provider_id = self.key_pool_provider.trim().to_string();
+        let name = self.key_pool_name.trim().to_string();
+        let key = self.key_pool_key.trim().to_string();
+        if provider_id.is_empty() || name.is_empty() || key.is_empty() {
+            return None;
+        }
+        if self
+            .key_pools
+            .iter()
+            .any(|row| row.provider_id == provider_id && row.name == name)
+        {
+            return None;
+        }
+        let mut entries = self.key_pool_entries(&provider_id);
+        entries.push(json!({ "name": name, "enabled": true, "key": key }));
+        let patch = self.provider_patch_with(&provider_id, Some(entries))?;
+        self.key_pools.push(KeyPoolRow {
+            provider_id,
+            name,
+            masked: masked_key(&key),
+            enabled: true,
+        });
+        self.key_pools.sort_by(|a, b| {
+            a.provider_id
+                .cmp(&b.provider_id)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        self.key_pool_name.clear();
+        self.key_pool_key.clear();
+        Some(patch)
+    }
+
+    /// `config/set` patch that flips one key pool entry; stored values are kept by name.
+    pub fn toggle_key_pool_patch(&mut self, provider_id: &str, name: &str) -> Option<Value> {
+        let row = self
+            .key_pools
+            .iter_mut()
+            .find(|row| row.provider_id == provider_id && row.name == name)?;
+        row.enabled = !row.enabled;
+        let entries = self.key_pool_entries(provider_id);
+        self.provider_patch_with(provider_id, Some(entries))
+    }
+
+    /// `config/set` patch that removes one key pool entry.
+    pub fn remove_key_pool_patch(&mut self, provider_id: &str, name: &str) -> Option<Value> {
+        let index = self
+            .key_pools
+            .iter()
+            .position(|row| row.provider_id == provider_id && row.name == name)?;
+        self.key_pools.remove(index);
+        let entries = self.key_pool_entries(provider_id);
+        self.provider_patch_with(provider_id, Some(entries))
+    }
+
+    /// Provider, model and key name for testing one stored key pool entry.
+    pub fn test_target_with_key(
+        &self,
+        provider_id: &str,
+        key_name: &str,
+    ) -> Option<(String, String, String)> {
+        let (provider_id, model) = self.test_target(provider_id)?;
+        Some((provider_id, model, key_name.to_string()))
     }
 
     /// Provider and model to use for this provider's Test button.
