@@ -1,7 +1,7 @@
 //! Headless state for the desktop client: no egui types, fully unit-tested.
 
 use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 // ---------- Sidebar ----------
 
@@ -87,7 +87,12 @@ pub struct TimelineState {
 }
 
 fn first_line(text: &str, max: usize) -> String {
-    text.lines().next().unwrap_or("").chars().take(max).collect()
+    text.lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(max)
+        .collect()
 }
 
 fn tool_preview(tool: &str, arguments: &Value) -> String {
@@ -107,7 +112,8 @@ impl TimelineState {
     }
 
     pub fn elapsed_ms(&self, now_ms: u64) -> Option<u64> {
-        self.running_since_ms.map(|start| now_ms.saturating_sub(start))
+        self.running_since_ms
+            .map(|start| now_ms.saturating_sub(start))
     }
 
     pub fn apply_event(&mut self, event: &TurnEvent, now_ms: u64) {
@@ -161,6 +167,7 @@ impl TimelineState {
                 }
             }
             TurnEvent::FileChanged { .. } => {}
+            TurnEvent::ContextCompacted { .. } => {}
             TurnEvent::TurnFinished { reason } => {
                 let label = match reason {
                     TurnEnd::Completed => "Turn finished: Completed",
@@ -231,11 +238,9 @@ impl ChangesState {
     }
 
     pub fn totals(&self) -> (u32, u32) {
-        self.files
-            .iter()
-            .fold((0, 0), |(added, removed), file| {
-                (added + file.added, removed + file.removed)
-            })
+        self.files.iter().fold((0, 0), |(added, removed), file| {
+            (added + file.added, removed + file.removed)
+        })
     }
 
     pub fn toggle(&mut self, path: &str) {
@@ -287,7 +292,11 @@ impl TerminalState {
                 ok,
                 content,
             } => {
-                if let Some(entry) = self.entries.iter_mut().find(|entry| &entry.call_id == call_id) {
+                if let Some(entry) = self
+                    .entries
+                    .iter_mut()
+                    .find(|entry| &entry.call_id == call_id)
+                {
                     entry.ok = Some(*ok);
                     entry.output = Some(content.clone());
                 }
@@ -395,5 +404,296 @@ impl ApprovalState {
         };
         let request = self.pending.take()?;
         Some((request.approval_id, decision))
+    }
+}
+
+// ---------- Settings ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Models,
+    Mcp,
+    General,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderRow {
+    pub id: String,
+    pub name: String,
+    pub service: String,
+    pub base_url: String,
+    pub has_key: bool,
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpRow {
+    pub name: String,
+    pub kind: String,
+    pub target: String,
+    pub disabled: bool,
+    pub connected: bool,
+    pub tool_count: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderForm {
+    pub original_id: Option<String>,
+    pub id: String,
+    pub name: String,
+    pub service: String,
+    pub base_url: String,
+    pub api_key: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerForm {
+    pub name: String,
+    pub local: bool,
+    pub command: String,
+    pub url: String,
+    pub headers: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestResult {
+    pub ok: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Default)]
+pub struct SettingsState {
+    pub tab: SettingsTab,
+    pub providers: Vec<ProviderRow>,
+    pub servers: Vec<McpRow>,
+    pub provider_form: Option<ProviderForm>,
+    pub server_form: Option<ServerForm>,
+    pub test_result: Option<TestResult>,
+    pub permission: String,
+    pub language: String,
+    pub default_model: String,
+    pub compact_auto: bool,
+    pub trigger_percent: u8,
+    pub keep_tokens: u32,
+}
+
+impl SettingsState {
+    /// Replaces the fields that come from `config/get`.
+    pub fn apply_config(&mut self, config: &Value) {
+        self.default_model = config["defaultModel"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        self.permission = config["permission"].as_str().unwrap_or("forge").to_string();
+        self.language = config["language"].as_str().unwrap_or("en").to_string();
+        self.compact_auto = config["compaction"]["auto"].as_bool().unwrap_or(true);
+        self.trigger_percent = config["compaction"]["triggerPercent"]
+            .as_u64()
+            .unwrap_or(80) as u8;
+        self.keep_tokens = config["compaction"]["keepTokens"]
+            .as_u64()
+            .unwrap_or(15_000) as u32;
+        let mut providers = Vec::new();
+        if let Some(map) = config["providers"].as_object() {
+            for (id, value) in map {
+                let models = value["models"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|model| model["id"].as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                providers.push(ProviderRow {
+                    id: id.clone(),
+                    name: value["name"].as_str().unwrap_or(id).to_string(),
+                    service: value["service"].as_str().unwrap_or_default().to_string(),
+                    base_url: value["baseUrl"].as_str().unwrap_or_default().to_string(),
+                    has_key: config["hasKey"][id].as_bool().unwrap_or(false),
+                    models,
+                });
+            }
+        }
+        providers.sort_by(|a, b| a.id.cmp(&b.id));
+        self.providers = providers;
+
+        let mut servers = Vec::new();
+        if let Some(map) = config["mcp"]["servers"].as_object() {
+            for (name, value) in map {
+                let local = value["type"].as_str() == Some("local");
+                let target = if local {
+                    value["command"]
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| item.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default()
+                } else {
+                    value["url"].as_str().unwrap_or_default().to_string()
+                };
+                servers.push(McpRow {
+                    name: name.clone(),
+                    kind: if local {
+                        "local".into()
+                    } else {
+                        "remote".into()
+                    },
+                    target,
+                    disabled: value["disabled"].as_bool().unwrap_or(false),
+                    connected: false,
+                    tool_count: 0,
+                    error: None,
+                });
+            }
+        }
+        servers.sort_by(|a, b| a.name.cmp(&b.name));
+        // Keep connection state already received for the same server.
+        for server in &mut servers {
+            if let Some(previous) = self.servers.iter().find(|row| row.name == server.name) {
+                server.connected = previous.connected;
+                server.tool_count = previous.tool_count;
+                server.error = previous.error.clone();
+            }
+        }
+        self.servers = servers;
+    }
+
+    pub fn apply_mcp_status(&mut self, statuses: &Value) {
+        for row in &mut self.servers {
+            if let Some(status) = statuses.as_array().and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item["name"].as_str() == Some(row.name.as_str()))
+            }) {
+                row.connected = status["connected"].as_bool().unwrap_or(false);
+                row.tool_count = status["tool_count"].as_u64().unwrap_or(0) as usize;
+                row.error = status["error"].as_str().map(str::to_string);
+            }
+        }
+    }
+
+    pub fn open_provider_form(&mut self) {
+        self.provider_form = Some(ProviderForm::default());
+    }
+
+    pub fn edit_provider(&mut self, id: &str) {
+        if let Some(row) = self.providers.iter().find(|row| row.id == id) {
+            self.provider_form = Some(ProviderForm {
+                original_id: Some(row.id.clone()),
+                id: row.id.clone(),
+                name: row.name.clone(),
+                service: row.service.clone(),
+                base_url: row.base_url.clone(),
+                api_key: String::new(),
+            });
+        }
+    }
+
+    /// Finishes the open provider form and returns its `config/set` provider patch.
+    pub fn save_provider_form(&mut self) -> Option<Value> {
+        let form = self.provider_form.take()?;
+        let id = form.id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let name = if form.name.trim().is_empty() {
+            id
+        } else {
+            form.name.trim()
+        };
+        let service = if form.service.trim().is_empty() {
+            "openai-compatible"
+        } else {
+            form.service.trim()
+        };
+        let mut value = json!({
+            "name": name,
+            "service": service,
+            "baseUrl": form.base_url.trim(),
+            "models": [],
+        });
+        if !form.api_key.trim().is_empty() {
+            value["apiKey"] = Value::String(form.api_key.trim().to_string());
+        }
+        let mut providers = serde_json::Map::new();
+        providers.insert(id.to_string(), value);
+        let mut patch = serde_json::Map::new();
+        patch.insert("providers".to_string(), Value::Object(providers));
+        Some(Value::Object(patch))
+    }
+
+    pub fn open_server_form(&mut self) {
+        self.server_form = Some(ServerForm::default());
+    }
+
+    pub fn edit_server(&mut self, name: &str) {
+        if let Some(row) = self.servers.iter().find(|row| row.name == name) {
+            let local = row.kind == "local";
+            self.server_form = Some(ServerForm {
+                name: row.name.clone(),
+                local,
+                command: if local {
+                    row.target.clone()
+                } else {
+                    String::new()
+                },
+                url: if local {
+                    String::new()
+                } else {
+                    row.target.clone()
+                },
+                headers: String::new(),
+            });
+        }
+    }
+
+    /// Finishes the open server form and returns `(name, mcp config value)`.
+    pub fn save_server_form(&mut self) -> Option<(String, Value)> {
+        let form = self.server_form.take()?;
+        let name = form.name.trim().to_string();
+        if name.is_empty() {
+            return None;
+        }
+        let config = if form.local {
+            let command: Vec<String> = form
+                .command
+                .split_whitespace()
+                .map(str::to_string)
+                .collect();
+            if command.is_empty() {
+                return None;
+            }
+            json!({ "type": "local", "command": command, "environment": {}, "disabled": false })
+        } else {
+            let url = form.url.trim();
+            if url.is_empty() {
+                return None;
+            }
+            let mut headers = serde_json::Map::new();
+            for line in form.headers.lines() {
+                if let Some((key, value)) = line.split_once(':') {
+                    headers.insert(
+                        key.trim().to_string(),
+                        Value::String(value.trim().to_string()),
+                    );
+                }
+            }
+            json!({ "type": "remote", "url": url, "headers": headers, "disabled": false })
+        };
+        Some((name, config))
+    }
+
+    pub fn set_test_result(&mut self, ok: bool, message: impl Into<String>) {
+        self.test_result = Some(TestResult {
+            ok,
+            message: message.into(),
+        });
     }
 }

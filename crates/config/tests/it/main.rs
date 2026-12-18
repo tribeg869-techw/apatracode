@@ -50,7 +50,7 @@ fn jsonc_comments_and_trailing_commas_parse() {
           "providers": {
             "openrouter": {
               "name": "OpenRouter",
-              "service": "open-router",
+              "service": "openrouter",
               "baseUrl": "https://openrouter.ai/api/v1", // url with // stays
               "models": [ { "id": "model-x", "contextWindow": 64000 }, ],
             },

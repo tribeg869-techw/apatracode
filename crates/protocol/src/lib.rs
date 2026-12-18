@@ -36,6 +36,11 @@ pub enum TurnEvent {
         added: u32,
         removed: u32,
     },
+    ContextCompacted {
+        summary: String,
+        tokens_before: u32,
+        tokens_after: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

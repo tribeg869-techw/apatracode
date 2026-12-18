@@ -21,9 +21,13 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderService {
+    #[serde(rename = "anthropic")]
     Anthropic,
+    #[serde(rename = "gemini")]
     Gemini,
+    #[serde(rename = "openrouter")]
     OpenRouter,
+    #[serde(rename = "openai-compatible")]
     OpenAiCompatible,
 }
 
@@ -301,6 +305,19 @@ pub struct ResolvedModel {
     pub model: String,
     pub base_url: String,
     pub api_key: Option<String>,
+}
+
+/// Looks up the provider-specific API key from the environment, then the
+/// generic `APATRACODE_API_KEY`.
+pub fn env_api_key(provider_id: &str) -> Option<String> {
+    provider_env_name(provider_id)
+        .and_then(|name| std::env::var(name).ok())
+        .filter(|key| !key.is_empty())
+        .or_else(|| {
+            std::env::var("APATRACODE_API_KEY")
+                .ok()
+                .filter(|key| !key.is_empty())
+        })
 }
 
 fn provider_env_name(provider_id: &str) -> Option<&'static str> {

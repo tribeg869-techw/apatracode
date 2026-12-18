@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use apatracode_core::{Approver, Engine, SessionStore};
+use apatracode_config::PermissionPreset;
+use apatracode_core::{Approver, ConfigState, Engine, SessionStore};
 use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEvent};
 use apatracode_providers::{
     Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream, StopReason,
@@ -39,7 +40,10 @@ impl Provider for Scripted {
 }
 
 pub fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!(
         "apatracode-engine-{tag}-{}-{nanos}",
         std::process::id()
@@ -49,7 +53,7 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 }
 
 pub fn registry() -> Arc<Registry> {
-    let mut registry = Registry::new();
+    let registry = Registry::new();
     registry.register(Arc::new(ReadFile));
     registry.register(Arc::new(WriteFile));
     registry.register(Arc::new(EditFile));
@@ -71,8 +75,11 @@ pub fn make_engine_approver(
     approver: Arc<dyn Approver>,
 ) -> (Engine, SessionStore) {
     let store = SessionStore::new(temp_dir(tag).join("sessions"));
+    let mut state = ConfigState::default();
+    state.config.permission = PermissionPreset::Guard;
     let engine = Engine::new(provider, registry(), store.clone(), "test-model".into())
-        .with_approver(approver);
+        .with_approver(approver)
+        .with_config(state);
     (engine, store)
 }
 
@@ -131,18 +138,26 @@ pub async fn run_turn_with(
 pub fn text_reply(text: &str) -> Vec<Result<ProviderEvent, ProviderError>> {
     vec![
         Ok(ProviderEvent::TextDelta(text.to_string())),
-        Ok(ProviderEvent::Finished { stop: StopReason::EndTurn }),
+        Ok(ProviderEvent::Finished {
+            stop: StopReason::EndTurn,
+        }),
     ]
 }
 
-pub fn tool_reply(id: &str, name: &str, arguments: serde_json::Value) -> Vec<Result<ProviderEvent, ProviderError>> {
+pub fn tool_reply(
+    id: &str,
+    name: &str,
+    arguments: serde_json::Value,
+) -> Vec<Result<ProviderEvent, ProviderError>> {
     vec![
         Ok(ProviderEvent::ToolCall {
             id: id.to_string(),
             name: name.to_string(),
             arguments,
         }),
-        Ok(ProviderEvent::Finished { stop: StopReason::ToolCalls }),
+        Ok(ProviderEvent::Finished {
+            stop: StopReason::ToolCalls,
+        }),
     ]
 }
 

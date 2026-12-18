@@ -1,8 +1,9 @@
 use std::time::{Duration, Instant};
 
-use apatracode_cli::app::{App, Block};
-use apatracode_client::{EngineClient, engine_from_env};
+use apatracode_cli::app::{App, Block, CliCommand};
+use apatracode_client::{EngineClient, engine_from_config};
 use apatracode_core::serve;
+use apatracode_i18n::{Language as UiLanguage, from_config_language, set_language, t};
 use apatracode_protocol::rpc;
 use apatracode_protocol::{ApprovalRequest, TurnEvent};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -24,7 +25,7 @@ USAGE:
     apatra --version              Print the version
 
 KEYS:
-    Enter send · Esc cancel · Tab plan/build · y/a/n answer an approval · Ctrl+Q quit
+    Enter send · Esc cancel · Tab mode · Ctrl+P permission · /compact · y/a/n answer an approval · Ctrl+Q quit
 
 ENVIRONMENT:
     APATRACODE_MODEL        Model name (required)
@@ -189,7 +190,10 @@ fn main() {
 }
 
 fn launch_tui(dir: Option<String>, resume: Resume) {
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(err) => {
             eprintln!("apatra: {err}");
@@ -203,9 +207,11 @@ fn launch_tui(dir: Option<String>, resume: Resume) {
 }
 
 fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
-    let engine = engine_from_env()?;
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     runtime.block_on(async move {
+        let engine = engine_from_config().await?;
         let stdin = tokio::io::BufReader::new(tokio::io::stdin());
         let stdout = tokio::io::stdout();
         serve(engine, stdin, stdout).await?;
@@ -215,8 +221,25 @@ fn run_engine() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std::error::Error>> {
-    let model = std::env::var("APATRACODE_MODEL")
-        .map_err(|_| "APATRACODE_MODEL is required (set it before running apatra)")?;
+    let mut config_notice: Option<String> = None;
+    let (model, ui_language) = match apatracode_config::load(&apatracode_client::data_dir()) {
+        Ok(loaded) => {
+            let language = from_config_language(loaded.config.language);
+            let model = apatracode_config::resolve_model(&loaded.config, &loaded.credentials)
+                .map(|resolved| resolved.model)
+                .unwrap_or_else(|| "no model".to_string());
+            (model, language)
+        }
+        Err(error) => {
+            config_notice = Some(format!("config error: {error}"));
+            let _ = UiLanguage::En;
+            (
+                std::env::var("APATRACODE_MODEL").unwrap_or_else(|_| "no model".to_string()),
+                UiLanguage::En,
+            )
+        }
+    };
+    set_language(ui_language);
     let mut engine = EngineClient::spawn_engine()?;
     let cwd = match dir {
         Some(dir) => {
@@ -234,18 +257,27 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
     let cwd_text = cwd.display().to_string();
 
     let mut app = App::new();
+    if let Some(notice) = config_notice {
+        app.transcript.push(Block::Notice(notice));
+    }
     let session_id = match resume {
         Resume::New => {
-            let session = engine.request(rpc::SESSION_NEW, json!({"cwd": cwd})).await?;
+            let session = engine
+                .request(rpc::SESSION_NEW, json!({"cwd": cwd}))
+                .await?;
             session["session_id"]
                 .as_str()
                 .ok_or("session/new returned no session_id")?
                 .to_string()
         }
         Resume::Latest => {
-            let latest = engine.request(rpc::SESSION_LATEST, json!({"cwd": cwd})).await?;
+            let latest = engine
+                .request(rpc::SESSION_LATEST, json!({"cwd": cwd}))
+                .await?;
             if latest["session"].is_null() {
-                let session = engine.request(rpc::SESSION_NEW, json!({"cwd": cwd})).await?;
+                let session = engine
+                    .request(rpc::SESSION_NEW, json!({"cwd": cwd}))
+                    .await?;
                 session["session_id"]
                     .as_str()
                     .ok_or("session/new returned no session_id")?
@@ -264,7 +296,9 @@ async fn run_tui(dir: Option<String>, resume: Resume) -> Result<(), Box<dyn std:
             }
         }
         Resume::Session(id) => {
-            let session = engine.request(rpc::SESSION_RESUME, json!({"session_id": id})).await?;
+            let session = engine
+                .request(rpc::SESSION_RESUME, json!({"session_id": id}))
+                .await?;
             app.load_history(
                 session["messages"]
                     .as_array()
@@ -315,7 +349,9 @@ async fn tui_loop(
         cwd,
     };
     let mut state = AnimState::new();
-    state.main.add_effect(fx::coalesce((450, Interpolation::QuadOut)));
+    state
+        .main
+        .add_effect(fx::coalesce((450, Interpolation::QuadOut)));
     state.main.add_effect(fx::fade_from_fg(
         Color::Rgb(0, 200, 255),
         (450, Interpolation::QuadOut),
@@ -355,8 +391,23 @@ async fn tui_loop(
                             }
                         }
                     }
+                    KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) && !app.running => {
+                        let next = app.cycle_permission();
+                        match engine
+                            .request(
+                                rpc::SESSION_SET_PERMISSION,
+                                json!({"session_id": session_id, "permission": next}),
+                            )
+                            .await
+                        {
+                            Ok(_) => app.set_permission(&next),
+                            Err(err) => {
+                                app.transcript.push(Block::Notice(format!("error: {err}")));
+                            }
+                        }
+                    }
                     KeyCode::Tab if !app.running => {
-                        let next = if app.mode == "plan" { "build" } else { "plan" };
+                        let next = if app.mode == "spark" { "inferno" } else { "spark" };
                         match engine
                             .request(
                                 rpc::SESSION_SET_MODE,
@@ -392,7 +443,31 @@ async fn tui_loop(
                     KeyCode::Enter => {
                         if app.running {
                             app.transcript.push(Block::Notice("a turn is already running".to_string()));
-                        } else if let Some(prompt) = app.submit() {
+                        } else {
+                            match app.command() {
+                                CliCommand::None => {}
+                                CliCommand::Compact => {
+                                    match engine
+                                        .request(
+                                            rpc::SESSION_COMPACT,
+                                            json!({"session_id": session_id}),
+                                        )
+                                        .await
+                                    {
+                                        Ok(result) => {
+                                            let before = result["tokens_before"].as_u64().unwrap_or(0);
+                                            let after = result["tokens_after"].as_u64().unwrap_or(0);
+                                            app.transcript.push(Block::Notice(format!(
+                                                "{}: {before} → {after} tokens",
+                                                t("Context compacted")
+                                            )));
+                                        }
+                                        Err(err) => {
+                                            app.transcript.push(Block::Notice(format!("error: {err}")));
+                                        }
+                                    }
+                                }
+                                CliCommand::Turn(prompt) => {
                             match engine
                                 .request(
                                     rpc::TURN_START,
@@ -418,6 +493,8 @@ async fn tui_loop(
                                 }
                                 Err(err) => {
                                     app.transcript.push(Block::Notice(format!("error: {err}")));
+                                }
+                            }
                                 }
                             }
                         }
@@ -471,7 +548,11 @@ async fn tui_loop(
 }
 
 fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &mut AnimState) {
-    let bottom_height = if app.pending_approval.is_some() { 14 } else { 3 };
+    let bottom_height = if app.pending_approval.is_some() {
+        14
+    } else {
+        3
+    };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -513,8 +594,10 @@ fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &m
         .process_effects(delta.into(), frame.buffer_mut(), chunks[1]);
 
     if let Some(request) = &app.pending_approval {
-        let mut approval_lines: Vec<Line> =
-            vec![Line::from(format!("{} · {}", request.tool, request.summary))];
+        let mut approval_lines: Vec<Line> = vec![Line::from(format!(
+            "{} · {}",
+            request.tool, request.summary
+        ))];
         let diff = request.diff.as_deref().unwrap_or("(no diff preview)");
         for line in diff.lines().take(10) {
             approval_lines.push(Line::from(line.to_string()));
@@ -668,13 +751,30 @@ fn draw_statusline(
         "idle".to_string()
     };
     let short_session: String = screen.session_id.chars().take(8).collect();
+    let mode_label = t(if app.mode == "spark" {
+        "Spark"
+    } else {
+        "Inferno"
+    });
+    let permission_label = t(match app.permission.as_str() {
+        "guard" => "Guard",
+        "blaze" => "Blaze",
+        _ => "Forge",
+    });
+    let permission_style = if app.permission == "blaze" {
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Magenta)
+    };
     let line = Line::from(vec![
         Span::styled("# ", Style::default().fg(Color::DarkGray)),
         Span::styled(screen.model.to_string(), Style::default().fg(Color::Cyan)),
         Span::raw(format!(
-            " · {} · ctx [{bar}] {pct}% · {activity} · {short_session}",
-            app.mode
+            " · {mode_label} · ctx [{bar}] {pct}% · {activity} · {short_session} · "
         )),
+        Span::styled(permission_label, permission_style),
     ]);
     frame.render_widget(Paragraph::new(line), area);
 }

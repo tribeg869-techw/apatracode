@@ -68,7 +68,7 @@ async fn limit_truncates_and_notes_it() {
 
 #[test]
 fn registry_exposes_read_file_with_read_risk() {
-    let mut registry = Registry::new();
+    let registry = Registry::new();
     registry.register(Arc::new(ReadFile));
     let specs = registry.specs();
     let spec = specs.iter().find(|spec| spec.id == "read_file").expect("read_file spec");

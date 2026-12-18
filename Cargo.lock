@@ -200,8 +200,10 @@ name = "apatra-desktop"
 version = "0.1.0"
 dependencies = [
  "apatracode-client",
+ "apatracode-config",
  "apatracode-core",
  "apatracode-desktop-state",
+ "apatracode-i18n",
  "apatracode-protocol",
  "eframe",
  "egui",
@@ -217,7 +219,9 @@ name = "apatracode-cli"
 version = "0.1.0"
 dependencies = [
  "apatracode-client",
+ "apatracode-config",
  "apatracode-core",
+ "apatracode-i18n",
  "apatracode-protocol",
  "crossterm 0.28.1",
  "ratatui",
@@ -232,6 +236,7 @@ version = "0.1.0"
 dependencies = [
  "apatracode-config",
  "apatracode-core",
+ "apatracode-mcp",
  "apatracode-protocol",
  "apatracode-providers",
  "apatracode-tools",
@@ -253,11 +258,14 @@ dependencies = [
 name = "apatracode-core"
 version = "0.1.0"
 dependencies = [
+ "apatracode-config",
+ "apatracode-mcp",
  "apatracode-protocol",
  "apatracode-providers",
  "apatracode-tools",
  "async-trait",
  "futures-util",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -272,6 +280,28 @@ version = "0.1.0"
 dependencies = [
  "apatracode-protocol",
  "serde_json",
+]
+
+[[package]]
+name = "apatracode-i18n"
+version = "0.1.0"
+dependencies = [
+ "apatracode-config",
+ "serde",
+]
+
+[[package]]
+name = "apatracode-mcp"
+version = "0.1.0"
+dependencies = [
+ "apatracode-config",
+ "apatracode-tools",
+ "async-trait",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

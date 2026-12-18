@@ -37,7 +37,9 @@ fn text_deltas_accumulate_and_tools_pair_with_results() {
         1_400,
     );
     timeline.apply_event(
-        &TurnEvent::TurnFinished { reason: TurnEnd::Completed },
+        &TurnEvent::TurnFinished {
+            reason: TurnEnd::Completed,
+        },
         2_500,
     );
 
@@ -47,7 +49,11 @@ fn text_deltas_accumulate_and_tools_pair_with_results() {
         other => panic!("{other:?}"),
     }
     match &timeline.cards[1] {
-        Card::Assistant { text, steps, elapsed_ms } => {
+        Card::Assistant {
+            text,
+            steps,
+            elapsed_ms,
+        } => {
             assert_eq!(text, "Hello");
             assert_eq!(*steps, 1);
             assert_eq!(*elapsed_ms, Some(1_500));
@@ -55,7 +61,13 @@ fn text_deltas_accumulate_and_tools_pair_with_results() {
         other => panic!("{other:?}"),
     }
     match &timeline.cards[2] {
-        Card::Tool { tool, preview, ok, output, .. } => {
+        Card::Tool {
+            tool,
+            preview,
+            ok,
+            output,
+            ..
+        } => {
             assert_eq!(tool, "run_command");
             assert_eq!(preview, "echo hi");
             assert_eq!(*ok, Some(true));
@@ -63,7 +75,9 @@ fn text_deltas_accumulate_and_tools_pair_with_results() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(matches!(timeline.cards.last(), Some(Card::Notice { text }) if text.contains("Completed")));
+    assert!(
+        matches!(timeline.cards.last(), Some(Card::Notice { text }) if text.contains("Completed"))
+    );
 }
 
 #[test]
@@ -125,9 +139,15 @@ fn terminal_collects_commands_and_outputs() {
 fn files_and_find_parse_tool_output() {
     let mut files = FilesState::default();
     files.set_listing("a.txt\nsub/b.txt\n… truncated (showing 500 of 900 files)");
-    assert_eq!(files.entries, vec!["a.txt".to_string(), "sub/b.txt".to_string()]);
+    assert_eq!(
+        files.entries,
+        vec!["a.txt".to_string(), "sub/b.txt".to_string()]
+    );
     files.set_preview("a.txt", "hello");
-    assert_eq!(files.preview.as_ref().map(|p| p.path.as_str()), Some("a.txt"));
+    assert_eq!(
+        files.preview.as_ref().map(|p| p.path.as_str()),
+        Some("a.txt")
+    );
 
     let mut find = FindState::default();
     find.set_results("src/a.rs:12: let x = hello;\nnotes.md:3: Hello world\n… truncated");
@@ -164,4 +184,92 @@ fn approval_answers_once_and_clears_pending() {
     assert_eq!(decision, ApprovalDecision::AllowSession);
     assert!(approval.pending.is_none());
     assert!(approval.answer_key('y').is_none());
+}
+
+#[test]
+fn settings_apply_config_lists_providers_and_servers() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "defaultModel": "local:m1",
+        "permission": "guard",
+        "language": "id",
+        "compaction": {"auto": true, "triggerPercent": 70, "keepTokens": 9000},
+        "providers": {
+            "local": {"name": "Local", "service": "openai-compatible", "baseUrl": "http://x", "models": [{"id": "m1"}]}
+        },
+        "hasKey": {"local": true},
+        "mcp": {"servers": {"docs": {"type": "local", "command": ["npx", "docs"], "disabled": false}}}
+    }));
+    assert_eq!(settings.default_model, "local:m1");
+    assert_eq!(settings.permission, "guard");
+    assert_eq!(settings.language, "id");
+    assert_eq!(settings.trigger_percent, 70);
+    assert_eq!(settings.providers.len(), 1);
+    assert!(settings.providers[0].has_key);
+    assert_eq!(settings.providers[0].models, vec!["m1"]);
+    assert_eq!(settings.servers[0].target, "npx docs");
+}
+
+#[test]
+fn settings_provider_form_add_edit_and_patch() {
+    let mut settings = SettingsState::default();
+    settings.open_provider_form();
+    let form = settings.provider_form.as_mut().unwrap();
+    form.id = "local".into();
+    form.name = "Local".into();
+    form.base_url = "http://127.0.0.1:8080/v1".into();
+    form.api_key = "sk-test".into();
+    let patch = settings.save_provider_form().expect("patch");
+    assert_eq!(patch["providers"]["local"]["service"], "openai-compatible");
+    assert_eq!(patch["providers"]["local"]["apiKey"], "sk-test");
+    assert!(settings.provider_form.is_none());
+
+    settings.apply_config(&json!({
+        "providers": {"local": {"name": "Local", "service": "openai-compatible", "baseUrl": "http://x", "models": []}},
+        "hasKey": {"local": true}
+    }));
+    settings.edit_provider("local");
+    let form = settings.provider_form.as_mut().unwrap();
+    assert_eq!(form.original_id.as_deref(), Some("local"));
+    form.api_key.clear();
+    let patch = settings.save_provider_form().unwrap();
+    assert!(patch["providers"]["local"].get("apiKey").is_none());
+}
+
+#[test]
+fn settings_server_form_and_test_result() {
+    let mut settings = SettingsState::default();
+    settings.open_server_form();
+    let form = settings.server_form.as_mut().unwrap();
+    form.name = "docs".into();
+    form.local = true;
+    form.command = "npx -y docs".into();
+    let (name, config) = settings.save_server_form().expect("server");
+    assert_eq!(name, "docs");
+    assert_eq!(config["type"], "local");
+    assert_eq!(config["command"][0], "npx");
+
+    settings.set_test_result(true, "ok");
+    assert!(settings.test_result.as_ref().unwrap().ok);
+
+    settings.open_server_form();
+    let form = settings.server_form.as_mut().unwrap();
+    form.name = "remote".into();
+    form.local = false;
+    form.url = "https://example.com/mcp".into();
+    form.headers = "Authorization: Bearer x".into();
+    let (_, config) = settings.save_server_form().unwrap();
+    assert_eq!(config["type"], "remote");
+    assert_eq!(config["headers"]["Authorization"], "Bearer x");
+}
+
+#[test]
+fn settings_mcp_status_merges_into_rows() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "mcp": {"servers": {"docs": {"type": "remote", "url": "https://example.com/mcp"}}}
+    }));
+    settings.apply_mcp_status(&json!([{"name": "docs", "connected": true, "tool_count": 3}]));
+    assert!(settings.servers[0].connected);
+    assert_eq!(settings.servers[0].tool_count, 3);
 }

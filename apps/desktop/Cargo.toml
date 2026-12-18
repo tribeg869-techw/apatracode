@@ -13,7 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 apatracode-client = { path = "../../crates/client" }
+apatracode-config = { path = "../../crates/config" }
 apatracode-core = { path = "../../crates/core" }
+apatracode-i18n = { path = "../../crates/i18n" }
 apatracode-desktop-state = { path = "../../crates/desktop-state" }
 apatracode-protocol = { path = "../../crates/protocol" }
 eframe = "0.38"

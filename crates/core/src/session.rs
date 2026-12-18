@@ -33,6 +33,11 @@ pub enum Record {
         turn_id: String,
         reason: TurnEnd,
     },
+    Compaction {
+        summary: String,
+        up_to: usize,
+        tokens_before: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +68,10 @@ pub enum StoreError {
     Corrupt(String),
     #[error("session `{0}` was not found")]
     Missing(String),
+}
+
+pub fn compaction_message(summary: &str) -> Message {
+    Message::assistant(format!("[Summary of earlier conversation]\n{summary}"))
 }
 
 impl SessionStore {
@@ -107,15 +116,17 @@ impl SessionStore {
 
     pub fn append(&self, session_id: &str, record: Record) -> Result<(), StoreError> {
         if !Self::valid_id(session_id) {
-            return Err(StoreError::Corrupt(format!("invalid session id `{session_id}`")));
+            return Err(StoreError::Corrupt(format!(
+                "invalid session id `{session_id}`"
+            )));
         }
         fs::create_dir_all(&self.dir)?;
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.path(session_id))?;
-        let line = serde_json::to_string(&record)
-            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let line =
+            serde_json::to_string(&record).map_err(|e| StoreError::Corrupt(e.to_string()))?;
         writeln!(file, "{line}")?;
         Ok(())
     }
@@ -231,6 +242,19 @@ impl SessionStore {
                     tool_calls,
                     tool_call_id,
                 }),
+                Record::Compaction {
+                    summary,
+                    up_to,
+                    tokens_before: _,
+                } => {
+                    let mut tail = if up_to < messages.len() {
+                        messages.split_off(up_to)
+                    } else {
+                        Vec::new()
+                    };
+                    messages = vec![compaction_message(&summary)];
+                    messages.append(&mut tail);
+                }
                 Record::TurnEnd { .. } => {}
             }
         }

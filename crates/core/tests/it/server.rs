@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use apatracode_core::{Engine, SessionStore, serve};
+use apatracode_config::PermissionPreset;
+use apatracode_core::{ConfigState, Engine, SessionStore, serve};
 use apatracode_providers::{
     Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream,
 };
@@ -18,7 +19,10 @@ type ClientReader = BufReader<ReadHalf<DuplexStream>>;
 fn setup(provider: Arc<dyn Provider>, tag: &str) -> (Engine, SessionStore, PathBuf) {
     let dir = temp_dir(tag);
     let store = SessionStore::new(dir.join("sessions"));
-    let engine = Engine::new(provider, registry(), store.clone(), "test-model".into());
+    let mut state = ConfigState::default();
+    state.config.permission = PermissionPreset::Guard;
+    let engine =
+        Engine::new(provider, registry(), store.clone(), "test-model".into()).with_config(state);
     (engine, store, dir)
 }
 
@@ -54,9 +58,16 @@ async fn read_value(r: &mut ClientReader) -> Value {
 }
 
 async fn new_session(w: &mut ClientWrite, r: &mut ClientReader, cwd: &PathBuf) -> String {
-    send(w, json!({"id": 1, "method": "session/new", "params": {"cwd": cwd}})).await;
+    send(
+        w,
+        json!({"id": 1, "method": "session/new", "params": {"cwd": cwd}}),
+    )
+    .await;
     let response = read_value(r).await;
-    response["result"]["session_id"].as_str().expect("session_id").to_string()
+    response["result"]["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_string()
 }
 
 struct InfiniteProvider;
@@ -163,7 +174,11 @@ async fn unknown_method_answers_with_an_error_and_keeps_the_connection() {
     let (engine, _store, cwd) = setup(provider, "rpc-unknown");
     let (mut w, mut r) = start(engine).await;
 
-    send(&mut w, json!({"id": 9, "method": "no/such/method", "params": {}})).await;
+    send(
+        &mut w,
+        json!({"id": 9, "method": "no/such/method", "params": {}}),
+    )
+    .await;
     let response = read_value(&mut r).await;
     assert_eq!(response["id"], 9);
     assert!(response["error"]["message"].as_str().is_some());
@@ -210,9 +225,15 @@ async fn session_resume_returns_earlier_messages() {
     let empty = Scripted::new(vec![]);
     let second = Engine::new(empty, registry(), store, "test-model".into());
     let (mut w2, mut r2) = start(second).await;
-    send(&mut w2, json!({"id": 5, "method": "session/resume", "params": {"session_id": session_id}})).await;
+    send(
+        &mut w2,
+        json!({"id": 5, "method": "session/resume", "params": {"session_id": session_id}}),
+    )
+    .await;
     let response = read_value(&mut r2).await;
-    let messages = response["result"]["messages"].as_array().expect("messages array");
+    let messages = response["result"]["messages"]
+        .as_array()
+        .expect("messages array");
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["role"], "user");
     assert_eq!(messages[0]["content"], "hello");
@@ -238,7 +259,11 @@ async fn cancel_works_while_another_request_waits_for_the_engine() {
     assert_eq!(first_note["params"]["event"]["kind"], "text_delta");
 
     // This request needs the engine lock held by the running turn.
-    send(&mut w, json!({"id": 4, "method": "session/new", "params": {"cwd": cwd}})).await;
+    send(
+        &mut w,
+        json!({"id": 4, "method": "session/new", "params": {"cwd": cwd}}),
+    )
+    .await;
     send(
         &mut w,
         json!({"id": 3, "method": "turn/cancel", "params": {"session_id": session_id, "turn_id": turn_id}}),
@@ -264,11 +289,13 @@ async fn cancel_works_while_another_request_waits_for_the_engine() {
             break;
         }
     }
-    assert!(saw_cancel_response, "turn/cancel was not answered while another request waited");
+    assert!(
+        saw_cancel_response,
+        "turn/cancel was not answered while another request waited"
+    );
     assert!(saw_finished, "the cancelled turn never finished");
     assert!(saw_new_session, "the waiting session/new never completed");
 }
-
 
 async fn drive_turn(
     w: &mut ClientWrite,
@@ -283,7 +310,10 @@ async fn drive_turn(
     .await;
     let response = read_value(r).await;
     assert_eq!(response["id"], 2, "{response}");
-    let turn_id = response["result"]["turn_id"].as_str().expect("turn_id").to_string();
+    let turn_id = response["result"]["turn_id"]
+        .as_str()
+        .expect("turn_id")
+        .to_string();
 
     let mut events = Vec::new();
     let mut requests = Vec::new();
@@ -303,7 +333,11 @@ async fn drive_turn(
                 }),
             )
             .await;
-        } else if value.get("id").and_then(Value::as_u64).is_some_and(|id| id >= 100) {
+        } else if value
+            .get("id")
+            .and_then(Value::as_u64)
+            .is_some_and(|id| id >= 100)
+        {
             assert!(value["error"].is_null(), "approval/respond failed: {value}");
         } else if value["method"] == "turn/event" {
             assert_eq!(value["params"]["turn_id"], turn_id);
@@ -338,8 +372,17 @@ async fn approval_deny_reports_tool_failure_and_leaves_the_file_absent() {
     let (events, requests) = drive_turn(&mut w, &mut r, &session_id, "deny").await;
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["tool"], "write_file");
-    assert!(requests[0]["summary"].as_str().is_some_and(|s| !s.is_empty()));
-    assert!(requests[0]["diff"].as_str().unwrap_or_default().contains("+hello"));
+    assert!(
+        requests[0]["summary"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        requests[0]["diff"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("+hello")
+    );
     assert!(events.iter().any(|event| {
         event["kind"] == "tool_result"
             && event["ok"] == false
@@ -364,8 +407,15 @@ async fn approval_allow_once_runs_the_tool() {
 
     let (events, requests) = drive_turn(&mut w, &mut r, &session_id, "allow_once").await;
     assert_eq!(requests.len(), 1);
-    assert!(events.iter().any(|event| event["kind"] == "tool_result" && event["ok"] == true));
-    assert_eq!(std::fs::read_to_string(cwd.join("made.txt")).unwrap(), "hello");
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "tool_result" && event["ok"] == true)
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("made.txt")).unwrap(),
+        "hello"
+    );
 }
 
 #[tokio::test]
@@ -403,7 +453,7 @@ async fn plan_mode_blocks_writes_without_asking_for_approval() {
 
     send(
         &mut w,
-        json!({"id": 5, "method": "session/set_mode", "params": {"session_id": session_id, "mode": "plan"}}),
+        json!({"id": 5, "method": "session/set_mode", "params": {"session_id": session_id, "mode": "spark"}}),
     )
     .await;
     let response = read_value(&mut r).await;
@@ -411,16 +461,26 @@ async fn plan_mode_blocks_writes_without_asking_for_approval() {
     assert!(response["error"].is_null(), "{response}");
 
     let (events, requests) = drive_turn(&mut w, &mut r, &session_id, "deny").await;
-    assert!(requests.is_empty(), "plan mode must not ask approval for writes");
+    assert!(
+        requests.is_empty(),
+        "spark mode must not ask approval for writes"
+    );
     assert!(events.iter().any(|event| {
         event["kind"] == "tool_result"
             && event["ok"] == false
-            && event["content"].as_str().unwrap_or_default().contains("plan mode")
+            && event["content"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("spark mode")
     }));
     assert!(!cwd.join("x.txt").exists());
 
     let calls = provider.calls();
-    let names: Vec<&str> = calls[0].tools.iter().map(|tool| tool.name.as_str()).collect();
+    let names: Vec<&str> = calls[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
     assert!(!names.contains(&"write_file"), "{names:?}");
     assert!(names.contains(&"read_file"), "{names:?}");
 }
@@ -445,9 +505,18 @@ async fn session_latest_returns_the_newest_session_for_the_directory() {
         }
     }
 
-    let second = Engine::new(Scripted::new(vec![]), registry(), store, "test-model".into());
+    let second = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    );
     let (mut w2, mut r2) = start(second).await;
-    send(&mut w2, json!({"id": 3, "method": "session/latest", "params": {"cwd": cwd}})).await;
+    send(
+        &mut w2,
+        json!({"id": 3, "method": "session/latest", "params": {"cwd": cwd}}),
+    )
+    .await;
     let response = read_value(&mut r2).await;
     let session = &response["result"]["session"];
     assert_eq!(session["session_id"], session_id);
@@ -464,7 +533,11 @@ async fn session_latest_returns_the_newest_session_for_the_directory() {
         "test-model".into(),
     );
     let (mut w3, mut r3) = start(third).await;
-    send(&mut w3, json!({"id": 4, "method": "session/latest", "params": {"cwd": empty_dir}})).await;
+    send(
+        &mut w3,
+        json!({"id": 4, "method": "session/latest", "params": {"cwd": empty_dir}}),
+    )
+    .await;
     let empty = read_value(&mut r3).await;
     assert!(empty["result"]["session"].is_null(), "{empty}");
 }
@@ -484,7 +557,12 @@ async fn tool_call_allows_read_only_tools_and_refuses_writes() {
     .await;
     let read = read_value(&mut r).await;
     assert_eq!(read["result"]["ok"], true, "{read}");
-    assert!(read["result"]["content"].as_str().unwrap_or_default().contains("file text"));
+    assert!(
+        read["result"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("file text")
+    );
 
     send(
         &mut w,
@@ -493,7 +571,12 @@ async fn tool_call_allows_read_only_tools_and_refuses_writes() {
     .await;
     let write = read_value(&mut r).await;
     assert_eq!(write["result"]["ok"], false, "{write}");
-    assert!(write["result"]["error"].as_str().unwrap_or_default().contains("not allowed"));
+    assert!(
+        write["result"]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not allowed")
+    );
     assert!(!cwd.join("x.txt").exists());
 }
 
@@ -517,11 +600,224 @@ async fn session_list_returns_entries_with_preview() {
         }
     }
 
-    send(&mut w, json!({"id": 30, "method": "session/list", "params": {"cwd": cwd}})).await;
+    send(
+        &mut w,
+        json!({"id": 30, "method": "session/list", "params": {"cwd": cwd}}),
+    )
+    .await;
     let response = read_value(&mut r).await;
     let sessions = response["result"]["sessions"].as_array().expect("sessions");
     assert!(!sessions.is_empty());
     assert_eq!(sessions[0]["session_id"], session_id);
     assert_eq!(sessions[0]["preview"], "hello");
     assert!(sessions[0]["updated_at"].as_u64().is_some());
+}
+
+#[tokio::test]
+async fn permission_round_trip_and_unknown_preset() {
+    let provider = Scripted::new(vec![]);
+    let (engine, _store, cwd) = setup(provider, "rpc-permission");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "session/set_permission", "params": {"session_id": session_id, "permission": "blaze"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["permission"], "blaze", "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "session/set_permission", "params": {"session_id": session_id, "permission": "nope"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+}
+
+#[tokio::test]
+async fn config_get_hides_keys_and_config_set_persists() {
+    let dir = temp_dir("rpc-config");
+    let mut state = apatracode_core::ConfigState::default();
+    state.config_path = dir.join("config.jsonc");
+    state
+        .credentials
+        .keys
+        .insert("openai".into(), "sk-old".into());
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "config/get", "params": {}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let text = response.to_string();
+    assert!(!text.contains("sk-old"), "key leaked: {text}");
+    assert_eq!(response["result"]["hasKey"]["openai"], true, "{response}");
+
+    send(
+        &mut w,
+        json!({
+            "id": 3,
+            "method": "config/set",
+            "params": {
+                "defaultModel": "local:m1",
+                "permission": "guard",
+                "providers": {
+                    "local": {
+                        "name": "Local",
+                        "service": "openai-compatible",
+                        "baseUrl": "http://127.0.0.1:1/v1",
+                        "models": [],
+                        "apiKey": "sk-secret"
+                    }
+                }
+            }
+        }),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["error"].is_null(), "{response}");
+    assert_eq!(response["result"]["defaultModel"], "local:m1", "{response}");
+    assert_eq!(response["result"]["hasKey"]["local"], true, "{response}");
+    assert!(
+        !response.to_string().contains("sk-secret"),
+        "key leaked: {response}"
+    );
+
+    let loaded = apatracode_config::load(&dir).unwrap();
+    assert_eq!(loaded.config.default_model.as_deref(), Some("local:m1"));
+    assert_eq!(loaded.config.permission, PermissionPreset::Guard);
+    assert_eq!(loaded.credentials.keys["local"], "sk-secret");
+}
+
+#[tokio::test]
+async fn provider_test_and_models_against_fake_endpoint() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let read = sock.read(&mut buf).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..read]);
+            let response = if request.starts_with("GET") {
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"data\":[{\"id\":\"m1\"},{\"id\":\"m2\"}]}".to_string()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string()
+            };
+            let _ = sock.write_all(response.as_bytes()).await;
+            let _ = sock.flush().await;
+        }
+    });
+
+    let dir = temp_dir("rpc-provider-test");
+    let mut state = apatracode_core::ConfigState::default();
+    state.config_path = dir.join("config.jsonc");
+    state.config.providers.insert(
+        "local".into(),
+        apatracode_config::ProviderConfig {
+            name: "Local".into(),
+            service: apatracode_config::ProviderService::OpenAiCompatible,
+            base_url: format!("http://{addr}"),
+            models: Vec::new(),
+        },
+    );
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "provider/models", "params": {"providerId": "local"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["models"][0], "m1", "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "provider/test", "params": {"providerId": "local", "model": "m1"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["ok"], true, "{response}");
+}
+
+#[tokio::test]
+async fn provider_test_reports_failure_message() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let body = "{\"error\":{\"message\":\"bad key\"}}";
+        let response = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(response.as_bytes()).await;
+        let _ = sock.flush().await;
+    });
+    let dir = temp_dir("rpc-provider-fail");
+    let mut state = apatracode_core::ConfigState::default();
+    state.config_path = dir.join("config.jsonc");
+    state.config.providers.insert(
+        "local".into(),
+        apatracode_config::ProviderConfig {
+            name: "Local".into(),
+            service: apatracode_config::ProviderService::OpenAiCompatible,
+            base_url: format!("http://{addr}"),
+            models: Vec::new(),
+        },
+    );
+    let store = SessionStore::new(dir.join("sessions"));
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    send(
+        &mut w,
+        json!({"id": 2, "method": "provider/test", "params": {"providerId": "local", "model": "m1"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["ok"], false, "{response}");
+    assert!(
+        response["result"]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("401"),
+        "{response}"
+    );
 }

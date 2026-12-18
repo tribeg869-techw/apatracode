@@ -4,16 +4,21 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use apatracode_config::{PermissionEffect, PermissionPreset};
+use apatracode_mcp::McpManager;
 use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
 use apatracode_providers::{
-    Message, Provider, ProviderEvent, ProviderRequest, ToolCall, ToolSchema,
+    Message, Provider, ProviderEvent, ProviderRequest, Role, ToolCall, ToolSchema,
 };
 use apatracode_tools::{Registry, Risk};
 use futures_util::StreamExt;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
-use crate::session::{Record, Session, SessionStore, SessionSummary, StoreError};
+use crate::config_state::ConfigState;
+use crate::session::{
+    Record, Session, SessionStore, SessionSummary, StoreError, compaction_message,
+};
 
 pub const MAX_STEPS: usize = 25;
 
@@ -23,29 +28,44 @@ pub enum EngineError {
     UnknownSession(String),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("compaction failed: {0}")]
+    Compaction(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    Build,
-    Plan,
+    Spark,
+    Inferno,
+}
+
+impl Default for Mode {
+    fn default() -> Self {
+        Mode::Inferno
+    }
 }
 
 impl Mode {
     pub fn parse(value: &str) -> Option<Mode> {
         match value {
-            "build" => Some(Mode::Build),
-            "plan" => Some(Mode::Plan),
+            "spark" => Some(Mode::Spark),
+            "inferno" => Some(Mode::Inferno),
             _ => None,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Mode::Build => "build",
-            Mode::Plan => "plan",
+            Mode::Spark => "spark",
+            Mode::Inferno => "inferno",
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionInfo {
+    pub summary: String,
+    pub tokens_before: u32,
+    pub tokens_after: u32,
 }
 
 #[async_trait::async_trait]
@@ -72,6 +92,9 @@ pub struct Engine {
     sessions: HashMap<String, Session>,
     modes: HashMap<String, Mode>,
     allowlists: HashMap<String, HashSet<String>>,
+    config: ConfigState,
+    permissions: HashMap<String, PermissionPreset>,
+    mcp: Arc<McpManager>,
 }
 
 struct CallContext<'a> {
@@ -89,6 +112,7 @@ impl Engine {
         store: SessionStore,
         model: String,
     ) -> Self {
+        let mcp = Arc::new(McpManager::new(tools.clone()));
         Self {
             provider,
             tools,
@@ -98,12 +122,56 @@ impl Engine {
             sessions: HashMap::new(),
             modes: HashMap::new(),
             allowlists: HashMap::new(),
+            config: ConfigState::default(),
+            permissions: HashMap::new(),
+            mcp,
         }
     }
 
     pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
         self.approver = approver;
         self
+    }
+
+    pub fn with_config(mut self, config: ConfigState) -> Self {
+        self.config = config;
+        self
+    }
+
+    pub fn with_mcp(mut self, mcp: Arc<McpManager>) -> Self {
+        self.mcp = mcp;
+        self
+    }
+
+    pub fn mcp(&self) -> &Arc<McpManager> {
+        &self.mcp
+    }
+
+    pub fn config_state(&self) -> &ConfigState {
+        &self.config
+    }
+
+    pub fn config_state_mut(&mut self) -> &mut ConfigState {
+        &mut self.config
+    }
+
+    pub fn set_permission(
+        &mut self,
+        session_id: &str,
+        preset: PermissionPreset,
+    ) -> Result<(), EngineError> {
+        if !self.sessions.contains_key(session_id) {
+            return Err(EngineError::UnknownSession(session_id.to_string()));
+        }
+        self.permissions.insert(session_id.to_string(), preset);
+        Ok(())
+    }
+
+    pub fn permission(&self, session_id: &str) -> PermissionPreset {
+        self.permissions
+            .get(session_id)
+            .copied()
+            .unwrap_or(self.config.config.permission)
     }
 
     pub fn store(&self) -> &SessionStore {
@@ -144,7 +212,7 @@ impl Engine {
     }
 
     pub fn mode(&self, session_id: &str) -> Mode {
-        self.modes.get(session_id).copied().unwrap_or(Mode::Build)
+        self.modes.get(session_id).copied().unwrap_or_default()
     }
 
     fn is_allowed(&self, session_id: &str, tool: &str) -> bool {
@@ -226,6 +294,109 @@ impl Engine {
         result
     }
 
+    /// Runs compaction on demand for a session.
+    pub async fn compact(&mut self, session_id: &str) -> Result<CompactionInfo, EngineError> {
+        let mut session = self
+            .sessions
+            .remove(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        let result = self.compact_session_data(&mut session).await;
+        self.sessions.insert(session.id.clone(), session);
+        result
+    }
+
+    async fn compact_session_data(
+        &self,
+        session: &mut Session,
+    ) -> Result<CompactionInfo, EngineError> {
+        let messages = session.messages.clone();
+        let tokens_before = estimate_tokens(&messages);
+        let summary = self.summarize_messages(&messages).await?;
+        let keep_tokens = self.config.config.compaction.keep_tokens as usize;
+        let mut tail = Vec::new();
+        let mut tail_tokens = 0usize;
+        for message in messages.iter().rev() {
+            let tokens = message_tokens(message) as usize;
+            if !tail.is_empty() && tail_tokens + tokens > keep_tokens {
+                break;
+            }
+            tail_tokens += tokens;
+            tail.push(message.clone());
+        }
+        tail.reverse();
+        let up_to = messages.len().saturating_sub(tail.len());
+        let mut effective = vec![compaction_message(&summary)];
+        effective.extend(tail);
+        let tokens_after = estimate_tokens(&effective);
+        self.store.append(
+            &session.id,
+            Record::Compaction {
+                summary: summary.clone(),
+                up_to,
+                tokens_before,
+            },
+        )?;
+        session.messages = effective;
+        Ok(CompactionInfo {
+            summary,
+            tokens_before,
+            tokens_after,
+        })
+    }
+
+    async fn summarize_messages(&self, messages: &[Message]) -> Result<String, EngineError> {
+        let mut transcript = String::new();
+        for message in messages {
+            let role = match message.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+                Role::Tool => "tool",
+            };
+            transcript.push_str(&format!("{role}: {}\n", message.content));
+            for call in &message.tool_calls {
+                transcript.push_str(&format!("tool_call {} {}\n", call.name, call.arguments));
+            }
+        }
+        let prompt = format!(
+            "Summarize this conversation concisely for continuing the work. Keep decisions, files touched, commands run, and open tasks.\n\n{transcript}"
+        );
+        let request = ProviderRequest {
+            model: self.model.clone(),
+            messages: vec![Message::user(prompt)],
+            tools: Vec::new(),
+        };
+        let mut stream = self.provider.stream(request);
+        let mut summary = String::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(ProviderEvent::TextDelta(text)) => summary.push_str(&text),
+                Ok(_) => {}
+                Err(error) => return Err(EngineError::Compaction(error.to_string())),
+            }
+        }
+        let summary = summary.trim();
+        Ok(if summary.is_empty() {
+            "(empty summary)".to_string()
+        } else {
+            summary.to_string()
+        })
+    }
+
+    fn permission_rule(&self, risk: Risk, resource: &str) -> Option<PermissionEffect> {
+        let action = match risk {
+            Risk::Read => "read",
+            Risk::Write => "edit",
+            Risk::Execute => "shell",
+        };
+        self.config
+            .config
+            .permission_rules
+            .iter()
+            .filter(|rule| rule.action == action && rule_matches(resource, &rule.resource))
+            .last()
+            .map(|rule| rule.effect)
+    }
+
     async fn call_tool(
         &mut self,
         call: &ToolCall,
@@ -237,15 +408,34 @@ impl Engine {
         };
         let spec = tool.spec();
 
-        if ctx.mode == Mode::Plan && spec.risk == Risk::Write {
+        if ctx.mode == Mode::Spark && spec.risk == Risk::Write {
             return Ok(Some((
                 false,
-                format!("`{}` is not available in plan mode", spec.id),
+                format!("`{}` is not available in spark mode", spec.id),
                 None,
             )));
         }
 
-        if spec.risk != Risk::Read && !self.is_allowed(ctx.session_id, spec.id) {
+        let resource = tool_resource(call);
+        let ask = match self.permission_rule(spec.risk, &resource) {
+            Some(PermissionEffect::Deny) => {
+                return Ok(Some((
+                    false,
+                    "Denied by permission rules".to_string(),
+                    None,
+                )));
+            }
+            Some(PermissionEffect::Allow) => false,
+            Some(PermissionEffect::Ask) => true,
+            None => match (self.permission(ctx.session_id), spec.risk) {
+                (_, Risk::Read) => false,
+                (PermissionPreset::Blaze, _) => false,
+                (PermissionPreset::Forge, Risk::Write) => false,
+                _ => true,
+            },
+        };
+
+        if ask && !self.is_allowed(ctx.session_id, spec.id) {
             let request = ApprovalRequest {
                 approval_id: uuid::Uuid::new_v4().to_string(),
                 session_id: ctx.session_id.to_string(),
@@ -294,7 +484,12 @@ impl Engine {
             preview_before_write.and_then(|diff| {
                 let path = call.arguments["path"].as_str()?.to_string();
                 let (added, removed) = diff_counts(&diff);
-                Some(TurnEvent::FileChanged { path, diff, added, removed })
+                Some(TurnEvent::FileChanged {
+                    path,
+                    diff,
+                    added,
+                    removed,
+                })
             })
         } else {
             None
@@ -320,6 +515,7 @@ impl Engine {
             return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
         }
 
+        let mut context_retry_used = false;
         for _ in 0..MAX_STEPS {
             if cancel.is_cancelled() {
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
@@ -330,13 +526,26 @@ impl Engine {
                 .tools
                 .specs()
                 .into_iter()
-                .filter(|spec| !(mode == Mode::Plan && spec.risk == Risk::Write))
+                .filter(|spec| !(mode == Mode::Spark && spec.risk == Risk::Write))
                 .map(|spec| ToolSchema {
                     name: spec.id.to_string(),
                     description: spec.description.to_string(),
                     parameters: spec.parameters,
                 })
                 .collect();
+            let window = self.config.config.context_window(&self.model) as usize;
+            let trigger_percent = self.config.config.compaction.trigger_percent as usize;
+            if self.config.config.compaction.auto
+                && trigger_percent > 0
+                && estimate_tokens(&session.messages) as usize * 100 >= window * trigger_percent
+            {
+                let info = self.compact_session_data(session).await?;
+                let _ = events.send(TurnEvent::ContextCompacted {
+                    summary: info.summary,
+                    tokens_before: info.tokens_before,
+                    tokens_after: info.tokens_after,
+                });
+            }
             let request = ProviderRequest {
                 model: self.model.clone(),
                 messages: session.messages.clone(),
@@ -346,6 +555,7 @@ impl Engine {
             let mut assistant_text = String::new();
             let mut tool_calls: Vec<ToolCall> = Vec::new();
             let mut provider_failed = false;
+            let mut provider_error = String::new();
             let mut cancelled = false;
 
             loop {
@@ -370,7 +580,8 @@ impl Engine {
                                 tool_calls.push(ToolCall { id, name, arguments });
                             }
                             Some(Ok(ProviderEvent::Finished { .. })) => break,
-                            Some(Err(_)) => {
+                            Some(Err(error)) => {
+                                provider_error = error.to_string();
                                 provider_failed = true;
                                 break;
                             }
@@ -389,6 +600,20 @@ impl Engine {
             }
 
             if provider_failed {
+                let lower = provider_error.to_ascii_lowercase();
+                let context_error = ["context", "too long", "maximum", "length", "token limit"]
+                    .iter()
+                    .any(|needle| lower.contains(needle));
+                if !context_retry_used && context_error {
+                    context_retry_used = true;
+                    let info = self.compact_session_data(session).await?;
+                    let _ = events.send(TurnEvent::ContextCompacted {
+                        summary: info.summary,
+                        tokens_before: info.tokens_before,
+                        tokens_after: info.tokens_after,
+                    });
+                    continue;
+                }
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Error, events);
             }
 
@@ -446,4 +671,65 @@ fn diff_counts(diff: &str) -> (u32, u32) {
         }
     }
     (added, removed)
+}
+
+fn message_tokens(message: &Message) -> u32 {
+    let mut chars = message.content.chars().count();
+    for call in &message.tool_calls {
+        chars += call.name.chars().count() + call.arguments.to_string().chars().count();
+    }
+    (chars / 4).max(1) as u32
+}
+
+fn estimate_tokens(messages: &[Message]) -> u32 {
+    messages.iter().map(message_tokens).sum()
+}
+
+fn tool_resource(call: &ToolCall) -> String {
+    if let Some(path) = call.arguments.get("path").and_then(|value| value.as_str()) {
+        return path.to_string();
+    }
+    if let Some(command) = call
+        .arguments
+        .get("command")
+        .and_then(|value| value.as_str())
+    {
+        return command.to_string();
+    }
+    call.arguments.to_string()
+}
+
+fn rule_matches(resource: &str, pattern: &str) -> bool {
+    if pattern.contains('*') || pattern.contains('?') {
+        glob_match(resource, pattern)
+    } else {
+        resource == pattern || (!pattern.is_empty() && resource.starts_with(pattern))
+    }
+}
+
+fn glob_match(text: &str, pattern: &str) -> bool {
+    let text: Vec<char> = text.chars().collect();
+    let pattern: Vec<char> = pattern.chars().collect();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star, mut mark) = (None, 0usize);
+    while ti < text.len() {
+        if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == text[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < pattern.len() && pattern[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(star_pos) = star {
+            pi = star_pos + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < pattern.len() && pattern[pi] == '*' {
+        pi += 1;
+    }
+    pi == pattern.len()
 }

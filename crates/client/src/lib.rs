@@ -186,9 +186,19 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(".apatracode")
 }
 
-/// Builds the engine from `config.jsonc` and credentials, with
-/// `APATRACODE_*` environment variables taking precedence.
-pub fn engine_from_env() -> Result<Engine, ClientError> {
+fn build_registry() -> Arc<Registry> {
+    let registry = Registry::new();
+    registry.register(Arc::new(ReadFile));
+    registry.register(Arc::new(WriteFile));
+    registry.register(Arc::new(EditFile));
+    registry.register(Arc::new(RunCommand));
+    registry.register(Arc::new(ListFiles));
+    registry.register(Arc::new(Grep));
+    Arc::new(registry)
+}
+
+fn load_model() -> Result<(apatracode_config::Loaded, apatracode_config::ResolvedModel), ClientError>
+{
     let dir = data_dir();
     let loaded =
         apatracode_config::load(&dir).map_err(|error| ClientError::Config(error.to_string()))?;
@@ -198,15 +208,42 @@ pub fn engine_from_env() -> Result<Engine, ClientError> {
                 "no model configured (set APATRACODE_MODEL or defaultModel in config.jsonc)".into(),
             )
         })?;
+    Ok((loaded, resolved))
+}
+
+/// Builds the engine from `config.jsonc` and credentials, connects configured
+/// MCP servers, and applies `APATRACODE_*` environment overrides.
+pub async fn engine_from_config() -> Result<Engine, ClientError> {
+    let (loaded, resolved) = load_model()?;
     let model = resolved.model.clone();
+    let dir = data_dir();
     let store = SessionStore::new(dir.join("sessions"));
+    let registry = build_registry();
+    let mcp = Arc::new(apatracode_mcp::McpManager::new(registry.clone()));
+    mcp.connect_servers(&loaded.config.mcp.servers).await;
     let provider: Arc<dyn Provider> = apatracode_providers::from_resolved(&resolved);
-    let mut registry = Registry::new();
-    registry.register(Arc::new(ReadFile));
-    registry.register(Arc::new(WriteFile));
-    registry.register(Arc::new(EditFile));
-    registry.register(Arc::new(RunCommand));
-    registry.register(Arc::new(ListFiles));
-    registry.register(Arc::new(Grep));
-    Ok(Engine::new(provider, Arc::new(registry), store, model))
+    let state = apatracode_core::ConfigState {
+        config: loaded.config,
+        credentials: loaded.credentials,
+        config_path: loaded.config_path,
+    };
+    Ok(Engine::new(provider, registry, store, model)
+        .with_config(state)
+        .with_mcp(mcp))
+}
+
+/// Synchronous variant kept for callers that do not connect MCP servers.
+pub fn engine_from_env() -> Result<Engine, ClientError> {
+    let (loaded, resolved) = load_model()?;
+    let model = resolved.model.clone();
+    let dir = data_dir();
+    let store = SessionStore::new(dir.join("sessions"));
+    let registry = build_registry();
+    let provider: Arc<dyn Provider> = apatracode_providers::from_resolved(&resolved);
+    let state = apatracode_core::ConfigState {
+        config: loaded.config,
+        credentials: loaded.credentials,
+        config_path: loaded.config_path,
+    };
+    Ok(Engine::new(provider, registry, store, model).with_config(state))
 }

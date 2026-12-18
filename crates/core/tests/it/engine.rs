@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use apatracode_core::{Approver, Engine, MAX_STEPS, Mode};
 use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
-use apatracode_providers::{Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream};
+use apatracode_providers::{
+    Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream,
+};
 use futures_util::stream::{self, StreamExt};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -40,7 +42,9 @@ async fn text_reply_streams_and_persists_messages() {
         events,
         vec![
             TurnEvent::TextDelta { text: "hi".into() },
-            TurnEvent::TurnFinished { reason: TurnEnd::Completed },
+            TurnEvent::TurnFinished {
+                reason: TurnEnd::Completed
+            },
         ]
     );
 
@@ -48,7 +52,10 @@ async fn text_reply_streams_and_persists_messages() {
     assert_eq!(loaded.messages.len(), 2);
     assert_eq!(loaded.messages[0].role, apatracode_providers::Role::User);
     assert_eq!(loaded.messages[0].content, "hello");
-    assert_eq!(loaded.messages[1].role, apatracode_providers::Role::Assistant);
+    assert_eq!(
+        loaded.messages[1].role,
+        apatracode_providers::Role::Assistant
+    );
     assert_eq!(loaded.messages[1].content, "hi");
 }
 
@@ -67,7 +74,12 @@ async fn tool_call_runs_read_file_and_feeds_the_result_back() {
         TurnEvent::ToolCall { call_id, tool, .. } if call_id == "c1" && tool == "read_file")));
     assert!(events.iter().any(|e| matches!(e,
         TurnEvent::ToolResult { call_id, ok: true, content } if call_id == "c1" && content.contains("file text"))));
-    assert_eq!(events.last(), Some(&TurnEvent::TurnFinished { reason: TurnEnd::Completed }));
+    assert_eq!(
+        events.last(),
+        Some(&TurnEvent::TurnFinished {
+            reason: TurnEnd::Completed
+        })
+    );
 
     let calls = provider.calls();
     assert_eq!(calls.len(), 2);
@@ -92,9 +104,17 @@ async fn unknown_tool_reports_failure_and_continues() {
     let session_id = engine.new_session(&cwd).unwrap();
 
     let events = run_turn_text(&mut engine, &session_id, "use nope").await;
-    assert!(events.iter().any(|e| matches!(e,
-        TurnEvent::ToolResult { ok: false, .. })));
-    assert_eq!(events.last(), Some(&TurnEvent::TurnFinished { reason: TurnEnd::Completed }));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::ToolResult { ok: false, .. }))
+    );
+    assert_eq!(
+        events.last(),
+        Some(&TurnEvent::TurnFinished {
+            reason: TurnEnd::Completed
+        })
+    );
 }
 
 #[tokio::test]
@@ -108,7 +128,12 @@ async fn step_cap_stops_an_endless_tool_loop() {
     let session_id = engine.new_session(&cwd).unwrap();
 
     let events = run_turn_text(&mut engine, &session_id, "loop").await;
-    assert_eq!(events.last(), Some(&TurnEvent::TurnFinished { reason: TurnEnd::Error }));
+    assert_eq!(
+        events.last(),
+        Some(&TurnEvent::TurnFinished {
+            reason: TurnEnd::Error
+        })
+    );
     assert_eq!(provider.calls().len(), MAX_STEPS);
 }
 
@@ -120,7 +145,12 @@ async fn provider_error_ends_the_turn_and_the_session_still_loads() {
     let session_id = engine.new_session(&cwd).unwrap();
 
     let events = run_turn_text(&mut engine, &session_id, "hello").await;
-    assert_eq!(events.last(), Some(&TurnEvent::TurnFinished { reason: TurnEnd::Error }));
+    assert_eq!(
+        events.last(),
+        Some(&TurnEvent::TurnFinished {
+            reason: TurnEnd::Error
+        })
+    );
     let loaded = store.load(&session_id).unwrap();
     assert_eq!(loaded.messages.len(), 1);
     assert_eq!(loaded.messages[0].content, "hello");
@@ -158,11 +188,20 @@ async fn cancel_stops_a_running_turn_and_keeps_partial_text() {
     while let Ok(event) = rx.try_recv() {
         events.push(event);
     }
-    assert_eq!(events.last(), Some(&TurnEvent::TurnFinished { reason: TurnEnd::Cancelled }));
+    assert_eq!(
+        events.last(),
+        Some(&TurnEvent::TurnFinished {
+            reason: TurnEnd::Cancelled
+        })
+    );
 
     let loaded = store.load(&session_id).unwrap();
     let last = loaded.messages.last().expect("assistant partial");
-    assert!(last.content.contains("part"), "partial text lost: {:?}", last.content);
+    assert!(
+        last.content.contains("part"),
+        "partial text lost: {:?}",
+        last.content
+    );
 }
 
 #[tokio::test]
@@ -179,7 +218,12 @@ async fn cancel_before_start_skips_the_provider() {
     let token = CancellationToken::new();
     token.cancel();
     let events = run_turn_with(&mut engine, &session_id, "hello", token).await;
-    assert_eq!(events, vec![TurnEvent::TurnFinished { reason: TurnEnd::Cancelled }]);
+    assert_eq!(
+        events,
+        vec![TurnEvent::TurnFinished {
+            reason: TurnEnd::Cancelled
+        }]
+    );
     assert_eq!(*provider.calls.lock().unwrap(), 0);
 }
 
@@ -220,22 +264,34 @@ async fn denied_write_reports_failure_and_leaves_the_file_untouched() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].tool, "write_file");
     assert!(!requests[0].summary.is_empty());
-    assert!(requests[0]
-        .diff
-        .as_deref()
-        .unwrap_or_default()
-        .contains("+hello"));
+    assert!(
+        requests[0]
+            .diff
+            .as_deref()
+            .unwrap_or_default()
+            .contains("+hello")
+    );
     assert_eq!(
         events.last(),
-        Some(&TurnEvent::TurnFinished { reason: TurnEnd::Completed })
+        Some(&TurnEvent::TurnFinished {
+            reason: TurnEnd::Completed
+        })
     );
 }
 
 #[tokio::test]
 async fn allow_once_asks_for_every_call() {
     let provider = Scripted::new(vec![
-        tool_reply("c1", "write_file", serde_json::json!({"path": "a.txt", "content": "one"})),
-        tool_reply("c2", "write_file", serde_json::json!({"path": "b.txt", "content": "two"})),
+        tool_reply(
+            "c1",
+            "write_file",
+            serde_json::json!({"path": "a.txt", "content": "one"}),
+        ),
+        tool_reply(
+            "c2",
+            "write_file",
+            serde_json::json!({"path": "b.txt", "content": "two"}),
+        ),
         text_reply("done"),
     ]);
     let approver = RecordingApprover::new(vec![
@@ -252,15 +308,25 @@ async fn allow_once_asks_for_every_call() {
     assert_eq!(std::fs::read_to_string(cwd.join("b.txt")).unwrap(), "two");
     assert_eq!(
         events.last(),
-        Some(&TurnEvent::TurnFinished { reason: TurnEnd::Completed })
+        Some(&TurnEvent::TurnFinished {
+            reason: TurnEnd::Completed
+        })
     );
 }
 
 #[tokio::test]
 async fn allow_session_stops_asking_for_the_same_tool() {
     let provider = Scripted::new(vec![
-        tool_reply("c1", "write_file", serde_json::json!({"path": "a.txt", "content": "one"})),
-        tool_reply("c2", "write_file", serde_json::json!({"path": "b.txt", "content": "two"})),
+        tool_reply(
+            "c1",
+            "write_file",
+            serde_json::json!({"path": "a.txt", "content": "one"}),
+        ),
+        tool_reply(
+            "c2",
+            "write_file",
+            serde_json::json!({"path": "b.txt", "content": "two"}),
+        ),
         text_reply("done"),
     ]);
     let approver = RecordingApprover::new(vec![ApprovalDecision::AllowSession]);
@@ -282,7 +348,11 @@ async fn plan_mode_hides_write_tools_and_keeps_shell_approval_gated() {
             "write_file",
             serde_json::json!({"path": "x.txt", "content": "no"}),
         ),
-        tool_reply("c2", "run_command", serde_json::json!({"command": "echo hi"})),
+        tool_reply(
+            "c2",
+            "run_command",
+            serde_json::json!({"command": "echo hi"}),
+        ),
         text_reply("planned"),
     ]);
     let approver = RecordingApprover::new(vec![ApprovalDecision::AllowOnce]);
@@ -290,18 +360,22 @@ async fn plan_mode_hides_write_tools_and_keeps_shell_approval_gated() {
         make_engine_approver(provider.clone(), "plan-mode", approver.clone());
     let cwd = cwd_with_file("plan-mode-cwd", "a.txt", "x");
     let session_id = engine.new_session(&cwd).unwrap();
-    engine.set_mode(&session_id, Mode::Plan).unwrap();
+    engine.set_mode(&session_id, Mode::Spark).unwrap();
 
     let events = run_turn_text(&mut engine, &session_id, "plan").await;
     let calls = provider.calls();
-    let names: Vec<&str> = calls[0].tools.iter().map(|tool| tool.name.as_str()).collect();
+    let names: Vec<&str> = calls[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
     assert!(names.contains(&"read_file"), "{names:?}");
     assert!(names.contains(&"run_command"), "{names:?}");
     assert!(!names.contains(&"write_file"), "{names:?}");
     assert!(!names.contains(&"edit_file"), "{names:?}");
     assert!(events.iter().any(|event| matches!(
         event,
-        TurnEvent::ToolResult { ok: false, content, .. } if content.contains("plan mode")
+        TurnEvent::ToolResult { ok: false, content, .. } if content.contains("spark mode")
     )));
     assert!(!cwd.join("x.txt").exists());
     let requests = approver.requests();
@@ -316,9 +390,10 @@ async fn cancel_while_waiting_for_approval_ends_the_turn() {
         "write_file",
         serde_json::json!({"path": "never.txt", "content": "x"}),
     )]);
-    let approver = Arc::new(HangingApprover { started: Arc::new(Notify::new()) });
-    let (mut engine, _store) =
-        make_engine_approver(provider, "approval-cancel", approver.clone());
+    let approver = Arc::new(HangingApprover {
+        started: Arc::new(Notify::new()),
+    });
+    let (mut engine, _store) = make_engine_approver(provider, "approval-cancel", approver.clone());
     let cwd = cwd_with_file("approval-cancel-cwd", "a.txt", "x");
     let session_id = engine.new_session(&cwd).unwrap();
 
@@ -344,7 +419,9 @@ async fn cancel_while_waiting_for_approval_ends_the_turn() {
     }
     assert_eq!(
         events.last(),
-        Some(&TurnEvent::TurnFinished { reason: TurnEnd::Cancelled })
+        Some(&TurnEvent::TurnFinished {
+            reason: TurnEnd::Cancelled
+        })
     );
     assert!(!cwd.join("never.txt").exists());
 }
@@ -364,11 +441,14 @@ async fn file_changed_event_follows_an_allowed_write_and_not_a_denied_one() {
     let cwd = cwd_with_file("file-changed-cwd", "a.txt", "x");
     let session_id = engine.new_session(&cwd).unwrap();
     let events = run_turn_text(&mut engine, &session_id, "write").await;
-    assert!(events.iter().any(|event| matches!(
-        event,
-        TurnEvent::FileChanged { path, diff, added: 1, removed: 0 }
-            if path == "new.txt" && diff.contains("+hello")
-    )), "{events:?}");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            TurnEvent::FileChanged { path, diff, added: 1, removed: 0 }
+                if path == "new.txt" && diff.contains("+hello")
+        )),
+        "{events:?}"
+    );
 
     let provider = Scripted::new(vec![
         tool_reply(
@@ -383,5 +463,9 @@ async fn file_changed_event_follows_an_allowed_write_and_not_a_denied_one() {
     let cwd = cwd_with_file("file-changed-deny-cwd", "a.txt", "x");
     let session_id = engine.new_session(&cwd).unwrap();
     let events = run_turn_text(&mut engine, &session_id, "write").await;
-    assert!(!events.iter().any(|event| matches!(event, TurnEvent::FileChanged { .. })));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::FileChanged { .. }))
+    );
 }

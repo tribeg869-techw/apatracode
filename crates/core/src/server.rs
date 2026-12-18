@@ -12,7 +12,9 @@ use tokio::sync::Mutex;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use crate::config_state::{list_models, test_provider};
 use crate::engine::{Approver, Engine, Mode};
+use apatracode_config::PermissionPreset;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -116,7 +118,8 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         }
         rpc::APPROVAL_RESPOND => {
             let approval_id = request.params["approval_id"].as_str().map(str::to_string);
-            let decision = serde_json::from_value::<ApprovalDecision>(request.params["decision"].clone()).ok();
+            let decision =
+                serde_json::from_value::<ApprovalDecision>(request.params["decision"].clone()).ok();
             let (Some(approval_id), Some(decision)) = (approval_id, decision) else {
                 write_line(
                     writer,
@@ -151,6 +154,16 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         rpc::SESSION_NEW
         | rpc::SESSION_RESUME
         | rpc::SESSION_SET_MODE
+        | rpc::SESSION_SET_PERMISSION
+        | rpc::SESSION_COMPACT
+        | rpc::CONFIG_GET
+        | rpc::CONFIG_SET
+        | rpc::PROVIDER_TEST
+        | rpc::PROVIDER_MODELS
+        | rpc::MCP_LIST
+        | rpc::MCP_SET_SERVER
+        | rpc::MCP_REMOVE_SERVER
+        | rpc::MCP_RECONNECT
         | rpc::SESSION_LATEST
         | rpc::SESSION_LIST
         | rpc::TOOL_CALL
@@ -165,7 +178,11 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         other => {
             write_line(
                 writer,
-                &Response::error(Some(request.id), -32601, format!("unknown method `{other}`")),
+                &Response::error(
+                    Some(request.id),
+                    -32601,
+                    format!("unknown method `{other}`"),
+                ),
             )
             .await?;
         }
@@ -183,12 +200,17 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
     match request.method.as_str() {
         rpc::SESSION_NEW => {
             let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
-                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`")).await;
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
+                    .await;
             };
             let result = engine.lock().await.new_session(Path::new(&cwd));
             match result {
                 Ok(session_id) => {
-                    write_line(writer, &Response::ok(id, json!({ "session_id": session_id }))).await?;
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "session_id": session_id })),
+                    )
+                    .await?;
                 }
                 Err(err) => {
                     write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
@@ -197,7 +219,11 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
         }
         rpc::SESSION_RESUME => {
             let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
-                return write_line(writer, &Response::error(Some(id), -32602, "missing `session_id`")).await;
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
             };
             let result = engine.lock().await.resume_session(&session_id);
             match result {
@@ -216,7 +242,8 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
         }
         rpc::SESSION_LATEST => {
             let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
-                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`")).await;
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
+                    .await;
             };
             match engine.lock().await.resume_latest(Path::new(&cwd)) {
                 Ok(Some(session)) => {
@@ -243,7 +270,11 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
             let (Some(session_id), Some(mode_value)) = (session_id, mode_value) else {
                 return write_line(
                     writer,
-                    &Response::error(Some(id), -32602, "session/set_mode needs `session_id` and `mode`"),
+                    &Response::error(
+                        Some(id),
+                        -32602,
+                        "session/set_mode needs `session_id` and `mode`",
+                    ),
                 )
                 .await;
             };
@@ -270,7 +301,11 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
             ) else {
                 return write_line(
                     writer,
-                    &Response::error(Some(id), -32602, "turn/start needs `session_id` and `prompt`"),
+                    &Response::error(
+                        Some(id),
+                        -32602,
+                        "turn/start needs `session_id` and `prompt`",
+                    ),
                 )
                 .await;
             };
@@ -330,7 +365,11 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 .await;
             };
             let arguments = request.params["arguments"].clone();
-            let arguments = if arguments.is_null() { json!({}) } else { arguments };
+            let arguments = if arguments.is_null() {
+                json!({})
+            } else {
+                arguments
+            };
             let result = engine
                 .lock()
                 .await
@@ -338,7 +377,11 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 .await;
             match result {
                 Ok(Ok(content)) => {
-                    write_line(writer, &Response::ok(id, json!({ "ok": true, "content": content }))).await?;
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "ok": true, "content": content })),
+                    )
+                    .await?;
                 }
                 Ok(Err(error)) => {
                     write_line(
@@ -352,9 +395,241 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 }
             }
         }
+        rpc::SESSION_SET_PERMISSION => {
+            let session_id = request.params["session_id"].as_str().map(str::to_string);
+            let preset_value = request.params["permission"].as_str();
+            let (Some(session_id), Some(preset_value)) = (session_id, preset_value) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id` or `permission`"),
+                )
+                .await;
+            };
+            let preset: PermissionPreset = match preset_value {
+                "guard" => PermissionPreset::Guard,
+                "forge" => PermissionPreset::Forge,
+                "blaze" => PermissionPreset::Blaze,
+                other => {
+                    return write_line(
+                        writer,
+                        &Response::error(Some(id), -32602, format!("unknown permission `{other}`")),
+                    )
+                    .await;
+                }
+            };
+            let result = engine.lock().await.set_permission(&session_id, preset);
+            match result {
+                Ok(()) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "permission": preset_value })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_COMPACT => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let result = engine.lock().await.compact(&session_id).await;
+            match result {
+                Ok(info) => {
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            id,
+                            json!({
+                                "summary": info.summary,
+                                "tokens_before": info.tokens_before,
+                                "tokens_after": info.tokens_after,
+                            }),
+                        ),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::CONFIG_GET => {
+            let state = engine.lock().await.config_state().sanitized();
+            write_line(writer, &Response::ok(id, state)).await?;
+        }
+        rpc::CONFIG_SET => {
+            let patch = request
+                .params
+                .get("config")
+                .unwrap_or(&request.params)
+                .clone();
+            let mut guard = engine.lock().await;
+            match guard.config_state_mut().apply_patch(&patch) {
+                Ok(()) => {
+                    let state = guard.config_state().sanitized();
+                    write_line(writer, &Response::ok(id, state)).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32602, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::PROVIDER_TEST => {
+            let provider_id = request.params["provider_id"]
+                .as_str()
+                .or_else(|| request.params["providerId"].as_str())
+                .map(str::to_string);
+            let model = request.params["model"].as_str().map(str::to_string);
+            let (Some(provider_id), Some(model)) = (provider_id, model) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `providerId` or `model`"),
+                )
+                .await;
+            };
+            let state = engine.lock().await.config_state().clone();
+            match test_provider(&state, &provider_id, &model).await {
+                Ok(models) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "ok": true, "models": models })),
+                    )
+                    .await?;
+                }
+                Err(error) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "ok": false, "error": error })),
+                    )
+                    .await?;
+                }
+            }
+        }
+        rpc::PROVIDER_MODELS => {
+            let provider_id = request.params["provider_id"]
+                .as_str()
+                .or_else(|| request.params["providerId"].as_str())
+                .map(str::to_string);
+            let Some(provider_id) = provider_id else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `providerId`"),
+                )
+                .await;
+            };
+            let state = engine.lock().await.config_state().clone();
+            match list_models(&state, &provider_id).await {
+                Ok(models) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "ok": true, "models": models })),
+                    )
+                    .await?;
+                }
+                Err(error) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "ok": false, "error": error })),
+                    )
+                    .await?;
+                }
+            }
+        }
+        rpc::MCP_LIST => {
+            let servers = engine.lock().await.mcp().list();
+            write_line(writer, &Response::ok(id, json!({ "servers": servers }))).await?;
+        }
+        rpc::MCP_SET_SERVER => {
+            let Some(name) = request.params["name"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `name`"))
+                    .await;
+            };
+            let Some(config_value) = request.params.get("config").cloned() else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `config`"),
+                )
+                .await;
+            };
+            let config: apatracode_config::McpServerConfig =
+                match serde_json::from_value(config_value) {
+                    Ok(config) => config,
+                    Err(err) => {
+                        return write_line(
+                            writer,
+                            &Response::error(Some(id), -32602, err.to_string()),
+                        )
+                        .await;
+                    }
+                };
+            let manager = {
+                let mut guard = engine.lock().await;
+                guard
+                    .config_state_mut()
+                    .config
+                    .mcp
+                    .servers
+                    .insert(name.clone(), config.clone());
+                if let Err(err) = guard.config_state().persist() {
+                    return write_line(writer, &Response::error(Some(id), -32000, err.to_string()))
+                        .await;
+                }
+                guard.mcp().clone()
+            };
+            manager.set_server(&name, config).await;
+            let status = manager
+                .list()
+                .into_iter()
+                .find(|status| status.name == name);
+            write_line(writer, &Response::ok(id, json!({ "server": status }))).await?;
+        }
+        rpc::MCP_REMOVE_SERVER => {
+            let Some(name) = request.params["name"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `name`"))
+                    .await;
+            };
+            let manager = {
+                let mut guard = engine.lock().await;
+                guard.config_state_mut().config.mcp.servers.remove(&name);
+                if let Err(err) = guard.config_state().persist() {
+                    return write_line(writer, &Response::error(Some(id), -32000, err.to_string()))
+                        .await;
+                }
+                guard.mcp().clone()
+            };
+            manager.remove_server(&name);
+            write_line(writer, &Response::ok(id, json!({}))).await?;
+        }
+        rpc::MCP_RECONNECT => {
+            let Some(name) = request.params["name"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `name`"))
+                    .await;
+            };
+            let manager = engine.lock().await.mcp().clone();
+            match manager.reconnect(&name).await {
+                Some(status) => {
+                    write_line(writer, &Response::ok(id, json!({ "server": status }))).await?;
+                }
+                None => {
+                    write_line(
+                        writer,
+                        &Response::error(Some(id), -32000, format!("unknown server `{name}`")),
+                    )
+                    .await?;
+                }
+            }
+        }
         rpc::SESSION_LIST => {
             let Some(cwd) = request.params["cwd"].as_str().map(str::to_string) else {
-                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`")).await;
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
+                    .await;
             };
             let sessions = engine.lock().await.list_sessions(Path::new(&cwd));
             let entries: Vec<Value> = sessions

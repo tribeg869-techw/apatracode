@@ -1,5 +1,7 @@
+mod compaction;
 mod engine;
 mod engine_helpers;
+mod permissions;
 mod server;
 
 use std::io::Write;
@@ -11,7 +13,10 @@ use apatracode_protocol::TurnEnd;
 use apatracode_providers::{Message, Role};
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!(
         "apatracode-core-{tag}-{}-{nanos}",
         std::process::id()
@@ -81,7 +86,10 @@ fn truncated_final_line_is_ignored() {
         )
         .unwrap();
     let path = store.dir().join(format!("{}.jsonl", session.id));
-    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
     file.write_all(b"{\"type\":\"mess").unwrap();
     let loaded = store.load(&session.id).unwrap();
     assert_eq!(loaded.messages, vec![Message::user("kept")]);

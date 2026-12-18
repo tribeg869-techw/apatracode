@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -55,10 +55,12 @@ pub fn resolve_in_cwd(cwd: &Path, path: &str) -> Result<PathBuf, ToolError> {
             "path `{path}` must be relative to the workspace"
         )));
     }
-    if candidate
-        .components()
-        .any(|component| matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
+    if candidate.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
         return Err(ToolError(format!("path `{path}` is outside the workspace")));
     }
     Ok(cwd.join(candidate))
@@ -76,16 +78,12 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    async fn execute(
-        &self,
-        args: serde_json::Value,
-        cwd: &Path,
-    ) -> Result<ToolOutput, ToolError>;
+    async fn execute(&self, args: serde_json::Value, cwd: &Path) -> Result<ToolOutput, ToolError>;
 }
 
 #[derive(Default)]
 pub struct Registry {
-    tools: HashMap<&'static str, Arc<dyn Tool>>,
+    tools: Mutex<HashMap<&'static str, Arc<dyn Tool>>>,
 }
 
 impl Registry {
@@ -93,16 +91,31 @@ impl Registry {
         Self::default()
     }
 
-    pub fn register(&mut self, tool: Arc<dyn Tool>) {
-        self.tools.insert(tool.spec().id, tool);
+    pub fn register(&self, tool: Arc<dyn Tool>) {
+        self.tools
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(tool.spec().id, tool);
+    }
+
+    pub fn unregister(&self, id: &str) {
+        self.tools
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id);
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.get(id).cloned()
+        self.tools
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(id)
+            .cloned()
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
-        let mut specs: Vec<ToolSpec> = self.tools.values().map(|tool| tool.spec()).collect();
+        let tools = self.tools.lock().unwrap_or_else(|error| error.into_inner());
+        let mut specs: Vec<ToolSpec> = tools.values().map(|tool| tool.spec()).collect();
         specs.sort_by_key(|spec| spec.id);
         specs
     }

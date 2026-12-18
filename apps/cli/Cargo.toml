@@ -17,6 +17,8 @@ path = "src/main.rs"
 
 [dependencies]
 apatracode-client = { path = "../../crates/client" }
+apatracode-config = { path = "../../crates/config" }
+apatracode-i18n = { path = "../../crates/i18n" }
 apatracode-core = { path = "../../crates/core" }
 apatracode-protocol = { path = "../../crates/protocol" }
 crossterm = "0.28"

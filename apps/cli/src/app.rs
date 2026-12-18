@@ -20,6 +20,14 @@ pub struct App {
     pub input: String,
     pub pending_approval: Option<ApprovalRequest>,
     pub mode: String,
+    pub permission: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CliCommand {
+    None,
+    Compact,
+    Turn(String),
 }
 
 impl Default for App {
@@ -30,7 +38,8 @@ impl Default for App {
             transcript: Vec::new(),
             input: String::new(),
             pending_approval: None,
-            mode: "build".to_string(),
+            mode: "inferno".to_string(),
+            permission: "forge".to_string(),
         }
     }
 }
@@ -50,9 +59,22 @@ impl App {
                 self.transcript.push(Block::ToolCall { tool: tool.clone() });
             }
             TurnEvent::ToolResult { ok, content, .. } => {
-                self.transcript.push(Block::ToolResult { ok: *ok, content: content.clone() });
+                self.transcript.push(Block::ToolResult {
+                    ok: *ok,
+                    content: content.clone(),
+                });
             }
             TurnEvent::FileChanged { .. } => {}
+            TurnEvent::ContextCompacted {
+                summary,
+                tokens_before,
+                tokens_after,
+            } => {
+                self.transcript.push(Block::Notice(format!(
+                    "{}: {tokens_before} → {tokens_after} tokens — {summary}",
+                    apatracode_i18n::t("Context compacted")
+                )));
+            }
             TurnEvent::TurnFinished { reason } => {
                 self.running = false;
                 self.turn_id = None;
@@ -63,6 +85,36 @@ impl App {
                 };
                 self.transcript.push(Block::Notice(label.to_string()));
             }
+        }
+    }
+
+    pub fn cycle_permission(&mut self) -> String {
+        let next = match self.permission.as_str() {
+            "guard" => "forge",
+            "forge" => "blaze",
+            _ => "guard",
+        };
+        self.permission = next.to_string();
+        next.to_string()
+    }
+
+    pub fn set_permission(&mut self, preset: &str) {
+        if matches!(preset, "guard" | "forge" | "blaze") {
+            self.permission = preset.to_string();
+        }
+    }
+
+    /// Splits a submitted input line into a typed command.
+    pub fn command(&mut self) -> CliCommand {
+        let text = self.input.trim().to_string();
+        if text.is_empty() {
+            return CliCommand::None;
+        }
+        self.input.clear();
+        if text == "/compact" {
+            CliCommand::Compact
+        } else {
+            CliCommand::Turn(text)
         }
     }
 
@@ -107,5 +159,45 @@ impl App {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_cycles_guard_forge_blaze() {
+        let mut app = App::new();
+        assert_eq!(app.permission, "forge");
+        assert_eq!(app.cycle_permission(), "blaze");
+        assert_eq!(app.cycle_permission(), "guard");
+        assert_eq!(app.cycle_permission(), "forge");
+        app.set_permission("blaze");
+        assert_eq!(app.permission, "blaze");
+    }
+
+    #[test]
+    fn slash_compact_is_a_command_not_a_prompt() {
+        let mut app = App::new();
+        app.input = "  /compact ".into();
+        assert_eq!(app.command(), CliCommand::Compact);
+        assert!(app.input.is_empty());
+        app.input = "hello".into();
+        assert_eq!(app.command(), CliCommand::Turn("hello".into()));
+        assert_eq!(app.command(), CliCommand::None);
+    }
+
+    #[test]
+    fn context_compacted_event_becomes_a_notice() {
+        let mut app = App::new();
+        app.apply(&TurnEvent::ContextCompacted {
+            summary: "short".into(),
+            tokens_before: 100,
+            tokens_after: 20,
+        });
+        assert!(
+            matches!(&app.transcript[0], Block::Notice(text) if text.contains("100 → 20") && text.contains("short"))
+        );
     }
 }
