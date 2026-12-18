@@ -2961,6 +2961,7 @@ impl ApatraApp {
                 rpc::CONFIG_SET,
                 self.settings.request_log_patch(),
             );
+            self.request(RespKind::Logs, rpc::LOG_GET, json!({}));
         }
         if clear_log {
             self.request(RespKind::LogsCleared, rpc::LOG_CLEAR, json!({}));
