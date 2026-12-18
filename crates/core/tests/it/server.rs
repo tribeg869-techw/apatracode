@@ -991,8 +991,10 @@ async fn skills_list_and_get_rpc() {
         "---\nname: demo\ndescription: Demo skill\ntopic: Rust\n---\nUse demo rules.",
     )
     .unwrap();
-    let mut state = apatracode_core::ConfigState::default();
-    state.config_path = dir.join("config.jsonc");
+    let state = apatracode_core::ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
     let store = SessionStore::new(dir.join("sessions"));
     let engine = Engine::new(
         Scripted::new(vec![]),
