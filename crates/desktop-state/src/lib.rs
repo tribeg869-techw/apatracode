@@ -1524,10 +1524,9 @@ impl SettingsState {
                     }
                 }
             }
-        } else if let Some(level) = level {
-            models.push(json!({"id": model, "thinking": level}));
         } else {
-            return None;
+            let level = level?;
+            models.push(json!({"id": model, "thinking": level}));
         }
         if !provider.contains_key("name") {
             provider.insert("name".into(), Value::String(row.name.clone()));
