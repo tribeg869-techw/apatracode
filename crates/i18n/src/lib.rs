@@ -266,6 +266,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Model IDs (comma separated)", "ID model (pisahkan koma)"),
     ("Make default", "Jadikan bawaan"),
     ("No models configured", "Belum ada model dikonfigurasi"),
+    ("All projects", "Semua proyek"),
+    ("Finished", "Selesai"),
+    (
+        "Models (id or id=contextWindow)",
+        "Model (id atau id=konteks)",
+    ),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

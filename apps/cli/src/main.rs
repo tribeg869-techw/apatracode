@@ -534,6 +534,7 @@ async fn tui_loop(
                                 Ok(result) => {
                                     let was_empty = app.transcript.is_empty();
                                     app.running = true;
+                                    app.turn_started = Some(Instant::now());
                                     app.turn_id = result["turn_id"].as_str().map(str::to_string);
                                     app.transcript.push(Block::User(prompt));
                                     if was_empty {
@@ -821,7 +822,11 @@ fn draw_statusline(
 ) {
     let (bar, pct) = context_stats(app);
     let activity = if app.running {
-        format!("{} {}", spinner(state.tick), t("running"))
+        let elapsed = app
+            .turn_started
+            .map(|started| format!(" {:.0}s", started.elapsed().as_secs_f32()))
+            .unwrap_or_default();
+        format!("{} {}{elapsed}", spinner(state.tick), t("running"))
     } else {
         t("idle")
     };

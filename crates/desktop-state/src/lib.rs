@@ -18,6 +18,7 @@ pub struct SidebarState {
     pub sessions: Vec<SessionEntry>,
     pub active_id: Option<String>,
     pub filter: String,
+    pub project_filter: Option<String>,
 }
 
 impl SidebarState {
@@ -48,11 +49,41 @@ impl SidebarState {
         self.sessions
             .iter()
             .filter(|session| {
+                self.project_filter
+                    .as_deref()
+                    .is_none_or(|project| session.cwd == project)
+            })
+            .filter(|session| {
                 needle.is_empty()
                     || session.preview.to_lowercase().contains(&needle)
                     || session.cwd.to_lowercase().contains(&needle)
             })
             .collect()
+    }
+
+    /// Distinct project directories in first-seen order.
+    pub fn projects(&self) -> Vec<String> {
+        let mut projects = Vec::new();
+        for session in &self.sessions {
+            if !projects.contains(&session.cwd) {
+                projects.push(session.cwd.clone());
+            }
+        }
+        projects
+    }
+
+    /// Active group holds the selected session; the rest are finished.
+    pub fn groups(&self) -> (Vec<&SessionEntry>, Vec<&SessionEntry>) {
+        let mut active = Vec::new();
+        let mut finished = Vec::new();
+        for session in self.visible() {
+            if self.active_id.as_deref() == Some(session.id.as_str()) {
+                active.push(session);
+            } else {
+                finished.push(session);
+            }
+        }
+        (active, finished)
     }
 }
 
@@ -425,6 +456,7 @@ pub struct ProviderRow {
     pub base_url: String,
     pub has_key: bool,
     pub models: Vec<String>,
+    pub context_windows: Vec<(String, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -503,15 +535,19 @@ impl SettingsState {
         let mut providers = Vec::new();
         if let Some(map) = config["providers"].as_object() {
             for (id, value) in map {
-                let models = value["models"]
-                    .as_array()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|model| model["id"].as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let mut models = Vec::new();
+                let mut context_windows = Vec::new();
+                if let Some(items) = value["models"].as_array() {
+                    for model in items {
+                        let Some(model_id) = model["id"].as_str() else {
+                            continue;
+                        };
+                        models.push(model_id.to_string());
+                        if let Some(tokens) = model["contextWindow"].as_u64() {
+                            context_windows.push((model_id.to_string(), tokens as u32));
+                        }
+                    }
+                }
                 providers.push(ProviderRow {
                     id: id.clone(),
                     name: value["name"].as_str().unwrap_or(id).to_string(),
@@ -519,6 +555,7 @@ impl SettingsState {
                     base_url: value["baseUrl"].as_str().unwrap_or_default().to_string(),
                     has_key: config["hasKey"][id].as_bool().unwrap_or(false),
                     models,
+                    context_windows,
                 });
             }
         }
@@ -619,7 +656,22 @@ impl SettingsState {
                 service: row.service.clone(),
                 base_url: row.base_url.clone(),
                 api_key: String::new(),
-                models: row.models.join(", "),
+                models: row
+                    .models
+                    .iter()
+                    .map(|id| {
+                        match row
+                            .context_windows
+                            .iter()
+                            .find(|(model, _)| model == id)
+                            .map(|(_, tokens)| *tokens)
+                        {
+                            Some(tokens) => format!("{id}={tokens}"),
+                            None => id.clone(),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
             });
         }
     }
@@ -645,8 +697,14 @@ impl SettingsState {
             .models
             .split(',')
             .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(|id| json!({ "id": id }))
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| match entry.split_once('=') {
+                Some((id, window)) => match window.trim().parse::<u32>() {
+                    Ok(tokens) => json!({ "id": id.trim(), "contextWindow": tokens }),
+                    Err(_) => json!({ "id": id.trim() }),
+                },
+                None => json!({ "id": entry }),
+            })
             .collect();
         let mut value = json!({
             "name": name,

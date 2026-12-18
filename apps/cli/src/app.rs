@@ -1,6 +1,8 @@
 //! Pure UI state for the terminal client. No terminal types here so tests can
 //! drive it directly.
 
+use std::time::Instant;
+
 use apatracode_protocol::{ApprovalDecision, ApprovalRequest, TurnEnd, TurnEvent};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +23,7 @@ pub struct App {
     pub pending_approval: Option<ApprovalRequest>,
     pub mode: String,
     pub permission: String,
+    pub turn_started: Option<Instant>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +43,7 @@ impl Default for App {
             pending_approval: None,
             mode: "inferno".to_string(),
             permission: "forge".to_string(),
+            turn_started: None,
         }
     }
 }
@@ -78,6 +82,7 @@ impl App {
             TurnEvent::TurnFinished { reason } => {
                 self.running = false;
                 self.turn_id = None;
+                self.turn_started = None;
                 let label = match reason {
                     TurnEnd::Completed => "Turn finished: Completed",
                     TurnEnd::Cancelled => "Turn finished: Cancelled",

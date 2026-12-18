@@ -84,8 +84,9 @@ apatra --version
 Keys: Enter sends · Esc cancels the running turn · Tab toggles Spark/Inferno mode · Ctrl+P cycles
 Guard/Forge/Blaze · `/compact` compacts the context on demand · `y`/`a`/`n` answer an approval
 (allow once / allow session / deny) · Ctrl+Q quits. The welcome screen shows the ASCII banner,
-tool groups and session info; the statusline shows the model, mode, an estimated context bar,
-activity, session id and the permission preset (Blaze in a warning colour). Motion: banner gradient, welcome
+tool groups (including MCP tools) and session info; the statusline shows the model, mode, an
+estimated context bar, activity with elapsed time while running, session id and the permission
+preset (Blaze in a warning colour). Motion: banner gradient, welcome
 coalesce, flashes on submit and tool events, pulsing borders, blinking cursor, spinner.
 
 ## Desktop app
@@ -97,8 +98,8 @@ apatra-desktop
 Three columns, all animated:
 
 - **Left sidebar** (edge handle in the middle of the left edge, `Ctrl+B`, resizable 200–420 px):
-  logo, New task (`Ctrl+N`), search (`Ctrl+K`), session list from the engine. Clicking a session
-  resumes it.
+  logo, New task (`Ctrl+N`), search (`Ctrl+K`), project filter, then sessions grouped into
+  **Active** (selected) and **Finished**. Clicking a session resumes it.
 - **Centre**: welcome logo with a breathing glow, or the timeline (user bubbles right, assistant
   cards with step count/elapsed time and a `N changed files` link, tool cards, notices). Below it
   the composer: rounded card with placeholder `Ask for follow-up changes…`, paperclip attach
@@ -108,12 +109,13 @@ Three columns, all animated:
   the cwd) and a git branch chip when inside a repo. Enter sends, Shift+Enter newlines,
   Esc stops.
 - **Right side panel** (edge handle in the middle of the right edge, `Ctrl+Shift+B`, resizable
-  280–560 px), five tabs: **Changes** (per-file diffs with `+a -r`), **Terminal** (run_command
+  280–560 px), five tabs (also `Ctrl+1`…`Ctrl+5`): **Changes** (per-file diffs with `+a -r`), **Terminal** (run_command
   history and output), **Files** (`list_files`, click a file to read it), **Context** (session,
   cwd, model, mode, estimated context and a `Compact now` button), **Find** (`grep`, click a hit to read around it).
 - Approval requests replace the composer with a pulsing diff card: `y`/`a`/`n` or the buttons.
 - Settings (`Ctrl+,`): **Models** (default model and test, provider cards with Make default, Test,
-  Edit, Remove, add provider with model IDs and API key), **MCP** (server status, reconnect, edit,
+  Edit, Remove, add provider with ID, name, service, base URL, API key and models; per-model
+  context windows use `id=contextWindow`, e.g. `gpt-5=200000`), **MCP** (server status, reconnect, edit,
   remove, add local/remote server, disabled flag, headers/environment) and **General**
   (Guard/Forge/Blaze, English/Indonesian, compaction auto/trigger/keep with Save and Compact now,
   palette swatches, Reduce motion, read-only Environment).

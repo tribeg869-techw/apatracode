@@ -361,3 +361,74 @@ fn settings_provider_models_default_remove_test_and_compaction() {
     assert_eq!(patch["compaction"]["triggerPercent"], 70);
     assert_eq!(patch["compaction"]["keepTokens"], 9000);
 }
+
+#[test]
+fn sidebar_groups_active_and_finished_and_filters_projects() {
+    let mut sidebar = SidebarState::default();
+    sidebar.apply_sessions(&json!({
+        "sessions": [
+            {"session_id": "a", "cwd": "/one", "updated_at": 3, "preview": "alpha"},
+            {"session_id": "b", "cwd": "/two", "updated_at": 2, "preview": "beta"},
+            {"session_id": "c", "cwd": "/one", "updated_at": 1, "preview": "gamma"}
+        ]
+    }));
+    sidebar.set_active(Some("a".into()));
+    let (active, finished) = sidebar.groups();
+    assert_eq!(
+        active.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["a"]
+    );
+    assert_eq!(
+        finished.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["b", "c"]
+    );
+    assert_eq!(sidebar.projects(), vec!["/one", "/two"]);
+    sidebar.project_filter = Some("/one".into());
+    let (active, finished) = sidebar.groups();
+    assert_eq!(
+        active.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["a"]
+    );
+    assert_eq!(
+        finished.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["c"]
+    );
+    sidebar.filter = "gam".into();
+    assert_eq!(sidebar.visible().len(), 1);
+}
+
+#[test]
+fn settings_edit_provider_preserves_model_context_windows() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "providers": {
+            "local": {
+                "name": "Local",
+                "service": "openai-compatible",
+                "baseUrl": "http://x",
+                "models": [
+                    {"id": "a", "contextWindow": 64000},
+                    {"id": "b"}
+                ]
+            }
+        },
+        "hasKey": {"local": false}
+    }));
+    assert_eq!(
+        settings.providers[0].context_windows,
+        vec![("a".to_string(), 64000)]
+    );
+    settings.edit_provider("local");
+    let form = settings.provider_form.as_ref().unwrap();
+    assert_eq!(form.models, "a=64000, b");
+    let patch = settings.save_provider_form().unwrap();
+    assert_eq!(
+        patch["providers"]["local"]["models"][0]["contextWindow"],
+        64000
+    );
+    assert!(
+        patch["providers"]["local"]["models"][1]
+            .get("contextWindow")
+            .is_none()
+    );
+}

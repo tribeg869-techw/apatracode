@@ -658,7 +658,7 @@ impl ApatraApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let (ctrl, shift, b, n, k, comma, p) = ctx.input(|i| {
+        let (ctrl, shift, b, n, k, comma, p, num1, num2, num3, num4, num5) = ctx.input(|i| {
             (
                 i.modifiers.ctrl,
                 i.modifiers.shift,
@@ -667,6 +667,11 @@ impl ApatraApp {
                 i.key_pressed(egui::Key::K),
                 i.key_pressed(egui::Key::Comma),
                 i.key_pressed(egui::Key::P),
+                i.key_pressed(egui::Key::Num1),
+                i.key_pressed(egui::Key::Num2),
+                i.key_pressed(egui::Key::Num3),
+                i.key_pressed(egui::Key::Num4),
+                i.key_pressed(egui::Key::Num5),
             )
         });
         if ctrl && shift && b {
@@ -682,6 +687,16 @@ impl ApatraApp {
             self.settings_open = true;
         } else if ctrl && p {
             self.cycle_permission();
+        } else if ctrl && num1 {
+            self.side_tab = RightTab::Changes;
+        } else if ctrl && num2 {
+            self.side_tab = RightTab::Terminal;
+        } else if ctrl && num3 {
+            self.side_tab = RightTab::Files;
+        } else if ctrl && num4 {
+            self.side_tab = RightTab::Context;
+        } else if ctrl && num5 {
+            self.side_tab = RightTab::Find;
         }
         if self.approval.pending.is_some() {
             let choice = ctx.input(|i| {
@@ -825,28 +840,61 @@ impl ApatraApp {
                     self.search_focus = false;
                 }
                 ui.add_space(6.0);
-                ui.label(theme::text(
-                    format!("{}  ·  {}", tr("Active"), self.sidebar.visible().len()),
-                    12.0,
-                    TEXT_SECONDARY,
-                ));
+                let projects = self.sidebar.projects();
+                egui::ComboBox::from_id_salt("project_filter")
+                    .selected_text(
+                        self.sidebar
+                            .project_filter
+                            .clone()
+                            .unwrap_or_else(|| tr("All projects")),
+                    )
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.sidebar.project_filter,
+                            None,
+                            tr("All projects"),
+                        );
+                        for project in projects {
+                            ui.selectable_value(
+                                &mut self.sidebar.project_filter,
+                                Some(project.clone()),
+                                project,
+                            );
+                        }
+                    });
+                ui.add_space(6.0);
+                let active_entries: Vec<SessionEntry> =
+                    self.sidebar.groups().0.into_iter().cloned().collect();
+                let finished_entries: Vec<SessionEntry> =
+                    self.sidebar.groups().1.into_iter().cloned().collect();
                 egui::ScrollArea::vertical()
                     .id_salt("sessions")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let active = self.sidebar.active_id.clone();
-                        let entries: Vec<SessionEntry> =
-                            self.sidebar.visible().into_iter().cloned().collect();
-                        for entry in entries {
-                            let title = if entry.preview.is_empty() {
-                                entry.id.clone()
-                            } else {
-                                entry.preview.chars().take(28).collect::<String>()
-                            };
-                            let selected = active.as_deref() == Some(entry.id.as_str());
-                            let label = format!("{title}  ·  {}", age_label(entry.updated_at));
-                            if ui.selectable_label(selected, label).clicked() {
-                                self.resume_session(entry.id.clone());
+                        let active_id = self.sidebar.active_id.clone();
+                        for (label, entries) in
+                            [("Active", active_entries), ("Finished", finished_entries)]
+                        {
+                            if entries.is_empty() {
+                                continue;
+                            }
+                            ui.label(theme::text(
+                                format!("{}  ·  {}", tr(label), entries.len()),
+                                12.0,
+                                TEXT_SECONDARY,
+                            ));
+                            for entry in entries {
+                                let title = if entry.preview.is_empty() {
+                                    entry.id.clone()
+                                } else {
+                                    entry.preview.chars().take(28).collect::<String>()
+                                };
+                                let selected = active_id.as_deref() == Some(entry.id.as_str());
+                                let label = format!("{title}  ·  {}", age_label(entry.updated_at));
+                                if ui.selectable_label(selected, label).clicked() {
+                                    self.resume_session(entry.id.clone());
+                                }
                             }
                         }
                     });
@@ -1615,6 +1663,9 @@ impl ApatraApp {
                                 }
                             });
                             ui.label(theme::mono(row.base_url.clone(), 11.0, TEXT_SECONDARY));
+                            if !row.models.is_empty() {
+                                ui.label(theme::text(row.models.join(", "), 11.0, TEXT_SECONDARY));
+                            }
                             ui.horizontal(|ui| {
                                 if ui.button(tr("Make default")).clicked() {
                                     make_default = Some(row.id.clone());
@@ -1673,7 +1724,7 @@ impl ApatraApp {
                                     );
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label(tr("Model IDs (comma separated)"));
+                                    ui.label(tr("Models (id or id=contextWindow)"));
                                     ui.text_edit_singleline(&mut form.models);
                                 });
                                 ui.horizontal(|ui| {
