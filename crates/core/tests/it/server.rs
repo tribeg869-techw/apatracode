@@ -676,6 +676,7 @@ async fn config_get_hides_keys_and_config_set_persists() {
             "params": {
                 "defaultModel": "local:m1",
                 "permission": "guard",
+                "theme": "light",
                 "providers": {
                     "local": {
                         "name": "Local",
@@ -701,6 +702,7 @@ async fn config_get_hides_keys_and_config_set_persists() {
     let loaded = apatracode_config::load(&dir).unwrap();
     assert_eq!(loaded.config.default_model.as_deref(), Some("local:m1"));
     assert_eq!(loaded.config.permission, PermissionPreset::Guard);
+    assert_eq!(loaded.config.theme, apatracode_config::Theme::Light);
     assert_eq!(loaded.credentials.keys["local"], "sk-secret");
 }
 

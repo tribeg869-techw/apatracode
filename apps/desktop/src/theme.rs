@@ -7,26 +7,102 @@ use egui::{
     Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals,
 };
 
-pub const BG_BASE: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x10);
-pub const BG_SURFACE: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1F);
-pub const BG_RAISED: Color32 = Color32::from_rgb(0x25, 0x25, 0x30);
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xE8, 0xE4, 0xDF);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x8A, 0x86, 0x90);
-pub const ACCENT: Color32 = Color32::from_rgb(0xE8, 0x77, 0x22);
-pub const ACCENT2: Color32 = Color32::from_rgb(0xC9, 0xA8, 0x4C);
-pub const SUCCESS: Color32 = Color32::from_rgb(0x3D, 0xBF, 0x72);
-pub const WARNING: Color32 = Color32::from_rgb(0xE5, 0xB2, 0x45);
-pub const ERROR: Color32 = Color32::from_rgb(0xE0, 0x45, 0x45);
-pub const INFO: Color32 = Color32::from_rgb(0x4A, 0x90, 0xD9);
-pub const THINKING: Color32 = Color32::from_rgb(0x9B, 0x72, 0xCF);
+use std::sync::atomic::{AtomicU8, Ordering};
 
 pub const LETTER_SPACING: f32 = -0.25;
 const SPLINE_REGULAR: &str = "spline-regular";
 const SPLINE_MEDIUM: &str = "spline-medium";
 const SPLINE_BOLD: &str = "spline-bold";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Dark,
+    Light,
+}
+
+static MODE: AtomicU8 = AtomicU8::new(0);
+
+pub fn mode() -> Mode {
+    if MODE.load(Ordering::Relaxed) == 1 {
+        Mode::Light
+    } else {
+        Mode::Dark
+    }
+}
+
+pub fn set_mode(mode: Mode) {
+    MODE.store(
+        match mode {
+            Mode::Dark => 0,
+            Mode::Light => 1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+fn pick(dark: [u8; 3], light: [u8; 3]) -> Color32 {
+    let [r, g, b] = match mode() {
+        Mode::Dark => dark,
+        Mode::Light => light,
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+pub fn bg_base() -> Color32 {
+    pick([0x0E, 0x0E, 0x10], [0xF7, 0xF4, 0xEE])
+}
+
+pub fn bg_surface() -> Color32 {
+    pick([0x1A, 0x1A, 0x1F], [0xFF, 0xFF, 0xFF])
+}
+
+pub fn bg_raised() -> Color32 {
+    pick([0x25, 0x25, 0x30], [0xE9, 0xE2, 0xD7])
+}
+
+pub fn hover_bg() -> Color32 {
+    pick([0x2E, 0x2E, 0x3A], [0xDD, 0xD5, 0xC9])
+}
+
+pub fn text_primary() -> Color32 {
+    pick([0xE8, 0xE4, 0xDF], [0x1C, 0x1C, 0x22])
+}
+
+pub fn text_secondary() -> Color32 {
+    pick([0x8A, 0x86, 0x90], [0x62, 0x5D, 0x66])
+}
+
+pub fn accent() -> Color32 {
+    pick([0xE8, 0x77, 0x22], [0xC8, 0x5F, 0x12])
+}
+
+pub fn accent2() -> Color32 {
+    pick([0xC9, 0xA8, 0x4C], [0x9A, 0x7A, 0x1F])
+}
+
+pub fn success() -> Color32 {
+    pick([0x3D, 0xBF, 0x72], [0x1F, 0x8F, 0x50])
+}
+
+pub fn warning() -> Color32 {
+    pick([0xE5, 0xB2, 0x45], [0xA6, 0x70, 0x0A])
+}
+
+pub fn error() -> Color32 {
+    pick([0xE0, 0x45, 0x45], [0xC5, 0x30, 0x30])
+}
+
+pub fn info() -> Color32 {
+    pick([0x4A, 0x90, 0xD9], [0x2B, 0x6C, 0xB0])
+}
+
+pub fn thinking() -> Color32 {
+    pick([0x9B, 0x72, 0xCF], [0x6B, 0x46, 0xC1])
+}
+
 pub fn accent_soft() -> Color32 {
-    Color32::from_rgba_unmultiplied(0xE8, 0x77, 0x22, 70)
+    let color = accent();
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70)
 }
 
 pub fn bold_family() -> FontFamily {
@@ -90,10 +166,9 @@ pub fn install(ctx: &Context) {
     ctx.set_fonts(fonts);
 
     ctx.all_styles_mut(|style| {
-        style.text_styles.insert(
-            TextStyle::Body,
-            FontId::new(13.0, FontFamily::Proportional),
-        );
+        style
+            .text_styles
+            .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
         style.text_styles.insert(
             TextStyle::Button,
             FontId::new(13.0, FontFamily::Proportional),
@@ -111,48 +186,51 @@ pub fn install(ctx: &Context) {
         );
     });
 
-    let mut visuals = Visuals::dark();
-    visuals.panel_fill = BG_BASE;
-    visuals.window_fill = BG_SURFACE;
-    visuals.extreme_bg_color = BG_BASE;
-    visuals.faint_bg_color = BG_SURFACE;
-    visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.hyperlink_color = INFO;
-    visuals.window_stroke = Stroke::new(1.0, BG_RAISED);
+    apply_visuals(ctx);
+}
+
+/// Applies the active theme's egui visuals (called at startup and when the theme changes).
+pub fn apply_visuals(ctx: &Context) {
+    let mut visuals = match mode() {
+        Mode::Dark => Visuals::dark(),
+        Mode::Light => Visuals::light(),
+    };
+    visuals.panel_fill = bg_base();
+    visuals.window_fill = bg_surface();
+    visuals.extreme_bg_color = bg_base();
+    visuals.faint_bg_color = bg_surface();
+    visuals.override_text_color = Some(text_primary());
+    visuals.hyperlink_color = info();
+    visuals.window_stroke = Stroke::new(1.0, bg_raised());
     visuals.selection.bg_fill = accent_soft();
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.selection.stroke = Stroke::new(1.0, accent());
 
-    visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BG_RAISED);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_SECONDARY);
+    visuals.widgets.noninteractive.bg_fill = bg_surface();
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, bg_raised());
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, text_secondary());
 
-    visuals.widgets.inactive.bg_fill = BG_RAISED;
-    visuals.widgets.inactive.weak_bg_fill = BG_RAISED;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BG_RAISED);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = bg_raised();
+    visuals.widgets.inactive.weak_bg_fill = bg_raised();
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, bg_raised());
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, text_primary());
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(8);
 
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x2E, 0x2E, 0x3A);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2E, 0x2E, 0x3A);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_fill = hover_bg();
+    visuals.widgets.hovered.weak_bg_fill = hover_bg();
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, accent());
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, text_primary());
     visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(8);
 
     visuals.widgets.active.bg_fill = accent_soft();
     visuals.widgets.active.weak_bg_fill = accent_soft();
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent());
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, text_primary());
     visuals.widgets.active.corner_radius = egui::CornerRadius::same(8);
 
     ctx.set_visuals(visuals);
 }
 
-pub fn job(
-    text: impl Into<String>,
-    size: f32,
-    color: Color32,
-    family: FontFamily,
-) -> LayoutJob {
+pub fn job(text: impl Into<String>, size: f32, color: Color32, family: FontFamily) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.append(
         &text.into(),

@@ -538,3 +538,15 @@ fn settings_provider_enabled_preserved_and_toggled() {
     assert_eq!(patch["providers"]["local"]["baseUrl"], "http://x");
     assert!(patch["providers"]["local"].get("apiKey").is_none());
 }
+
+#[test]
+fn settings_apply_config_reads_theme() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({"theme": "light"}));
+    assert_eq!(settings.theme, "light");
+    let empty = SettingsState::default();
+    assert_eq!(empty.theme, "");
+    let mut defaulted = SettingsState::default();
+    defaulted.apply_config(&json!({}));
+    assert_eq!(defaulted.theme, "dark");
+}

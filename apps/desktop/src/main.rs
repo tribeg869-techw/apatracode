@@ -16,8 +16,8 @@ use egui::{Color32, CornerRadius, Frame, Layout, Margin, Stroke};
 use serde_json::{Value, json};
 
 use theme::{
-    ACCENT, ACCENT2, BG_BASE, BG_RAISED, BG_SURFACE, ERROR, INFO, SUCCESS, TEXT_PRIMARY,
-    TEXT_SECONDARY, WARNING,
+    accent, accent2, bg_base, bg_raised, bg_surface, error, info, success, text_primary,
+    text_secondary, thinking, warning,
 };
 
 const WINDOW_TOKENS: f32 = 128_000.0;
@@ -156,6 +156,11 @@ struct ApatraApp {
 
 impl ApatraApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let loaded = apatracode_config::load(&apatracode_client::data_dir()).ok();
+        theme::set_mode(match loaded.as_ref().map(|loaded| loaded.config.theme) {
+            Some(apatracode_config::Theme::Light) => theme::Mode::Light,
+            _ => theme::Mode::Dark,
+        });
         theme::install(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
 
@@ -164,7 +169,6 @@ impl ApatraApp {
             .build()
             .expect("tokio runtime");
         let (tx, rx) = std::sync::mpsc::channel();
-        let loaded = apatracode_config::load(&apatracode_client::data_dir()).ok();
         if let Some(loaded) = &loaded {
             set_language(from_config_language(loaded.config.language));
         }
@@ -651,10 +655,10 @@ impl ApatraApp {
 
     fn pulse_color(&self) -> Color32 {
         if self.reduce_motion {
-            return ACCENT;
+            return accent();
         }
         let secs = self.started.elapsed().as_secs_f32();
-        theme::lerp_color(ACCENT, ACCENT2, theme::pulse(secs / 0.9))
+        theme::lerp_color(accent(), accent2(), theme::pulse(secs / 0.9))
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -723,7 +727,7 @@ impl ApatraApp {
             .exact_size(36.0)
             .frame(
                 Frame::new()
-                    .fill(BG_SURFACE)
+                    .fill(bg_surface())
                     .inner_margin(Margin::symmetric(8, 6)),
             )
             .show(root, |ui| {
@@ -732,7 +736,7 @@ impl ApatraApp {
                         egui::Image::new(egui::include_image!("../../../assets/logo.png"))
                             .fit_to_exact_size(egui::vec2(22.0, 22.0)),
                     );
-                    ui.label(theme::bold("Apatra", 14.0, TEXT_PRIMARY));
+                    ui.label(theme::bold("Apatra", 14.0, text_primary()));
                     ui.separator();
                     let title = self
                         .sidebar
@@ -745,7 +749,7 @@ impl ApatraApp {
                     ui.label(theme::text(
                         title.chars().take(60).collect::<String>(),
                         13.0,
-                        TEXT_SECONDARY,
+                        text_secondary(),
                     ));
 
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -781,7 +785,7 @@ impl ApatraApp {
                             ui.label(theme::text(
                                 format!("⚠ {}", tr("Blaze — all tools run without asking")),
                                 10.0,
-                                WARNING,
+                                warning(),
                             ));
                         }
                     });
@@ -800,7 +804,11 @@ impl ApatraApp {
             .default_size(260.0)
             .size_range(200.0..=420.0)
             .show_separator_line(false)
-            .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::same(10)));
+            .frame(
+                Frame::new()
+                    .fill(bg_surface())
+                    .inner_margin(Margin::same(10)),
+            );
         let mut open = self.left_open;
         egui::Panel::show_switched(
             root,
@@ -816,14 +824,14 @@ impl ApatraApp {
                         egui::Image::new(egui::include_image!("../../../assets/logo.png"))
                             .fit_to_exact_size(egui::vec2(28.0, 28.0)),
                     );
-                    ui.label(theme::bold("Apatra", 15.0, TEXT_PRIMARY));
+                    ui.label(theme::bold("Apatra", 15.0, text_primary()));
                 });
                 ui.add_space(8.0);
                 if ui
                     .add_sized(
                         [ui.available_width(), 30.0],
-                        egui::Button::new(theme::bold(tr("＋ New task"), 13.0, BG_BASE))
-                            .fill(ACCENT),
+                        egui::Button::new(theme::bold(tr("＋ New task"), 13.0, bg_base()))
+                            .fill(accent()),
                     )
                     .clicked()
                 {
@@ -882,7 +890,7 @@ impl ApatraApp {
                             ui.label(theme::text(
                                 format!("{}  ·  {}", tr(label), entries.len()),
                                 12.0,
-                                TEXT_SECONDARY,
+                                text_secondary(),
                             ));
                             for entry in entries {
                                 let title = if entry.preview.is_empty() {
@@ -902,7 +910,7 @@ impl ApatraApp {
                     ui.label(theme::text(
                         format!("{} · v{}", tr("this computer"), env!("CARGO_PKG_VERSION")),
                         11.0,
-                        TEXT_SECONDARY,
+                        text_secondary(),
                     ));
                 });
             },
@@ -921,7 +929,11 @@ impl ApatraApp {
             .default_size(340.0)
             .size_range(280.0..=560.0)
             .show_separator_line(false)
-            .frame(Frame::new().fill(BG_SURFACE).inner_margin(Margin::same(10)));
+            .frame(
+                Frame::new()
+                    .fill(bg_surface())
+                    .inner_margin(Margin::same(10)),
+            );
         let mut open = self.right_open;
         egui::Panel::show_switched(
             root,
@@ -968,14 +980,14 @@ impl ApatraApp {
                 tr("files")
             ),
             12.0,
-            TEXT_SECONDARY,
+            text_secondary(),
         ));
         if self.changes.files.is_empty() {
             ui.add_space(12.0);
             ui.label(theme::text(
                 tr("No changes yet. Writes and edits land here."),
                 12.0,
-                TEXT_SECONDARY,
+                text_secondary(),
             ));
             return;
         }
@@ -997,7 +1009,7 @@ impl ApatraApp {
                         ui.set_opacity(t.clamp(0.0, 1.0));
                         ui.add_space((1.0 - t) * 6.0);
                         Frame::new()
-                            .fill(BG_RAISED)
+                            .fill(bg_raised())
                             .corner_radius(CornerRadius::same(10))
                             .inner_margin(Margin::same(8))
                             .show(ui, |ui| {
@@ -1006,19 +1018,19 @@ impl ApatraApp {
                                     if ui.small_button(arrow).clicked() {
                                         self.changes.toggle(&file.path);
                                     }
-                                    ui.label(theme::mono(file.path.clone(), 12.5, TEXT_PRIMARY));
+                                    ui.label(theme::mono(file.path.clone(), 12.5, text_primary()));
                                     ui.with_layout(
                                         Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             ui.label(theme::mono(
                                                 format!("-{}", file.removed),
                                                 12.0,
-                                                ERROR,
+                                                error(),
                                             ));
                                             ui.label(theme::mono(
                                                 format!("+{}", file.added),
                                                 12.0,
-                                                SUCCESS,
+                                                success(),
                                             ));
                                         },
                                     );
@@ -1034,18 +1046,18 @@ impl ApatraApp {
                                             ui.label(theme::text(
                                                 tr("… more diff lines"),
                                                 11.0,
-                                                TEXT_SECONDARY,
+                                                text_secondary(),
                                             ));
                                             break;
                                         }
                                         let color = if line.starts_with('+') {
-                                            SUCCESS
+                                            success()
                                         } else if line.starts_with('-') {
-                                            ERROR
+                                            error()
                                         } else if line.starts_with("@@") {
-                                            INFO
+                                            info()
                                         } else {
-                                            TEXT_SECONDARY
+                                            text_secondary()
                                         };
                                         ui.label(theme::mono(line.to_string(), 12.0, color));
                                     }
@@ -1063,7 +1075,7 @@ impl ApatraApp {
             ui.label(theme::text(
                 tr("No commands yet. run_command output lands here."),
                 12.0,
-                TEXT_SECONDARY,
+                text_secondary(),
             ));
             return;
         }
@@ -1072,30 +1084,30 @@ impl ApatraApp {
             .show(ui, |ui| {
                 for entry in &self.terminal.entries {
                     Frame::new()
-                        .fill(BG_RAISED)
+                        .fill(bg_raised())
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
                             ui.label(theme::mono(
                                 format!("$ {}", entry.command),
                                 12.5,
-                                TEXT_PRIMARY,
+                                text_primary(),
                             ));
                             match entry.status_label() {
                                 None => {
-                                    ui.label(theme::text(tr("running…"), 12.0, WARNING));
+                                    ui.label(theme::text(tr("running…"), 12.0, warning()));
                                 }
                                 Some(label) => {
                                     let color = if entry.ok == Some(true) {
-                                        SUCCESS
+                                        success()
                                     } else {
-                                        ERROR
+                                        error()
                                     };
                                     ui.label(theme::text(label, 12.0, color));
                                 }
                             }
                             if let Some(output) = &entry.output {
-                                let mut job = theme::mono(output.clone(), 12.0, TEXT_SECONDARY);
+                                let mut job = theme::mono(output.clone(), 12.0, text_secondary());
                                 job.wrap.max_width = ui.available_width();
                                 ui.label(job);
                             }
@@ -1113,17 +1125,17 @@ impl ApatraApp {
             ui.label(theme::text(
                 format!("{} files", self.files.entries.len()),
                 12.0,
-                TEXT_SECONDARY,
+                text_secondary(),
             ));
         });
         if let Some(preview) = &self.files.preview {
             Frame::new()
-                .fill(BG_RAISED)
+                .fill(bg_raised())
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
-                    ui.label(theme::mono(preview.path.clone(), 12.0, ACCENT2));
-                    let mut job = theme::mono(preview.content.clone(), 12.0, TEXT_PRIMARY);
+                    ui.label(theme::mono(preview.path.clone(), 12.0, accent2()));
+                    let mut job = theme::mono(preview.content.clone(), 12.0, text_primary());
                     job.wrap.max_width = ui.available_width();
                     ui.label(job);
                 });
@@ -1133,7 +1145,7 @@ impl ApatraApp {
             ui.label(theme::text(
                 tr("Press Refresh to list the workspace."),
                 12.0,
-                TEXT_SECONDARY,
+                text_secondary(),
             ));
             return;
         }
@@ -1155,7 +1167,7 @@ impl ApatraApp {
                                 if expanded { "▾" } else { "▸" }
                             );
                             if ui
-                                .selectable_label(false, theme::mono(label, 12.0, ACCENT2))
+                                .selectable_label(false, theme::mono(label, 12.0, accent2()))
                                 .clicked()
                             {
                                 self.files.toggle_dir(&path);
@@ -1164,7 +1176,7 @@ impl ApatraApp {
                         TreeRow::File { path, name, depth } => {
                             let label = format!("{}{name}", "  ".repeat(depth));
                             if ui
-                                .selectable_label(false, theme::mono(label, 12.0, TEXT_PRIMARY))
+                                .selectable_label(false, theme::mono(label, 12.0, text_primary()))
                                 .clicked()
                             {
                                 self.call_read(
@@ -1198,8 +1210,8 @@ impl ApatraApp {
         ];
         for (label, value) in rows {
             ui.horizontal(|ui| {
-                ui.label(theme::text(format!("{label:<8}"), 12.0, TEXT_SECONDARY));
-                ui.label(theme::mono(value, 12.0, TEXT_PRIMARY));
+                ui.label(theme::text(format!("{label:<8}"), 12.0, text_secondary()));
+                ui.label(theme::mono(value, 12.0, text_primary()));
             });
         }
         ui.add_space(6.0);
@@ -1226,12 +1238,12 @@ impl ApatraApp {
         });
         if let Some(preview) = &self.find.preview {
             Frame::new()
-                .fill(BG_RAISED)
+                .fill(bg_raised())
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
-                    ui.label(theme::mono(preview.path.clone(), 12.0, ACCENT2));
-                    let mut job = theme::mono(preview.content.clone(), 12.0, TEXT_PRIMARY);
+                    ui.label(theme::mono(preview.path.clone(), 12.0, accent2()));
+                    let mut job = theme::mono(preview.content.clone(), 12.0, text_primary());
                     job.wrap.max_width = ui.available_width();
                     ui.label(job);
                 });
@@ -1241,7 +1253,7 @@ impl ApatraApp {
             ui.label(theme::text(
                 tr("Type a word and press Find."),
                 12.0,
-                TEXT_SECONDARY,
+                text_secondary(),
             ));
             return;
         }
@@ -1253,11 +1265,11 @@ impl ApatraApp {
                 .map(|(path, hits)| (path.to_string(), hits.into_iter().cloned().collect()))
                 .collect();
             for (path, hits) in groups {
-                ui.label(theme::bold(path.clone(), 12.0, ACCENT2));
+                ui.label(theme::bold(path.clone(), 12.0, accent2()));
                 for hit in hits {
                     let label = format!("{:>4}  {}", hit.line, hit.text);
                     if ui
-                        .selectable_label(false, theme::mono(label, 12.0, TEXT_PRIMARY))
+                        .selectable_label(false, theme::mono(label, 12.0, text_primary()))
                         .clicked()
                     {
                         let start = hit.line.saturating_sub(6).max(1);
@@ -1296,11 +1308,11 @@ impl ApatraApp {
                         .fit_to_exact_size(egui::vec2(96.0, 96.0)),
                 );
                 ui.add_space(8.0);
-                ui.label(theme::bold("Apatra", 22.0, ACCENT));
+                ui.label(theme::bold("Apatra", 22.0, accent()));
                 ui.label(theme::text(
                     tr("Ask for follow-up changes…  Type below and press Enter."),
                     13.0,
-                    TEXT_SECONDARY,
+                    text_secondary(),
                 ));
                 ui.add_space(8.0);
                 if ui.button(tr("New task")).clicked() {
@@ -1340,12 +1352,12 @@ impl ApatraApp {
                             Card::User { text } => {
                                 ui.with_layout(Layout::right_to_left(egui::Align::TOP), |ui| {
                                     Frame::new()
-                                        .fill(BG_RAISED)
+                                        .fill(bg_raised())
                                         .corner_radius(CornerRadius::same(12))
                                         .inner_margin(Margin::same(10))
                                         .show(ui, |ui| {
                                             let mut job =
-                                                theme::text(text.clone(), 13.0, TEXT_PRIMARY);
+                                                theme::text(text.clone(), 13.0, text_primary());
                                             job.wrap.max_width = 460.0;
                                             ui.label(job);
                                         });
@@ -1357,8 +1369,8 @@ impl ApatraApp {
                                 elapsed_ms,
                             } => {
                                 Frame::new()
-                                    .fill(BG_SURFACE)
-                                    .stroke(Stroke::new(1.0, BG_RAISED))
+                                    .fill(bg_surface())
+                                    .stroke(Stroke::new(1.0, bg_raised()))
                                     .corner_radius(CornerRadius::same(12))
                                     .inner_margin(Margin::same(12))
                                     .show(ui, |ui| {
@@ -1373,8 +1385,9 @@ impl ApatraApp {
                                                 format!("{} {steps} {}", tr("Ran"), tr("steps"))
                                             }
                                         };
-                                        ui.label(theme::text(header, 11.5, TEXT_SECONDARY));
-                                        let mut job = theme::text(text.clone(), 13.0, TEXT_PRIMARY);
+                                        ui.label(theme::text(header, 11.5, text_secondary()));
+                                        let mut job =
+                                            theme::text(text.clone(), 13.0, text_primary());
                                         job.wrap.max_width = ui.available_width();
                                         ui.label(job);
                                         if !self.changes.files.is_empty() {
@@ -1402,22 +1415,26 @@ impl ApatraApp {
                                 ..
                             } => {
                                 Frame::new()
-                                    .fill(BG_SURFACE)
+                                    .fill(bg_surface())
                                     .corner_radius(CornerRadius::same(8))
                                     .inner_margin(Margin::same(8))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             let dot_color = match ok {
-                                                Some(true) => SUCCESS,
-                                                Some(false) => ERROR,
+                                                Some(true) => success(),
+                                                Some(false) => error(),
                                                 None => self.pulse_color(),
                                             };
                                             ui.label(theme::text("●", 12.0, dot_color));
-                                            ui.label(theme::mono(tool.clone(), 12.0, TEXT_PRIMARY));
+                                            ui.label(theme::mono(
+                                                tool.clone(),
+                                                12.0,
+                                                text_primary(),
+                                            ));
                                             ui.label(theme::mono(
                                                 preview.clone(),
                                                 12.0,
-                                                TEXT_SECONDARY,
+                                                text_secondary(),
                                             ));
                                         });
                                         if let Some(line) = output
@@ -1426,14 +1443,14 @@ impl ApatraApp {
                                             ui.label(theme::mono(
                                                 line.clone(),
                                                 11.5,
-                                                TEXT_SECONDARY,
+                                                text_secondary(),
                                             ));
                                         }
                                     });
                                 ui.add_space(4.0);
                             }
                             Card::Notice { text } => {
-                                ui.label(theme::text(format!("· {text}"), 12.0, TEXT_SECONDARY));
+                                ui.label(theme::text(format!("· {text}"), 12.0, text_secondary()));
                             }
                         }
                     });
@@ -1443,7 +1460,7 @@ impl ApatraApp {
 
     fn approval_ui(&mut self, ui: &mut egui::Ui, request: &ApprovalRequest) {
         Frame::new()
-            .fill(BG_SURFACE)
+            .fill(bg_surface())
             .stroke(Stroke::new(1.5, self.pulse_color()))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(12))
@@ -1451,9 +1468,9 @@ impl ApatraApp {
                 ui.label(theme::bold(
                     format!("{} · {}", tr("approval needed"), request.tool),
                     13.0,
-                    ACCENT2,
+                    accent2(),
                 ));
-                ui.label(theme::text(request.summary.clone(), 12.5, TEXT_PRIMARY));
+                ui.label(theme::text(request.summary.clone(), 12.5, text_primary()));
                 if let Some(diff) = &request.diff {
                     let mut shown = 0;
                     for line in diff.lines() {
@@ -1465,11 +1482,11 @@ impl ApatraApp {
                             break;
                         }
                         let color = if line.starts_with('+') {
-                            SUCCESS
+                            success()
                         } else if line.starts_with('-') {
-                            ERROR
+                            error()
                         } else {
-                            TEXT_SECONDARY
+                            text_secondary()
                         };
                         let mut job = theme::mono(line.to_string(), 12.0, color);
                         job.wrap.max_width = ui.available_width();
@@ -1482,9 +1499,9 @@ impl ApatraApp {
                             egui::Button::new(theme::bold(
                                 format!("{} (y)", tr("Allow once")),
                                 12.0,
-                                BG_BASE,
+                                bg_base(),
                             ))
-                            .fill(ACCENT),
+                            .fill(accent()),
                         )
                         .clicked()
                     {
@@ -1520,8 +1537,8 @@ impl ApatraApp {
             });
         }
         Frame::new()
-            .fill(BG_SURFACE)
-            .stroke(Stroke::new(1.0, BG_RAISED))
+            .fill(bg_surface())
+            .stroke(Stroke::new(1.0, bg_raised()))
             .corner_radius(CornerRadius::same(16))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
@@ -1546,14 +1563,19 @@ impl ApatraApp {
                         }
                         if self.running {
                             if ui
-                                .add(egui::Button::new(theme::bold("■", 15.0, BG_BASE)).fill(ERROR))
+                                .add(
+                                    egui::Button::new(theme::bold("■", 15.0, bg_base()))
+                                        .fill(error()),
+                                )
                                 .on_hover_text(tr("Stop (Esc)"))
                                 .clicked()
                             {
                                 self.stop_turn();
                             }
                         } else if ui
-                            .add(egui::Button::new(theme::bold("↑", 15.0, BG_BASE)).fill(ACCENT))
+                            .add(
+                                egui::Button::new(theme::bold("↑", 15.0, bg_base())).fill(accent()),
+                            )
                             .on_hover_text(tr("Send (Enter)"))
                             .clicked()
                         {
@@ -1563,8 +1585,8 @@ impl ApatraApp {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(theme::text("✦", 12.0, ACCENT2));
-                    ui.label(theme::mono(self.model.clone(), 12.0, TEXT_PRIMARY))
+                    ui.label(theme::text("✦", 12.0, accent2()));
+                    ui.label(theme::mono(self.model.clone(), 12.0, text_primary()))
                         .on_hover_text(tr("Model (APATRACODE_MODEL)"));
                     let permission_label = tr(match self.permission.as_str() {
                         "guard" => "Guard",
@@ -1572,9 +1594,9 @@ impl ApatraApp {
                         _ => "Forge",
                     });
                     let permission_color = if self.permission == "blaze" {
-                        WARNING
+                        warning()
                     } else {
-                        TEXT_SECONDARY
+                        text_secondary()
                     };
                     if ui
                         .add(egui::Button::new(theme::text(
@@ -1591,7 +1613,7 @@ impl ApatraApp {
                         ui.label(theme::text(
                             format!("⚠ {}", tr("Blaze — all tools run without asking")),
                             10.0,
-                            WARNING,
+                            warning(),
                         ));
                     }
                     let mode_label = if self.mode == "spark" {
@@ -1601,7 +1623,7 @@ impl ApatraApp {
                     };
                     if ui
                         .add(
-                            egui::Button::new(theme::mono(mode_label, 12.0, ACCENT))
+                            egui::Button::new(theme::mono(mode_label, 12.0, accent()))
                                 .fill(theme::accent_soft()),
                         )
                         .clicked()
@@ -1617,7 +1639,7 @@ impl ApatraApp {
                     }
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(branch) = self.branch.clone() {
-                            ui.label(theme::mono(format!("⑂ {branch}"), 12.0, TEXT_SECONDARY));
+                            ui.label(theme::mono(format!("⑂ {branch}"), 12.0, text_secondary()));
                         }
                     });
                 });
@@ -1628,9 +1650,94 @@ impl ApatraApp {
         }
     }
 
+    fn provider_modal(&mut self, ctx: &egui::Context) {
+        if self.settings.provider_form.is_none() {
+            return;
+        }
+        let form_title = if self
+            .settings
+            .provider_form
+            .as_ref()
+            .is_some_and(|form| form.original_id.is_some())
+        {
+            tr("Edit")
+        } else {
+            tr("Add provider")
+        };
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new(form_title)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                if let Some(form) = &mut self.settings.provider_form {
+                    ui.horizontal(|ui| {
+                        ui.label(tr("ID"));
+                        ui.text_edit_singleline(&mut form.id);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Name"));
+                        ui.text_edit_singleline(&mut form.name);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("API format"));
+                        let selected = if form.service.is_empty() {
+                            "openai-compatible".to_string()
+                        } else {
+                            form.service.clone()
+                        };
+                        egui::ComboBox::from_id_salt("provider_service_modal")
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                for service in
+                                    ["anthropic", "gemini", "openrouter", "openai-compatible"]
+                                {
+                                    ui.selectable_value(
+                                        &mut form.service,
+                                        service.to_string(),
+                                        service,
+                                    );
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Base URL"));
+                        ui.text_edit_singleline(&mut form.base_url);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("API key"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.api_key)
+                                .password(true)
+                                .hint_text(tr("Leave blank to keep existing key")),
+                        );
+                    });
+                    ui.checkbox(&mut form.enabled, tr("Enabled"));
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Models (id or id=contextWindow)"));
+                        ui.text_edit_singleline(&mut form.models);
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        save = ui.button(tr("Save")).clicked();
+                        cancel = ui.button(tr("Cancel")).clicked();
+                    });
+                }
+            });
+        if save {
+            if let Some(patch) = self.settings.save_provider_form() {
+                self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+            }
+        }
+        if cancel {
+            self.settings.provider_form = None;
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_open;
-        let mut provider_patch: Option<Value> = None;
         let mut server_save: Option<(String, Value)> = None;
         let mut provider_test = false;
         let mut reconnect: Option<String> = None;
@@ -1643,6 +1750,7 @@ impl ApatraApp {
         let mut remove_provider: Option<String> = None;
         let mut save_compaction = false;
         let mut compact_now = false;
+        let mut new_theme: Option<&'static str> = None;
         let mut new_permission: Option<String> = None;
         let mut new_language: Option<&'static str> = None;
         egui::Window::new(tr("Settings"))
@@ -1668,27 +1776,27 @@ impl ApatraApp {
                 ui.separator();
                 match self.settings.tab {
                     SettingsTab::Models => {
-                        ui.label(theme::bold(tr("Default model"), 13.0, TEXT_PRIMARY));
+                        ui.label(theme::bold(tr("Default model"), 13.0, text_primary()));
                         ui.label(theme::mono(
                             self.settings.default_model.clone(),
                             12.0,
-                            TEXT_PRIMARY,
+                            text_primary(),
                         ));
                         if ui.button(tr("Test")).clicked() {
                             provider_test = true;
                         }
                         if let Some(result) = &self.settings.test_result {
-                            let color = if result.ok { SUCCESS } else { ERROR };
+                            let color = if result.ok { success() } else { error() };
                             ui.label(theme::text(result.message.clone(), 12.0, color));
                         }
                         ui.separator();
-                        ui.label(theme::bold(tr("Providers"), 13.0, TEXT_PRIMARY));
+                        ui.label(theme::bold(tr("Providers"), 13.0, text_primary()));
                         let rows = self.settings.providers.clone();
                         for row in rows {
                             ui.horizontal(|ui| {
-                                ui.label(theme::bold(row.name.clone(), 12.0, TEXT_PRIMARY));
-                                ui.label(theme::mono(row.id.clone(), 11.0, TEXT_SECONDARY));
-                                ui.label(theme::text(row.service.clone(), 11.0, TEXT_SECONDARY));
+                                ui.label(theme::bold(row.name.clone(), 12.0, text_primary()));
+                                ui.label(theme::mono(row.id.clone(), 11.0, text_secondary()));
+                                ui.label(theme::text(row.service.clone(), 11.0, text_secondary()));
                                 let enabled_label = if row.enabled {
                                     tr("Enabled")
                                 } else {
@@ -1701,13 +1809,17 @@ impl ApatraApp {
                                     ui.label(theme::text(
                                         format!("{} ✓", tr("API key")),
                                         11.0,
-                                        SUCCESS,
+                                        success(),
                                     ));
                                 }
                             });
-                            ui.label(theme::mono(row.base_url.clone(), 11.0, TEXT_SECONDARY));
+                            ui.label(theme::mono(row.base_url.clone(), 11.0, text_secondary()));
                             if !row.models.is_empty() {
-                                ui.label(theme::text(row.models.join(", "), 11.0, TEXT_SECONDARY));
+                                ui.label(theme::text(
+                                    row.models.join(", "),
+                                    11.0,
+                                    text_secondary(),
+                                ));
                             }
                             ui.horizontal(|ui| {
                                 if ui.button(tr("Make default")).clicked() {
@@ -1727,104 +1839,27 @@ impl ApatraApp {
                         if ui.button(tr("Add provider")).clicked() {
                             self.settings.open_provider_form();
                         }
-                        if self.settings.provider_form.is_some() {
-                            ui.separator();
-                            let form_title = if self
-                                .settings
-                                .provider_form
-                                .as_ref()
-                                .is_some_and(|form| form.original_id.is_some())
-                            {
-                                tr("Edit")
-                            } else {
-                                tr("Add provider")
-                            };
-                            ui.label(theme::bold(form_title, 12.0, TEXT_PRIMARY));
-                            let mut save = false;
-                            let mut cancel = false;
-                            if let Some(form) = &mut self.settings.provider_form {
-                                ui.horizontal(|ui| {
-                                    ui.label(tr("ID"));
-                                    ui.text_edit_singleline(&mut form.id);
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(tr("Name"));
-                                    ui.text_edit_singleline(&mut form.name);
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(tr("API format"));
-                                    let selected = if form.service.is_empty() {
-                                        "openai-compatible".to_string()
-                                    } else {
-                                        form.service.clone()
-                                    };
-                                    egui::ComboBox::from_id_salt("provider_service")
-                                        .selected_text(selected)
-                                        .show_ui(ui, |ui| {
-                                            for service in [
-                                                "anthropic",
-                                                "gemini",
-                                                "openrouter",
-                                                "openai-compatible",
-                                            ] {
-                                                ui.selectable_value(
-                                                    &mut form.service,
-                                                    service.to_string(),
-                                                    service,
-                                                );
-                                            }
-                                        });
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(tr("Base URL"));
-                                    ui.text_edit_singleline(&mut form.base_url);
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(tr("API key"));
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut form.api_key)
-                                            .password(true)
-                                            .hint_text(tr("Leave blank to keep existing key")),
-                                    );
-                                });
-                                ui.checkbox(&mut form.enabled, tr("Enabled"));
-                                ui.horizontal(|ui| {
-                                    ui.label(tr("Models (id or id=contextWindow)"));
-                                    ui.text_edit_singleline(&mut form.models);
-                                });
-                                ui.horizontal(|ui| {
-                                    save = ui.button(tr("Save")).clicked();
-                                    cancel = ui.button(tr("Cancel")).clicked();
-                                });
-                            }
-                            if save {
-                                provider_patch = self.settings.save_provider_form();
-                            }
-                            if cancel {
-                                self.settings.provider_form = None;
-                            }
-                        }
                     }
                     SettingsTab::Mcp => {
-                        ui.label(theme::bold("MCP".to_string(), 13.0, TEXT_PRIMARY));
+                        ui.label(theme::bold("MCP".to_string(), 13.0, text_primary()));
                         let rows = self.settings.servers.clone();
                         for row in rows {
                             ui.horizontal(|ui| {
-                                ui.label(theme::bold(row.name.clone(), 12.0, TEXT_PRIMARY));
-                                ui.label(theme::text(row.kind.clone(), 11.0, TEXT_SECONDARY));
+                                ui.label(theme::bold(row.name.clone(), 12.0, text_primary()));
+                                ui.label(theme::text(row.kind.clone(), 11.0, text_secondary()));
                                 if row.disabled {
-                                    ui.label(theme::text(tr("Disabled"), 11.0, TEXT_SECONDARY));
+                                    ui.label(theme::text(tr("Disabled"), 11.0, text_secondary()));
                                 } else if row.connected {
                                     ui.label(theme::text(
                                         format!("{} · {}", tr("Connected"), row.tool_count),
                                         11.0,
-                                        SUCCESS,
+                                        success(),
                                     ));
                                 } else {
                                     ui.label(theme::text(
                                         row.error.clone().unwrap_or_else(|| tr("Disconnected")),
                                         11.0,
-                                        ERROR,
+                                        error(),
                                     ));
                                 }
                                 if ui.button(tr("Reconnect")).clicked() {
@@ -1837,14 +1872,14 @@ impl ApatraApp {
                                     remove_server = Some(row.name.clone());
                                 }
                             });
-                            ui.label(theme::mono(row.target.clone(), 11.0, TEXT_SECONDARY));
+                            ui.label(theme::mono(row.target.clone(), 11.0, text_secondary()));
                         }
                         if ui.button(tr("Add server")).clicked() {
                             self.settings.open_server_form();
                         }
                         if self.settings.server_form.is_some() {
                             ui.separator();
-                            ui.label(theme::bold(tr("Add server"), 12.0, TEXT_PRIMARY));
+                            ui.label(theme::bold(tr("Add server"), 12.0, text_primary()));
                             let mut save = false;
                             let mut cancel = false;
                             if let Some(form) = &mut self.settings.server_form {
@@ -1887,7 +1922,7 @@ impl ApatraApp {
                         }
                     }
                     SettingsTab::General => {
-                        ui.label(theme::bold(tr("Permission preset"), 13.0, TEXT_PRIMARY));
+                        ui.label(theme::bold(tr("Permission preset"), 13.0, text_primary()));
                         ui.horizontal(|ui| {
                             for preset in ["guard", "forge", "blaze"] {
                                 let label = tr(match preset {
@@ -1906,20 +1941,20 @@ impl ApatraApp {
                         ui.label(theme::text(
                             tr("Guard: read auto, write and shell ask"),
                             11.0,
-                            TEXT_SECONDARY,
+                            text_secondary(),
                         ));
                         ui.label(theme::text(
                             tr("Forge: workspace write auto, shell asks"),
                             11.0,
-                            TEXT_SECONDARY,
+                            text_secondary(),
                         ));
                         ui.label(theme::text(
                             tr("Blaze: nothing asks, tools run automatically"),
                             11.0,
-                            WARNING,
+                            warning(),
                         ));
                         ui.separator();
-                        ui.label(theme::bold(tr("Language"), 13.0, TEXT_PRIMARY));
+                        ui.label(theme::bold(tr("Language"), 13.0, text_primary()));
                         ui.horizontal(|ui| {
                             let current = apatracode_i18n::language();
                             if ui
@@ -1942,7 +1977,7 @@ impl ApatraApp {
                             }
                         });
                         ui.separator();
-                        ui.label(theme::bold(tr("Compaction"), 13.0, TEXT_PRIMARY));
+                        ui.label(theme::bold(tr("Compaction"), 13.0, text_primary()));
                         ui.checkbox(&mut self.settings.compact_auto, tr("Automatic compaction"));
                         ui.horizontal(|ui| {
                             ui.label(tr("Trigger at %"));
@@ -1967,21 +2002,37 @@ impl ApatraApp {
                             }
                         });
                         ui.separator();
-                        ui.label(theme::bold(tr("Appearance"), 13.0, TEXT_PRIMARY));
+                        ui.label(theme::bold(tr("Theme"), 13.0, text_primary()));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(theme::mode() == theme::Mode::Dark, tr("Dark"))
+                                .clicked()
+                            {
+                                new_theme = Some("dark");
+                            }
+                            if ui
+                                .selectable_label(theme::mode() == theme::Mode::Light, tr("Light"))
+                                .clicked()
+                            {
+                                new_theme = Some("light");
+                            }
+                        });
+                        ui.separator();
+                        ui.label(theme::bold(tr("Appearance"), 13.0, text_primary()));
                         ui.horizontal_wrapped(|ui| {
                             let swatches = [
-                                ("bg", BG_BASE),
-                                ("surface", BG_SURFACE),
-                                ("raised", BG_RAISED),
-                                ("text", TEXT_PRIMARY),
-                                ("muted", TEXT_SECONDARY),
-                                ("accent", ACCENT),
-                                ("gold", ACCENT2),
-                                ("ok", SUCCESS),
-                                ("warn", WARNING),
-                                ("err", ERROR),
-                                ("info", INFO),
-                                ("think", theme::THINKING),
+                                ("bg", bg_base()),
+                                ("surface", bg_surface()),
+                                ("raised", bg_raised()),
+                                ("text", text_primary()),
+                                ("muted", text_secondary()),
+                                ("accent", accent()),
+                                ("gold", accent2()),
+                                ("ok", success()),
+                                ("warn", warning()),
+                                ("err", error()),
+                                ("info", info()),
+                                ("think", thinking()),
                             ];
                             for (index, (name, color)) in swatches.into_iter().enumerate() {
                                 let selected = self.settings_swatch == index;
@@ -1990,7 +2041,7 @@ impl ApatraApp {
                                         egui::Button::new(theme::text(
                                             name,
                                             11.0,
-                                            if selected { BG_BASE } else { TEXT_PRIMARY },
+                                            if selected { bg_base() } else { text_primary() },
                                         ))
                                         .fill(color),
                                     )
@@ -2005,7 +2056,7 @@ impl ApatraApp {
                         ui.label(theme::bold(
                             tr("Environment (read-only)"),
                             13.0,
-                            TEXT_PRIMARY,
+                            text_primary(),
                         ));
                         for (label, value) in [
                             (tr("model"), self.model.clone()),
@@ -2014,14 +2065,14 @@ impl ApatraApp {
                             (tr("cwd"), self.cwd.clone()),
                         ] {
                             ui.horizontal(|ui| {
-                                ui.label(theme::text(label, 12.0, TEXT_SECONDARY));
-                                ui.label(theme::mono(value, 12.0, TEXT_PRIMARY));
+                                ui.label(theme::text(label, 12.0, text_secondary()));
+                                ui.label(theme::mono(value, 12.0, text_primary()));
                             });
                         }
                         ui.label(theme::text(
                             tr("Font: Spline Sans Mono (OFL) · letter spacing -0.25"),
                             11.0,
-                            TEXT_SECONDARY,
+                            text_secondary(),
                         ));
                     }
                 }
@@ -2083,9 +2134,6 @@ impl ApatraApp {
                 json!({"session_id": self.session_id}),
             );
         }
-        if let Some(patch) = provider_patch {
-            self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
-        }
         if let Some((name, config)) = server_save {
             self.request(
                 RespKind::McpAction,
@@ -2113,6 +2161,16 @@ impl ApatraApp {
         if let Some(preset) = new_permission {
             self.set_permission(&preset);
         }
+        if let Some(code) = new_theme {
+            theme::set_mode(if code == "light" {
+                theme::Mode::Light
+            } else {
+                theme::Mode::Dark
+            });
+            theme::apply_visuals(ctx);
+            self.settings.theme = code.to_string();
+            self.request(RespKind::ConfigSet, rpc::CONFIG_SET, json!({"theme": code}));
+        }
         if let Some(code) = new_language {
             if let Some(language) = apatracode_i18n::Language::parse(code) {
                 set_language(language);
@@ -2123,6 +2181,7 @@ impl ApatraApp {
                 json!({"language": code}),
             );
         }
+        self.provider_modal(ctx);
     }
 }
 
@@ -2142,21 +2201,21 @@ impl eframe::App for ApatraApp {
         self.sidebar_ui(root);
         self.right_panel_ui(root);
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG_BASE).inner_margin(Margin::same(12)))
+            .frame(Frame::new().fill(bg_base()).inner_margin(Margin::same(12)))
             .show(root, |ui| {
                 if let Some(err) = &self.engine_error {
                     Frame::new()
-                        .fill(BG_SURFACE)
-                        .stroke(Stroke::new(1.0, ERROR))
+                        .fill(bg_surface())
+                        .stroke(Stroke::new(1.0, error()))
                         .corner_radius(CornerRadius::same(12))
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
-                            ui.label(theme::bold(tr("The engine could not start"), 13.0, ERROR));
-                            ui.label(theme::mono(err.clone(), 12.0, TEXT_PRIMARY));
+                            ui.label(theme::bold(tr("The engine could not start"), 13.0, error()));
+                            ui.label(theme::mono(err.clone(), 12.0, text_primary()));
                             ui.label(theme::text(
                                 tr("Set APATRACODE_MODEL and restart Apatra."),
                                 12.0,
-                                TEXT_SECONDARY,
+                                text_secondary(),
                             ));
                         });
                     return;
@@ -2188,7 +2247,10 @@ impl ApatraApp {
             .show(ctx, |ui| {
                 let label = if self.left_open { "<" } else { ">" };
                 if ui
-                    .add(egui::Button::new(theme::bold(label, 14.0, TEXT_PRIMARY)).fill(BG_RAISED))
+                    .add(
+                        egui::Button::new(theme::bold(label, 14.0, text_primary()))
+                            .fill(bg_raised()),
+                    )
                     .on_hover_text(tr("Toggle sidebar (Ctrl+B)"))
                     .clicked()
                 {
@@ -2201,7 +2263,10 @@ impl ApatraApp {
             .show(ctx, |ui| {
                 let label = if self.right_open { ">" } else { "<" };
                 if ui
-                    .add(egui::Button::new(theme::bold(label, 14.0, TEXT_PRIMARY)).fill(BG_RAISED))
+                    .add(
+                        egui::Button::new(theme::bold(label, 14.0, text_primary()))
+                            .fill(bg_raised()),
+                    )
                     .on_hover_text(tr("Toggle panel (Ctrl+Shift+B)"))
                     .clicked()
                 {

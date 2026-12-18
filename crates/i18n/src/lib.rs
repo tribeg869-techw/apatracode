@@ -277,6 +277,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Leave blank to keep existing key",
         "Kosongkan untuk mempertahankan kunci yang ada",
     ),
+    ("Theme", "Tema"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

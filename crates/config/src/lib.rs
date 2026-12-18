@@ -99,6 +99,14 @@ pub enum Language {
     Id,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactionConfig {
@@ -159,6 +167,7 @@ pub struct Config {
     pub permission: PermissionPreset,
     pub permission_rules: Vec<PermissionRule>,
     pub language: Language,
+    pub theme: Theme,
     pub context_windows: HashMap<String, u32>,
     pub compaction: CompactionConfig,
     pub providers: HashMap<String, ProviderConfig>,
@@ -215,6 +224,7 @@ impl Default for Config {
             permission: PermissionPreset::Forge,
             permission_rules: Vec::new(),
             language: Language::En,
+            theme: Theme::Dark,
             context_windows: HashMap::new(),
             compaction: CompactionConfig::default(),
             providers,

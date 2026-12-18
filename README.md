@@ -27,6 +27,7 @@ Environment variables still win over both: `APATRACODE_MODEL` (`provider:model` 
     { "action": "edit", "resource": "secrets/*", "effect": "deny" }
   ],
   "language": "en",                     // "en" | "id"
+  "theme": "dark",                      // "dark" | "light"
   "contextWindows": { "my-model": 128000 },
   "compaction": { "auto": true, "triggerPercent": 80, "keepTokens": 15000 },
   "providers": {
@@ -118,8 +119,9 @@ Three columns, all animated:
   Edit, Remove, Enabled toggle, add provider with ID, name, API format, base URL, API key and
   models; per-model context windows use `id=contextWindow`, e.g. `gpt-5=200000`), **MCP** (server status, reconnect, edit,
   remove, add local/remote server, disabled flag, headers/environment) and **General**
-  (Guard/Forge/Blaze, English/Indonesian, compaction auto/trigger/keep with Save and Compact now,
-  palette swatches, Reduce motion, read-only Environment).
+  (Guard/Forge/Blaze, English/Indonesian, Dark/Light theme, compaction auto/trigger/keep with
+  Save and Compact now, palette swatches, Reduce motion, read-only Environment). Add/Edit provider
+  opens a modal dialog; theme changes apply live and persist to config.
 - UI labels and messages use `apatracode-i18n` (English keys, Indonesian translation) selected by
   the `language` config value; `--help` usage text and underlying provider/engine error strings
   remain English.

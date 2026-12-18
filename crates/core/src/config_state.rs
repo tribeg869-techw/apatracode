@@ -109,6 +109,10 @@ impl ConfigState {
             self.config.language = serde_json::from_value(value.clone())
                 .map_err(|error| ConfigError::Parse(format!("language: {error}")))?;
         }
+        if let Some(value) = patch.get("theme") {
+            self.config.theme = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("theme: {error}")))?;
+        }
         if let Some(value) = patch.get("compaction") {
             self.config.compaction = serde_json::from_value(value.clone())
                 .map_err(|error| ConfigError::Parse(format!("compaction: {error}")))?;

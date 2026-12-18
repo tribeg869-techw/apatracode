@@ -46,6 +46,7 @@ fn jsonc_comments_and_trailing_commas_parse() {
           /* block
              comment */
           "language": "id",
+          "theme": "light",
           "defaultModel": "openrouter:model-x",
           "providers": {
             "openrouter": {
@@ -61,6 +62,7 @@ fn jsonc_comments_and_trailing_commas_parse() {
     let loaded = load(&dir).unwrap();
     assert_eq!(loaded.config.permission, PermissionPreset::Blaze);
     assert_eq!(loaded.config.language, Language::Id);
+    assert_eq!(loaded.config.theme, apatracode_config::Theme::Light);
     assert_eq!(loaded.config.context_window("model-x"), 64_000);
     assert_eq!(
         loaded.config.providers["openrouter"].base_url,

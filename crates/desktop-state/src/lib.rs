@@ -642,6 +642,7 @@ pub struct SettingsState {
     pub test_result: Option<TestResult>,
     pub permission: String,
     pub language: String,
+    pub theme: String,
     pub default_model: String,
     pub compact_auto: bool,
     pub trigger_percent: u8,
@@ -657,6 +658,7 @@ impl SettingsState {
             .to_string();
         self.permission = config["permission"].as_str().unwrap_or("forge").to_string();
         self.language = config["language"].as_str().unwrap_or("en").to_string();
+        self.theme = config["theme"].as_str().unwrap_or("dark").to_string();
         self.compact_auto = config["compaction"]["auto"].as_bool().unwrap_or(true);
         self.trigger_percent = config["compaction"]["triggerPercent"]
             .as_u64()
