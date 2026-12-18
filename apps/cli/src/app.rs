@@ -213,10 +213,7 @@ impl App {
     pub fn answer_question(&mut self, index: Option<usize>) -> Option<(String, Option<String>)> {
         let request = self.pending_question.as_ref()?;
         let answer = match index {
-            Some(index) => match request.options.get(index) {
-                Some(option) => Some(option.clone()),
-                None => return None,
-            },
+            Some(index) => Some(request.options.get(index)?.clone()),
             None => None,
         };
         let question_id = request.question_id.clone();
