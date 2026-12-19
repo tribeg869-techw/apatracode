@@ -186,6 +186,11 @@ enum RespKind {
     SessionsSearch,
     FileRead,
     FileSaved,
+    BackupExport,
+    BackupPreview,
+    BackupRestore,
+    BackupSettingsExport,
+    BackupSettingsRestore,
 }
 
 enum Msg {
@@ -301,6 +306,7 @@ struct ApatraApp {
     automations: AutomationState,
     subagents: SubagentState,
     editor: EditorState,
+    backup: BackupState,
     goal_active: bool,
     goal_turns: u32,
     goal_max_turns: u32,
@@ -394,6 +400,7 @@ impl ApatraApp {
             automations: AutomationState::default(),
             subagents: SubagentState::default(),
             editor: EditorState::default(),
+            backup: BackupState::default(),
             goal_active: false,
             goal_turns: 0,
             goal_max_turns: 0,
@@ -1300,6 +1307,26 @@ impl ApatraApp {
                     (RespKind::FileSaved, Ok(value)) => self.editor.apply_save(&value),
                     (RespKind::FileRead, Err(err)) | (RespKind::FileSaved, Err(err)) => {
                         self.editor.set_error(err);
+                    }
+                    (RespKind::BackupExport, Ok(value)) => self.backup.apply_export(&value),
+                    (RespKind::BackupPreview, Ok(value)) => self.backup.apply_preview(&value),
+                    (RespKind::BackupRestore, Ok(value)) => {
+                        self.backup.apply_report(&value);
+                        self.refresh_sessions();
+                    }
+                    (RespKind::BackupSettingsExport, Ok(value)) => {
+                        self.backup.apply_settings_export(&value);
+                    }
+                    (RespKind::BackupSettingsRestore, Ok(value)) => {
+                        self.backup.apply_report(&value);
+                        self.request(RespKind::Config, rpc::CONFIG_GET, json!({}));
+                    }
+                    (RespKind::BackupExport, Err(err))
+                    | (RespKind::BackupPreview, Err(err))
+                    | (RespKind::BackupRestore, Err(err))
+                    | (RespKind::BackupSettingsExport, Err(err))
+                    | (RespKind::BackupSettingsRestore, Err(err)) => {
+                        self.backup.set_error(err);
                     }
                     (RespKind::MemoryList, Err(err))
                     | (RespKind::MemoryRemoved, Err(err))
@@ -3237,6 +3264,7 @@ impl ApatraApp {
                         SettingsTab::General,
                         SettingsTab::Memory,
                         SettingsTab::Automations,
+                        SettingsTab::Backup,
                         SettingsTab::Logs,
                     ]
                 };
@@ -3256,6 +3284,7 @@ impl ApatraApp {
                             SettingsTab::General => tr("General"),
                             SettingsTab::Memory => tr("Memory"),
                             SettingsTab::Automations => tr("Automations"),
+                            SettingsTab::Backup => tr("Backup"),
                             SettingsTab::Logs => tr("Provider logs"),
                         };
                         if ui
@@ -4086,6 +4115,96 @@ impl ApatraApp {
                         }
                         if ui.button(tr("Add automation")).clicked() {
                             add_automation = true;
+                        }
+                    }
+                    SettingsTab::Backup => {
+                        ui.label(theme::bold(tr("Chat backup"), 13.0, text_primary()));
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Export chat")).clicked() {
+                                let params = self.backup.export_chat_params(&self.cwd);
+                                self.request(RespKind::BackupExport, rpc::BACKUP_EXPORT, params);
+                            }
+                            if ui.button(tr("Preview")).clicked()
+                                && let Some(params) = self.backup.preview_params()
+                            {
+                                self.request(RespKind::BackupPreview, rpc::BACKUP_PREVIEW, params);
+                            }
+                        });
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.backup.chat_archive)
+                                .hint_text(tr("Backup JSON"))
+                                .desired_rows(4)
+                                .desired_width(380.0),
+                        );
+                        if let Some(preview) = &self.backup.chat_preview {
+                            ui.label(theme::text(
+                                format!(
+                                    "{} {} · {} {}",
+                                    preview.sessions,
+                                    tr("sessions"),
+                                    preview.memories,
+                                    tr("memory files")
+                                ),
+                                11.0,
+                                text_secondary(),
+                            ));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(tr("Restore (skip existing)")).clicked()
+                                && let Some(params) =
+                                    self.backup.restore_chat_params(&self.cwd, "skip")
+                            {
+                                self.request(RespKind::BackupRestore, rpc::BACKUP_RESTORE, params);
+                            }
+                            if ui.button(tr("Restore (keep both)")).clicked()
+                                && let Some(params) =
+                                    self.backup.restore_chat_params(&self.cwd, "keep_both")
+                            {
+                                self.request(RespKind::BackupRestore, rpc::BACKUP_RESTORE, params);
+                            }
+                        });
+                        ui.separator();
+                        ui.label(theme::bold(tr("Settings backup"), 13.0, text_primary()));
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Password"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.backup.password)
+                                    .password(true)
+                                    .desired_width(140.0),
+                            );
+                            ui.checkbox(&mut self.backup.include_secrets, tr("Include secrets"));
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(tr("Export settings")).clicked()
+                                && let Some(params) = self.backup.export_settings_params()
+                            {
+                                self.request(
+                                    RespKind::BackupSettingsExport,
+                                    rpc::BACKUP_EXPORT_SETTINGS,
+                                    params,
+                                );
+                            }
+                            if ui.button(tr("Restore settings (skip existing)")).clicked()
+                                && let Some(params) = self.backup.restore_settings_params("skip")
+                            {
+                                self.request(
+                                    RespKind::BackupSettingsRestore,
+                                    rpc::BACKUP_RESTORE_SETTINGS,
+                                    params,
+                                );
+                            }
+                        });
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.backup.settings_archive)
+                                .hint_text(tr("Encrypted settings backup"))
+                                .desired_rows(3)
+                                .desired_width(380.0),
+                        );
+                        if let Some(report) = &self.backup.report {
+                            ui.label(theme::text(report.clone(), 11.5, success()));
+                        }
+                        if let Some(err) = &self.backup.error {
+                            ui.label(theme::text(err.clone(), 11.5, error()));
                         }
                     }
                     SettingsTab::Logs => {

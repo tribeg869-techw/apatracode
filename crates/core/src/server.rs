@@ -464,6 +464,11 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::MEMORY_LIST
         | rpc::MEMORY_SAVE
         | rpc::MEMORY_REMOVE
+        | rpc::BACKUP_EXPORT
+        | rpc::BACKUP_PREVIEW
+        | rpc::BACKUP_RESTORE
+        | rpc::BACKUP_EXPORT_SETTINGS
+        | rpc::BACKUP_RESTORE_SETTINGS
         | rpc::AUTOMATION_LIST
         | rpc::AUTOMATION_ADD
         | rpc::AUTOMATION_REMOVE
@@ -2151,6 +2156,198 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
             match apatracode_tools::memory::remove_exact(Path::new(&cwd), &folder, &content) {
                 Ok(removed) => {
                     write_line(writer, &Response::ok(id, json!({ "removed": removed }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::BACKUP_EXPORT => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let store_dir = {
+                let guard = engine.lock().await;
+                guard.store().dir().to_path_buf()
+            };
+            match crate::backup::export_chat(&store_dir, cwd.as_deref().map(Path::new)) {
+                Ok(backup) => match crate::backup::encode_chat(&backup) {
+                    Ok(archive) => {
+                        write_line(
+                            writer,
+                            &Response::ok(
+                                id,
+                                json!({
+                                    "archive": archive,
+                                    "sessions": backup.sessions.len(),
+                                    "memories": backup.memories.len(),
+                                }),
+                            ),
+                        )
+                        .await?;
+                    }
+                    Err(err) => {
+                        write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                    }
+                },
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::BACKUP_PREVIEW => {
+            let Some(archive) = request.params["archive"].as_str() else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `archive`"),
+                )
+                .await;
+            };
+            match crate::backup::decode_chat(archive) {
+                Ok(backup) => {
+                    let session_files: Vec<&str> = backup
+                        .sessions
+                        .iter()
+                        .map(|file| file.name.as_str())
+                        .collect();
+                    let memory_files: Vec<&str> = backup
+                        .memories
+                        .iter()
+                        .map(|file| file.name.as_str())
+                        .collect();
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            id,
+                            json!({
+                                "version": backup.version,
+                                "sessions": backup.sessions.len(),
+                                "memories": backup.memories.len(),
+                                "session_files": session_files,
+                                "memory_files": memory_files,
+                            }),
+                        ),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::BACKUP_RESTORE => {
+            let archive = request.params["archive"].as_str().map(str::to_string);
+            let mode = request.params["mode"].as_str().map(str::to_string);
+            let (Some(archive), Some(mode)) = (archive, mode) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `archive` or `mode`"),
+                )
+                .await;
+            };
+            let Some(mode) = crate::backup::RestoreMode::parse(&mode) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "`mode` must be skip or keep_both"),
+                )
+                .await;
+            };
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let backup = match crate::backup::decode_chat(&archive) {
+                Ok(backup) => backup,
+                Err(err) => {
+                    return write_line(writer, &Response::error(Some(id), -32000, err)).await;
+                }
+            };
+            let store_dir = {
+                let guard = engine.lock().await;
+                guard.store().dir().to_path_buf()
+            };
+            match crate::backup::restore_chat(
+                &backup,
+                &store_dir,
+                cwd.as_deref().map(Path::new),
+                mode,
+            ) {
+                Ok(report) => {
+                    write_line(writer, &Response::ok(id, report.to_json())).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::BACKUP_EXPORT_SETTINGS => {
+            let Some(password) = request.params["password"].as_str() else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `password`"),
+                )
+                .await;
+            };
+            let include_secrets = request.params["include_secrets"]
+                .as_bool()
+                .or_else(|| request.params["includeSecrets"].as_bool())
+                .unwrap_or(false);
+            let data_dir = {
+                let guard = engine.lock().await;
+                guard.config_state().data_dir()
+            };
+            let Some(data_dir) = data_dir else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "no data directory configured"),
+                )
+                .await;
+            };
+            match crate::backup::export_settings(&data_dir, include_secrets, password) {
+                Ok(archive) => {
+                    write_line(writer, &Response::ok(id, json!({ "archive": archive }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::BACKUP_RESTORE_SETTINGS => {
+            let archive = request.params["archive"].as_str().map(str::to_string);
+            let password = request.params["password"].as_str().map(str::to_string);
+            let mode = request.params["mode"].as_str().map(str::to_string);
+            let (Some(archive), Some(password), Some(mode)) = (archive, password, mode) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `archive`, `password` or `mode`"),
+                )
+                .await;
+            };
+            let Some(mode) = crate::backup::RestoreMode::parse(&mode) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "`mode` must be skip or keep_both"),
+                )
+                .await;
+            };
+            let data_dir = {
+                let guard = engine.lock().await;
+                guard.config_state().data_dir()
+            };
+            let Some(data_dir) = data_dir else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "no data directory configured"),
+                )
+                .await;
+            };
+            match crate::backup::restore_settings(&archive, &data_dir, &password, mode) {
+                Ok(report) => {
+                    let reloaded = crate::config_state::ConfigState::load(&data_dir).ok();
+                    let mut reloaded_ok = false;
+                    if let Some(loaded) = reloaded {
+                        let mut guard = engine.lock().await;
+                        *guard.config_state_mut() = loaded;
+                        reloaded_ok = true;
+                    }
+                    let mut payload = report.to_json();
+                    payload["reloaded"] = Value::Bool(reloaded_ok);
+                    write_line(writer, &Response::ok(id, payload)).await?;
                 }
                 Err(err) => {
                     write_line(writer, &Response::error(Some(id), -32000, err)).await?;

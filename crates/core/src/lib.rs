@@ -1,6 +1,7 @@
 //! Engine loop and session storage.
 
 pub mod automation;
+pub mod backup;
 pub mod config_state;
 pub mod context;
 pub mod doctor;

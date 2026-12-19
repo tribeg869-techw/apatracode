@@ -419,6 +419,18 @@ sensitive header values and configured secrets masked as `***`. Desktop Settings
 controls capture/include bodies/include headers/keep on device/pause/max entries, clears the log and copies its
 export; RPCs `log/get`, `log/clear`, `log/export` expose the same data.
 
+## Backup and restore
+
+Chat backups (`backup/export`, `backup/preview`, `backup/restore`) bundle session JSONL files
+and workspace memory files (`.apatracode/memory.md` and `memory/*.md`) as a JSON archive with no
+API keys. Restore validates archive version and file names, and takes `mode`: `skip` keeps
+existing files, `keep_both` writes new copies with a `-restored` suffix. Settings backups
+(`backup/export_settings`, `backup/restore_settings`) encrypt `config.jsonc` (plus credentials
+and MCP trust when Include secrets is on) with AES-256-GCM using a PBKDF2-SHA256 password key
+(minimum 6 characters); wrong passwords fail clearly, restored credentials keep mode 0600 and
+the engine reloads config after a restore. Desktop Settings → **Backup** has the export,
+preview, paste and restore controls for both.
+
 ## Status
 
 Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills v2), Phase 2
@@ -430,7 +442,7 @@ provider settings forms (fallback chain, thinking levels, named key pools, proxy
 redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
 picker, automations panel, goal status bar, `oauth.redirectPort`, session
 rename/pin/archive/content search and Markdown rendering with collapsible tool cards (TUI uses
-the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) and the file editor (SHA-256 stale-safe save) are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) the file editor (SHA-256 stale-safe save) and encrypted backup/restore are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

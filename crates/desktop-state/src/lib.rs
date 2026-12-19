@@ -848,6 +848,7 @@ pub enum SettingsTab {
     General,
     Memory,
     Automations,
+    Backup,
     Logs,
 }
 
@@ -1719,6 +1720,10 @@ impl SettingsState {
                 SettingsTab::Logs,
                 "logs log request headers bodies provider logs pause",
             ),
+            (
+                SettingsTab::Backup,
+                "backup restore export archive password sessions memory settings",
+            ),
         ];
         haystacks
             .iter()
@@ -1989,6 +1994,126 @@ impl SubagentState {
 
     pub fn clear_finished(&mut self) {
         self.cards.retain(SubagentCard::running);
+    }
+}
+
+// ---------- Backup ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BackupPreview {
+    pub sessions: usize,
+    pub memories: usize,
+    pub session_files: Vec<String>,
+    pub memory_files: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct BackupState {
+    pub chat_archive: String,
+    pub chat_preview: Option<BackupPreview>,
+    pub settings_archive: String,
+    pub password: String,
+    pub include_secrets: bool,
+    pub report: Option<String>,
+    pub error: Option<String>,
+}
+
+impl BackupState {
+    pub fn export_chat_params(&self, cwd: &str) -> Value {
+        json!({ "cwd": cwd })
+    }
+
+    pub fn apply_export(&mut self, value: &Value) {
+        self.chat_archive = value["archive"].as_str().unwrap_or_default().to_string();
+        self.chat_preview = None;
+        self.report = Some(format!(
+            "Exported {} session(s), {} memory file(s)",
+            value["sessions"].as_u64().unwrap_or(0),
+            value["memories"].as_u64().unwrap_or(0)
+        ));
+        self.error = None;
+    }
+
+    pub fn preview_params(&self) -> Option<Value> {
+        let archive = self.chat_archive.trim();
+        if archive.is_empty() {
+            return None;
+        }
+        Some(json!({ "archive": archive }))
+    }
+
+    pub fn apply_preview(&mut self, value: &Value) {
+        let files = |key: &str| -> Vec<String> {
+            value[key]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        self.chat_preview = Some(BackupPreview {
+            sessions: value["sessions"].as_u64().unwrap_or(0) as usize,
+            memories: value["memories"].as_u64().unwrap_or(0) as usize,
+            session_files: files("session_files"),
+            memory_files: files("memory_files"),
+        });
+        self.error = None;
+    }
+
+    pub fn restore_chat_params(&self, cwd: &str, mode: &str) -> Option<Value> {
+        let archive = self.chat_archive.trim();
+        if archive.is_empty() {
+            return None;
+        }
+        Some(json!({ "archive": archive, "cwd": cwd, "mode": mode }))
+    }
+
+    pub fn apply_report(&mut self, value: &Value) {
+        self.report = Some(format!(
+            "added {} · renamed {} · skipped {}",
+            value["added"].as_u64().unwrap_or(0),
+            value["renamed"].as_u64().unwrap_or(0),
+            value["skipped"].as_u64().unwrap_or(0)
+        ));
+        self.chat_preview = None;
+        self.error = None;
+    }
+
+    pub fn export_settings_params(&mut self) -> Option<Value> {
+        let password = self.password.trim().to_string();
+        if password.chars().count() < 6 {
+            self.error = Some("password must be at least 6 characters".to_string());
+            return None;
+        }
+        self.password = password.clone();
+        Some(json!({ "include_secrets": self.include_secrets, "password": password }))
+    }
+
+    pub fn apply_settings_export(&mut self, value: &Value) {
+        self.settings_archive = value["archive"].as_str().unwrap_or_default().to_string();
+        self.report = Some("Settings backup created".to_string());
+        self.error = None;
+    }
+
+    pub fn restore_settings_params(&mut self, mode: &str) -> Option<Value> {
+        let archive = self.settings_archive.trim().to_string();
+        if archive.is_empty() {
+            self.error = Some("Paste a settings backup first".to_string());
+            return None;
+        }
+        let password = self.password.trim().to_string();
+        if password.chars().count() < 6 {
+            self.error = Some("password must be at least 6 characters".to_string());
+            return None;
+        }
+        Some(json!({ "archive": archive, "password": password, "mode": mode }))
+    }
+
+    pub fn set_error(&mut self, error: String) {
+        self.error = Some(error);
     }
 }
 

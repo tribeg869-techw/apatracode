@@ -1380,7 +1380,9 @@ fn settings_search_matches_tabs_by_words() {
     settings.search = "memory panel".into();
     assert_eq!(settings.matching_tabs(), Vec::<SettingsTab>::new());
     settings.search = "memory".into();
-    assert_eq!(settings.matching_tabs(), vec![SettingsTab::Memory]);
+    let tabs = settings.matching_tabs();
+    assert!(tabs.contains(&SettingsTab::Memory));
+    assert!(tabs.contains(&SettingsTab::Backup));
     settings.search = "daftar harian".into();
     assert!(settings.matching_tabs().is_empty());
     settings.search = "  ".into();
@@ -1441,4 +1443,65 @@ fn editor_state_tracks_dirty_drafts_stale_errors_and_sha_based_saves() {
     assert!(editor.open.as_ref().unwrap().exists);
     editor.close();
     assert!(editor.open.is_none());
+}
+
+#[test]
+fn backup_state_exports_previews_restores_and_validates_password() {
+    let mut backup = BackupState::default();
+    assert_eq!(backup.export_chat_params("/w"), json!({"cwd": "/w"}));
+    assert!(backup.preview_params().is_none());
+    assert!(backup.restore_chat_params("/w", "skip").is_none());
+
+    backup.apply_export(&json!({"archive": "{\"version\":1}", "sessions": 2, "memories": 1}));
+    assert_eq!(backup.chat_archive, "{\"version\":1}");
+    assert!(backup.report.as_deref().unwrap_or_default().contains("2"));
+    assert_eq!(
+        backup.preview_params().unwrap(),
+        json!({"archive": "{\"version\":1}"})
+    );
+
+    backup.apply_preview(&json!({
+        "sessions": 2, "memories": 1,
+        "session_files": ["a.jsonl", "b.jsonl"], "memory_files": ["memory.md"]
+    }));
+    let preview = backup.chat_preview.clone().unwrap();
+    assert_eq!(preview.sessions, 2);
+    assert_eq!(preview.memories, 1);
+    assert_eq!(preview.session_files.len(), 2);
+    assert_eq!(preview.memory_files, vec!["memory.md"]);
+
+    let restore = backup.restore_chat_params("/w", "keep_both").unwrap();
+    assert_eq!(restore["mode"], "keep_both");
+    backup.apply_report(&json!({"added": 1, "renamed": 2, "skipped": 3}));
+    assert!(backup.chat_preview.is_none());
+    assert!(backup.report.as_deref().unwrap_or_default().contains("3"));
+
+    backup.password = "abc".into();
+    assert!(backup.export_settings_params().is_none());
+    assert!(
+        backup
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("at least 6")
+    );
+    backup.password = " secret1 ".into();
+    backup.include_secrets = true;
+    let params = backup.export_settings_params().unwrap();
+    assert_eq!(params["password"], "secret1");
+    assert_eq!(params["include_secrets"], true);
+    backup.apply_settings_export(&json!({"archive": "encrypted-text"}));
+    assert_eq!(backup.settings_archive, "encrypted-text");
+    let restore = backup.restore_settings_params("skip").unwrap();
+    assert_eq!(restore["archive"], "encrypted-text");
+    assert_eq!(restore["password"], "secret1");
+    backup.settings_archive.clear();
+    assert!(backup.restore_settings_params("skip").is_none());
+    assert!(
+        backup
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Paste")
+    );
 }

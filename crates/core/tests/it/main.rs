@@ -6,6 +6,7 @@ mod phase2;
 mod phase3;
 mod phase4;
 mod phase6;
+mod phase7;
 mod server;
 mod skills;
 

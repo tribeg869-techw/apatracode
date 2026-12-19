@@ -2360,3 +2360,136 @@ async fn file_editor_rpcs_read_write_and_refuse_stale_saves() {
         "{response}"
     );
 }
+
+#[tokio::test]
+async fn backup_rpcs_export_preview_restore_and_settings() {
+    let dir = temp_dir("rpc-backup");
+    std::fs::write(
+        dir.join("config.jsonc"),
+        "{ \"defaultModel\": \"openai:m\" }",
+    )
+    .unwrap();
+    std::fs::write(dir.join("credentials.json"), "{\"keys\":{\"x\":\"sk-b\"}}").unwrap();
+    let store = SessionStore::new(dir.join("sessions"));
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:m".into());
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let cwd = temp_dir("rpc-backup-cwd");
+    std::fs::create_dir_all(cwd.join(".apatracode")).unwrap();
+    std::fs::write(cwd.join(".apatracode/memory.md"), "- remember\n").unwrap();
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+    assert!(!session_id.is_empty());
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "backup/export", "params": {"cwd": cwd}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["sessions"], 1, "{response}");
+    assert_eq!(response["result"]["memories"], 1);
+    let archive = response["result"]["archive"].as_str().unwrap().to_string();
+    assert!(!archive.contains("sk-b"));
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "backup/preview", "params": {"archive": archive}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["sessions"], 1, "{response}");
+    assert_eq!(response["result"]["memories"], 1);
+    assert_eq!(response["result"]["memory_files"][0], "memory.md");
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "backup/restore", "params": {"archive": archive, "cwd": cwd, "mode": "skip"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["skipped"], 2, "{response}");
+    assert_eq!(response["result"]["added"], 0);
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "backup/restore", "params": {"archive": archive, "cwd": cwd, "mode": "bogus"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(!response["error"].is_null(), "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "backup/preview", "params": {"archive": "not json"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("valid chat backup"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 7, "method": "backup/export_settings", "params": {"password": "abc"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("at least 6"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 8, "method": "backup/export_settings", "params": {"password": "secret1", "include_secrets": false}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let settings_archive = response["result"]["archive"].as_str().unwrap().to_string();
+    assert!(!settings_archive.contains("sk-b"));
+    assert!(!settings_archive.contains("defaultModel"));
+
+    send(
+        &mut w,
+        json!({"id": 9, "method": "backup/restore_settings", "params": {
+            "archive": settings_archive, "password": "wrongpw", "mode": "skip"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("wrong password"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 10, "method": "backup/restore_settings", "params": {
+            "archive": settings_archive, "password": "secret1", "mode": "skip"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["skipped"], 1, "{response}");
+    assert_eq!(response["result"]["reloaded"], true, "{response}");
+}

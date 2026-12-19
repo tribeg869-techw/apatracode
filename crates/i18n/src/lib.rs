@@ -491,6 +491,26 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Save checks the file's SHA-256 and refuses stale overwrites.",
         "Simpan memeriksa SHA-256 file dan menolak timpaan basi.",
     ),
+    ("Backup", "Cadangan"),
+    ("Chat backup", "Cadangan obrolan"),
+    ("Export chat", "Ekspor obrolan"),
+    ("Backup JSON", "JSON cadangan"),
+    ("sessions", "sesi"),
+    ("memory files", "file memori"),
+    ("Restore (skip existing)", "Pulihkan (lewati yang ada)"),
+    ("Restore (keep both)", "Pulihkan (simpan keduanya)"),
+    ("Settings backup", "Cadangan pengaturan"),
+    ("Password", "Kata sandi"),
+    ("Include secrets", "Sertakan rahasia"),
+    ("Export settings", "Ekspor pengaturan"),
+    (
+        "Restore settings (skip existing)",
+        "Pulihkan pengaturan (lewati yang ada)",
+    ),
+    (
+        "Encrypted settings backup",
+        "Cadangan pengaturan terenkripsi",
+    ),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
