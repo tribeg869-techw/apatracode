@@ -14,7 +14,12 @@ const MAX_REFERENCES: usize = 200;
 
 pub struct CodeGraphTool;
 
-fn scan_files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
+fn scan_files(
+    dir: &Path,
+    root: &Path,
+    out: &mut Vec<PathBuf>,
+    rules: &crate::file_util::IgnoreRules,
+) {
     if out.len() >= MAX_FILES {
         return;
     }
@@ -39,14 +44,16 @@ fn scan_files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
         if file_type.is_symlink() {
             continue;
         }
+        let relative = path
+            .strip_prefix(root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if !relative.is_empty() && rules.is_ignored(&relative, file_type.is_dir()) {
+            continue;
+        }
         if file_type.is_dir() {
-            scan_files(&path, root, out);
-        } else if file_type.is_file()
-            && path
-                .strip_prefix(root)
-                .ok()
-                .is_some_and(|relative| !relative.as_os_str().is_empty())
-        {
+            scan_files(&path, root, out, rules);
+        } else if file_type.is_file() && !relative.is_empty() {
             out.push(path);
         }
     }
@@ -200,7 +207,8 @@ impl Tool for CodeGraphTool {
                     return Err(ToolError("references needs `symbol`".into()));
                 }
                 let mut files = Vec::new();
-                scan_files(cwd, cwd, &mut files);
+                let rules = crate::file_util::IgnoreRules::load(cwd);
+                scan_files(cwd, cwd, &mut files, &rules);
                 let mut budget = MAX_TOTAL_BYTES;
                 let mut results: Vec<String> = Vec::new();
                 'files: for path in files {

@@ -2038,6 +2038,24 @@ impl Engine {
                     }),
                 });
             }
+            tools.push(ToolSchema {
+                name: "ask_user".to_string(),
+                description: "Ask the user a multiple-choice question (2-4 options) with an optional recommended answer. Args: question, options[], recommended?.".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string"},
+                        "options": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 2,
+                            "maxItems": 4
+                        },
+                        "recommended": {"type": "string"}
+                    },
+                    "required": ["question", "options"]
+                }),
+            });
             let window = self.effective_context_window(&self.model) as usize;
             let trigger_percent = self.config.config.compaction.trigger_percent as usize;
             let estimate = estimate_tokens(&session.messages) as usize;

@@ -247,6 +247,12 @@ shows session titles with a per-session menu (Pin/Unpin, Rename, Archive/Restore
 
 ## Tools
 
+`list_files`, `grep` and `codegraph` skip fixed ignored directories (`.git`, `target`,
+`node_modules`, `.apatracode`, `.harness`) and honour simple patterns from the workspace root
+`.gitignore` (`*.ext`, `dir/`, `path/glob`, `!keep` negations; nested `.gitignore` files are not
+read).
+
+
 Workspace file tools: `read_file`, `write_file` and `edit_file` write atomically (temp file +
 rename, preserving permissions), refuse symlinks and non-UTF-8 files. `apply_patch` accepts
 unified diffs, validates all hunks before writing and rolls back earlier files on failure;

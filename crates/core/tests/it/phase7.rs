@@ -516,3 +516,21 @@ async fn npm_spec_parsing_and_registry_fetch_verify_integrity() {
         .unwrap_err();
     assert!(error.contains("registry"), "{error}");
 }
+
+#[tokio::test]
+async fn ask_user_is_advertised_to_the_model() {
+    let provider = Scripted::new(vec![text_reply("ok")]);
+    let (mut engine, _store) = make_engine(provider.clone(), "ask-schema");
+    let cwd = temp_dir("ask-schema-cwd");
+    let session_id = engine.new_session(&cwd).unwrap();
+    run_turn_text(&mut engine, &session_id, "hi").await;
+    let calls = provider.calls();
+    let tool = calls[0]
+        .tools
+        .iter()
+        .find(|tool| tool.name == "ask_user")
+        .expect("ask_user tool schema");
+    assert_eq!(tool.parameters["properties"]["options"]["minItems"], 2);
+    assert_eq!(tool.parameters["properties"]["options"]["maxItems"], 4);
+    assert!(tool.parameters["properties"]["recommended"].is_object());
+}

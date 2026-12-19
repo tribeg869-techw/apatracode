@@ -1381,3 +1381,47 @@ async fn codegraph_lists_symbols_references_and_outline() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn list_files_grep_and_codegraph_respect_root_gitignore() {
+    use apatracode_tools::{CodeGraphTool, Grep, ListFiles, Tool};
+    use serde_json::json;
+
+    let dir = temp_dir("gitignore");
+    std::fs::write(dir.join(".gitignore"), "*.log\nbuild/\n!keep.log\n").unwrap();
+    std::fs::create_dir_all(dir.join("build")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("keep.log"), "needle kept\n").unwrap();
+    std::fs::write(dir.join("debug.log"), "needle hidden\n").unwrap();
+    std::fs::write(dir.join("build/out.rs"), "fn ignored_build() {}\nneedle\n").unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn visible_fn() {}\n").unwrap();
+    std::fs::write(dir.join("notes.txt"), "needle notes\n").unwrap();
+
+    let listing = ListFiles
+        .execute(json!({"depth": 4, "limit": 100}), &dir)
+        .await
+        .unwrap()
+        .content;
+    assert!(listing.contains("keep.log"), "{listing}");
+    assert!(listing.contains("src/main.rs"), "{listing}");
+    assert!(!listing.contains("debug.log"), "{listing}");
+    assert!(!listing.contains("build/out.rs"), "{listing}");
+
+    let hits = Grep
+        .execute(json!({"query": "needle"}), &dir)
+        .await
+        .unwrap()
+        .content;
+    assert!(hits.contains("notes.txt"), "{hits}");
+    assert!(hits.contains("keep.log"), "{hits}");
+    assert!(!hits.contains("debug.log"), "{hits}");
+    assert!(!hits.contains("build/out.rs"), "{hits}");
+
+    let symbols = CodeGraphTool
+        .execute(json!({"action": "symbols"}), &dir)
+        .await
+        .unwrap()
+        .content;
+    assert!(symbols.contains("visible_fn"), "{symbols}");
+    assert!(!symbols.contains("ignored_build"), "{symbols}");
+}

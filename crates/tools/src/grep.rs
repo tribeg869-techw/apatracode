@@ -18,6 +18,7 @@ fn search_dir(
     needle: &str,
     matches: &mut Vec<String>,
     scanned: &mut usize,
+    rules: &crate::file_util::IgnoreRules,
 ) {
     if *scanned >= MAX_FILES || matches.len() >= MAX_MATCHES {
         return;
@@ -37,6 +38,13 @@ fn search_dir(
         if crate::file_util::is_ignored_name(name) {
             continue;
         }
+        let relative_for_rules = path
+            .strip_prefix(root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if !relative_for_rules.is_empty() && rules.is_ignored(&relative_for_rules, path.is_dir()) {
+            continue;
+        }
         if std::fs::symlink_metadata(&path)
             .map(|meta| meta.file_type().is_symlink())
             .unwrap_or(false)
@@ -44,7 +52,7 @@ fn search_dir(
             continue;
         }
         if path.is_dir() {
-            search_dir(&path, root, needle, matches, scanned);
+            search_dir(&path, root, needle, matches, scanned, rules);
             continue;
         }
         let Ok(meta) = std::fs::metadata(&path) else {
@@ -123,7 +131,8 @@ impl Tool for Grep {
                 .map_err(|e| ToolError(format!("cannot resolve search path: {e}")))?;
             let mut matches = Vec::new();
             let mut scanned = 0;
-            search_dir(&base, &root, &needle, &mut matches, &mut scanned);
+            let rules = crate::file_util::IgnoreRules::load(&root);
+            search_dir(&base, &root, &needle, &mut matches, &mut scanned, &rules);
             let total = matches.len();
             let start = offset.min(total);
             let end = start.saturating_add(limit).min(total);

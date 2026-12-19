@@ -12,7 +12,14 @@ const MAX_WALK_ENTRIES: usize = 5000;
 
 pub struct ListFiles;
 
-fn walk(dir: &Path, root: &Path, depth: usize, max_depth: usize, out: &mut Vec<String>) {
+fn walk(
+    dir: &Path,
+    root: &Path,
+    depth: usize,
+    max_depth: usize,
+    out: &mut Vec<String>,
+    rules: &crate::file_util::IgnoreRules,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -28,12 +35,19 @@ fn walk(dir: &Path, root: &Path, depth: usize, max_depth: usize, out: &mut Vec<S
         if crate::file_util::is_ignored_name(name) {
             continue;
         }
+        let relative = path
+            .strip_prefix(root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if !relative.is_empty() && rules.is_ignored(&relative, path.is_dir()) {
+            continue;
+        }
         if path.is_dir() {
             if depth < max_depth {
-                walk(&path, root, depth + 1, max_depth, out);
+                walk(&path, root, depth + 1, max_depth, out, rules);
             }
-        } else if let Ok(relative) = path.strip_prefix(root) {
-            out.push(relative.to_string_lossy().replace('\\', "/"));
+        } else if !relative.is_empty() {
+            out.push(relative);
         }
     }
 }
@@ -73,7 +87,8 @@ impl Tool for ListFiles {
             let root = std::fs::canonicalize(&cwd)
                 .map_err(|e| ToolError(format!("cannot resolve working directory: {e}")))?;
             let mut out = Vec::new();
-            walk(&root, &root, 1, max_depth, &mut out);
+            let rules = crate::file_util::IgnoreRules::load(&root);
+            walk(&root, &root, 1, max_depth, &mut out, &rules);
             let total = out.len();
             let start = offset.min(total);
             let end = start.saturating_add(limit).min(total);

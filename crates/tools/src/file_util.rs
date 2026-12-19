@@ -159,3 +159,55 @@ pub fn is_sensitive_env_name(name: &str) -> bool {
     .iter()
     .any(|part| upper.contains(part))
 }
+
+/// Root `.gitignore` rules used by directory walkers (simple glob semantics, no nested files).
+#[derive(Debug, Default, Clone)]
+pub struct IgnoreRules {
+    patterns: Vec<String>,
+}
+
+impl IgnoreRules {
+    pub fn load(root: &Path) -> Self {
+        let Ok(text) = fs::read_to_string(root.join(".gitignore")) else {
+            return Self::default();
+        };
+        let patterns = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_string)
+            .collect();
+        Self { patterns }
+    }
+
+    pub fn is_ignored(&self, relative: &str, is_dir: bool) -> bool {
+        let mut ignored = false;
+        for raw in &self.patterns {
+            let (negated, pattern) = match raw.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, raw.as_str()),
+            };
+            let dir_only = pattern.ends_with('/');
+            if dir_only && !is_dir {
+                continue;
+            }
+            let pattern = pattern.trim_end_matches('/');
+            if pattern.is_empty() {
+                continue;
+            }
+            let matched = if let Some(rest) = pattern.strip_prefix('/') {
+                apatracode_skills::glob_match(relative, rest)
+            } else if pattern.contains('/') {
+                apatracode_skills::glob_match(relative, pattern)
+            } else {
+                relative
+                    .split('/')
+                    .any(|segment| apatracode_skills::glob_match(segment, pattern))
+            };
+            if matched {
+                ignored = !negated;
+            }
+        }
+        ignored
+    }
+}
