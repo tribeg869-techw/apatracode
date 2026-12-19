@@ -450,8 +450,12 @@ source registry (`plugin-registry.json`) for folder/archive updates, refuse syml
 escapes, cap archives at 20 MB (30 MB extracted) and rewrite the manifest's `enabled` flag.
 Desktop Settings → **Plugins** lists bundles with enable, Update, Uninstall and a source/URL
 Install field. `plugins/npm_install` (and an `npm:` prefix in the Install field) installs an npm
-package from a local package folder, `node_modules/<name>` or `npm pack` tarball; no npm registry
-network calls are made yet.
+package from a local package folder, `node_modules/<name>` or `npm pack` tarball, or fetches
+`name[@version]` / `@scope/name[@version]` from an npm registry (default
+`https://registry.npmjs.org`, override with the `registry` param or `APATRACODE_NPM_REGISTRY`).
+Registry metadata selects `latest` or the requested version, downloads the tarball (20 MB limit)
+and verifies its `sha512`/`sha256` integrity (or legacy `shasum`), refusing packages with no
+integrity hash.
 
 Plugins may also contribute declarative extensions without any executable code: `agents` maps
 named agent profiles (same shape as the `agents` config block, parsed and validated with user
@@ -494,7 +498,8 @@ provider settings forms (fallback chain, thinking levels, named key pools, proxy
 redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
 picker, automations panel, goal status bar, `oauth.redirectPort`, session
 rename/pin/archive/content search and Markdown rendering with collapsible tool cards (TUI uses
-the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) the file editor (SHA-256 stale-safe save), encrypted backup/restore, roll-up grouping of consecutive tool calls (desktop), side-by-side diff toggle, attachment chips with size/dedupe a localized CLI help text, plugin bundles (skills/instructions/MCP), plugin manager (folder/archive/URL/npm package), policy-gated hooks and `!cmd` commands, the LSP tool and the `codegraph` symbol index are in. M6 packaging/publishing is parked pending user decision. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) the file editor (SHA-256 stale-safe save), encrypted backup/restore, roll-up grouping of consecutive tool calls (desktop), side-by-side diff toggle, attachment chips with size/dedupe a localized CLI help text, plugin bundles (skills/instructions/MCP), plugin manager (folder/archive/URL/npm package), policy-gated hooks and `!cmd` commands, the LSP tool and the `codegraph` symbol index, plus remote npm registry install with integrity
+checks are in. M6 packaging/publishing is parked pending user decision. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

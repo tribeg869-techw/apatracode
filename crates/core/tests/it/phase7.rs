@@ -382,3 +382,137 @@ async fn plugin_shell_commands_require_enable_flag_and_approval() {
         "auto"
     );
 }
+
+fn npm_tar(name: &str) -> Vec<u8> {
+    let manifest = format!("{{\"name\":\"{name}\",\"version\":\"1.0.0\"}}");
+    let mut out = Vec::new();
+    for (path, data) in [
+        ("package/plugin.json", manifest.into_bytes()),
+        ("package/skills/demo/SKILL.md", b"skill body".to_vec()),
+    ] {
+        let mut header = vec![0u8; 512];
+        header[..path.len()].copy_from_slice(path.as_bytes());
+        let size = format!("{:011o}", data.len());
+        header[124..135].copy_from_slice(size.as_bytes());
+        header[156] = b'0';
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&data);
+        let pad = (512 - (data.len() % 512)) % 512;
+        out.extend(std::iter::repeat_n(0u8, pad));
+    }
+    out.extend(vec![0u8; 1024]);
+    out
+}
+
+#[tokio::test]
+async fn npm_spec_parsing_and_registry_fetch_verify_integrity() {
+    use base64::Engine as _;
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use apatracode_core::npm::{fetch_npm_tarball, parse_spec};
+
+    assert_eq!(
+        parse_spec("mockpkg").unwrap(),
+        ("mockpkg".to_string(), None)
+    );
+    assert_eq!(
+        parse_spec("mockpkg@1.2.3").unwrap(),
+        ("mockpkg".to_string(), Some("1.2.3".to_string()))
+    );
+    assert_eq!(
+        parse_spec("@scope/name@2.0.0").unwrap(),
+        ("@scope/name".to_string(), Some("2.0.0".to_string()))
+    );
+    assert!(parse_spec("").is_err());
+    assert!(parse_spec("../escape").is_err());
+    assert!(parse_spec("https://example.test").is_err());
+    assert!(parse_spec("Bad Name").is_err());
+
+    let tar = npm_tar("npmpkg");
+    let sha512 = ring::digest::digest(&ring::digest::SHA512, &tar);
+    let integrity = format!(
+        "sha512-{}",
+        base64::engine::general_purpose::STANDARD.encode(sha512.as_ref())
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let tar_for_server = tar.clone();
+    let integrity_for_server = integrity.clone();
+    tokio::spawn(async move {
+        for _ in 0..12 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 2048];
+            let read = sock.read(&mut buf).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..read]).to_string();
+            let path = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("")
+                .to_string();
+            let (status, content_type, body): (&str, &str, Vec<u8>) =
+                if path.starts_with("/mockpkg") && !path.ends_with(".tgz") {
+                    let metadata = json!({
+                        "dist-tags": {"latest": "1.0.0"},
+                        "versions": {"1.0.0": {"dist": {
+                            "tarball": format!("http://{addr}/pkg.tgz"),
+                            "integrity": integrity_for_server
+                        }}}
+                    });
+                    (
+                        "200 OK",
+                        "application/json",
+                        metadata.to_string().into_bytes(),
+                    )
+                } else if path.starts_with("/badpkg") && !path.ends_with(".tgz") {
+                    let metadata = json!({
+                        "dist-tags": {"latest": "1.0.0"},
+                        "versions": {"1.0.0": {"dist": {
+                            "tarball": format!("http://{addr}/pkg.tgz"),
+                            "integrity": "sha512-AAAA"
+                        }}}
+                    });
+                    (
+                        "200 OK",
+                        "application/json",
+                        metadata.to_string().into_bytes(),
+                    )
+                } else {
+                    ("200 OK", "application/octet-stream", tar_for_server.clone())
+                };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&body).await;
+            let _ = sock.flush().await;
+        }
+    });
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let registry = format!("http://{addr}");
+    let (name, version, bytes) = fetch_npm_tarball(&client, Some(&registry), "mockpkg@1.0.0")
+        .await
+        .unwrap();
+    assert_eq!(name, "mockpkg");
+    assert_eq!(version, "1.0.0");
+    assert_eq!(bytes, tar);
+    let error = fetch_npm_tarball(&client, Some(&registry), "mockpkg@9.9.9")
+        .await
+        .unwrap_err();
+    assert!(error.contains("no version"), "{error}");
+    let error = fetch_npm_tarball(&client, Some(&registry), "badpkg")
+        .await
+        .unwrap_err();
+    assert!(error.contains("integrity"), "{error}");
+    let error = fetch_npm_tarball(&client, Some("ftp://example.test"), "mockpkg")
+        .await
+        .unwrap_err();
+    assert!(error.contains("registry"), "{error}");
+}

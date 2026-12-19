@@ -6,6 +6,7 @@ pub mod config_state;
 pub mod context;
 pub mod doctor;
 pub mod engine;
+pub mod npm;
 pub mod server;
 pub mod session;
 pub mod skills;

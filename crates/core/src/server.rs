@@ -2694,8 +2694,38 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 )
                 .await;
             };
+            let registry = request.params["registry"].as_str().map(str::to_string);
             let path = PathBuf::from(&package);
-            match apatracode_config::plugins::install_npm(&data_dir, &path) {
+            let scoped = package.starts_with('@');
+            let path_like = !scoped
+                && (package.contains('/')
+                    || package.contains('\\')
+                    || package.starts_with('.')
+                    || package.starts_with('~'));
+            let result: Result<apatracode_config::plugins::PluginBundle, String> = if path.exists()
+                || path_like
+            {
+                apatracode_config::plugins::install_npm(&data_dir, &path)
+            } else {
+                match reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(30))
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .build()
+                {
+                    Ok(client) => {
+                        match crate::npm::fetch_npm_tarball(&client, registry.as_deref(), &package)
+                            .await
+                        {
+                            Ok((_name, _version, bytes)) => {
+                                apatracode_config::plugins::install_archive_bytes(&data_dir, &bytes)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                    Err(err) => Err(format!("cannot build HTTP client: {err}")),
+                }
+            };
+            match result {
                 Ok(bundle) => {
                     if let Ok(loaded) = crate::config_state::ConfigState::load(&data_dir) {
                         *engine.lock().await.config_state_mut() = loaded;
