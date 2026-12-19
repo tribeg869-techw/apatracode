@@ -136,9 +136,11 @@ Three columns, all animated:
   the cwd) and a git branch chip when inside a repo. Enter sends, Shift+Enter newlines,
   Esc stops.
 - **Right side panel** (edge handle in the middle of the right edge, `Ctrl+Shift+B`, resizable
-  280–560 px), five tabs (also `Ctrl+1`…`Ctrl+5`): **Changes** (per-file diffs with `+a -r`), **Terminal** (run_command
+  280–560 px), six tabs (also `Ctrl+1`…`Ctrl+6`): **Changes** (per-file diffs with `+a -r`), **Terminal** (run_command
   history, exit code or timeout status, output), **Files** (`list_files` as a collapsible folder
-  tree; click a file to read it), **Context** (session, cwd, model, mode, estimated context and a
+  tree; click a file to read it and **Edit** to open it in the **Editor** tab: code editor with a
+  dirty marker, **Save** through `file/write` with SHA-256 stale-save refusal and **Revert**),
+  **Context** (session, cwd, model, mode, estimated context and a
   `Compact now` button), **Find** (`grep` hits grouped by file; click a hit to read around it).
 - Approval requests replace the composer with a pulsing diff card: `y`/`a`/`n` or the buttons.
 - Settings (`Ctrl+,`): **Models** (default model and test, provider cards with Make default, Test,
@@ -428,7 +430,7 @@ provider settings forms (fallback chain, thinking levels, named key pools, proxy
 redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
 picker, automations panel, goal status bar, `oauth.redirectPort`, session
 rename/pin/archive/content search and Markdown rendering with collapsible tool cards (TUI uses
-the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) and the file editor (SHA-256 stale-safe save) are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

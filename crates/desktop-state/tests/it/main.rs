@@ -1386,3 +1386,59 @@ fn settings_search_matches_tabs_by_words() {
     settings.search = "  ".into();
     assert!(settings.matching_tabs().is_empty());
 }
+
+#[test]
+fn editor_state_tracks_dirty_drafts_stale_errors_and_sha_based_saves() {
+    let mut editor = EditorState::default();
+    assert!(!editor.dirty());
+    assert!(editor.save_params("/w").is_none());
+    editor.open_file(
+        "src/a.rs",
+        &json!({"exists": true, "path": "src/a.rs", "content": "old", "sha256": "a".repeat(64)}),
+    );
+    assert!(!editor.dirty());
+    editor.open.as_mut().unwrap().draft = "new".into();
+    assert!(editor.dirty());
+    let params = editor.save_params("/w").expect("params");
+    assert_eq!(params["content"], "new");
+    assert_eq!(params["path"], "src/a.rs");
+    assert_eq!(params["cwd"], "/w");
+    assert_eq!(params["base_sha256"], "a".repeat(64));
+
+    // A stale or failed save keeps the draft and shows the error.
+    editor.set_error("stale save: file changed on disk".into());
+    assert_eq!(editor.open.as_ref().unwrap().draft, "new");
+    assert!(editor.error.is_some());
+    assert!(editor.dirty());
+
+    editor.apply_save(&json!({"ok": true, "path": "src/a.rs", "sha256": "b".repeat(64)}));
+    assert!(!editor.dirty());
+    assert!(editor.error.is_none());
+    assert_eq!(
+        editor.save_params("/w").unwrap()["base_sha256"],
+        "b".repeat(64)
+    );
+
+    editor.open.as_mut().unwrap().draft = "other".into();
+    editor.revert();
+    assert_eq!(editor.open.as_ref().unwrap().draft, "new");
+    assert!(!editor.dirty());
+
+    // A new file has no base hash until after its first save.
+    editor.open_file(
+        "new.txt",
+        &json!({"exists": false, "path": "new.txt", "content": ""}),
+    );
+    editor.open.as_mut().unwrap().draft = "fresh".into();
+    assert!(
+        editor
+            .save_params("/w")
+            .unwrap()
+            .get("base_sha256")
+            .is_none()
+    );
+    editor.apply_save(&json!({"ok": true, "path": "new.txt", "sha256": "c".repeat(64)}));
+    assert!(editor.open.as_ref().unwrap().exists);
+    editor.close();
+    assert!(editor.open.is_none());
+}

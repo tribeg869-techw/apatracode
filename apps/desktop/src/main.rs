@@ -112,15 +112,17 @@ enum RightTab {
     Changes,
     Terminal,
     Files,
+    Editor,
     Context,
     Find,
 }
 
 impl RightTab {
-    const ALL: [RightTab; 5] = [
+    const ALL: [RightTab; 6] = [
         RightTab::Changes,
         RightTab::Terminal,
         RightTab::Files,
+        RightTab::Editor,
         RightTab::Context,
         RightTab::Find,
     ];
@@ -130,6 +132,7 @@ impl RightTab {
             RightTab::Changes => "Changes",
             RightTab::Terminal => "Terminal",
             RightTab::Files => "Files",
+            RightTab::Editor => "Editor",
             RightTab::Context => "Context",
             RightTab::Find => "Find",
         }
@@ -181,6 +184,8 @@ enum RespKind {
     AutomationChanged,
     SessionAction,
     SessionsSearch,
+    FileRead,
+    FileSaved,
 }
 
 enum Msg {
@@ -295,6 +300,7 @@ struct ApatraApp {
     agents: AgentState,
     automations: AutomationState,
     subagents: SubagentState,
+    editor: EditorState,
     goal_active: bool,
     goal_turns: u32,
     goal_max_turns: u32,
@@ -387,6 +393,7 @@ impl ApatraApp {
             agents: AgentState::default(),
             automations: AutomationState::default(),
             subagents: SubagentState::default(),
+            editor: EditorState::default(),
             goal_active: false,
             goal_turns: 0,
             goal_max_turns: 0,
@@ -1284,6 +1291,16 @@ impl ApatraApp {
                         self.notice(format!("{}: {err}", tr("error")));
                         self.sidebar.clear_search();
                     }
+                    (RespKind::FileRead, Ok(value)) => {
+                        let path = value["path"].as_str().unwrap_or_default().to_string();
+                        self.editor.open_file(&path, &value);
+                        self.side_tab = RightTab::Editor;
+                        self.right_open = true;
+                    }
+                    (RespKind::FileSaved, Ok(value)) => self.editor.apply_save(&value),
+                    (RespKind::FileRead, Err(err)) | (RespKind::FileSaved, Err(err)) => {
+                        self.editor.set_error(err);
+                    }
                     (RespKind::MemoryList, Err(err))
                     | (RespKind::MemoryRemoved, Err(err))
                     | (RespKind::QueueList, Err(err))
@@ -1782,6 +1799,7 @@ impl ApatraApp {
                     RightTab::Changes => self.changes_ui(ui),
                     RightTab::Terminal => self.terminal_ui(ui),
                     RightTab::Files => self.files_ui(ui),
+                    RightTab::Editor => self.editor_ui(ui),
                     RightTab::Context => self.context_ui(ui),
                     RightTab::Find => self.find_ui(ui),
                 }
@@ -1948,17 +1966,33 @@ impl ApatraApp {
                 text_secondary(),
             ));
         });
-        if let Some(preview) = &self.files.preview {
+        if let Some(preview) = self.files.preview.clone() {
+            let mut open_editor = false;
             Frame::new()
                 .fill(bg_raised())
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
-                    ui.label(theme::mono(preview.path.clone(), 12.0, accent2()));
+                    ui.horizontal(|ui| {
+                        ui.label(theme::mono(preview.path.clone(), 12.0, accent2()));
+                        if ui.small_button(tr("Edit")).clicked() {
+                            open_editor = true;
+                        }
+                    });
                     let mut job = theme::mono(preview.content.clone(), 12.0, text_primary());
                     job.wrap.max_width = ui.available_width();
                     ui.label(job);
                 });
+            if open_editor {
+                let path = preview.path.clone();
+                self.request(
+                    RespKind::FileRead,
+                    rpc::FILE_READ,
+                    json!({"cwd": self.cwd, "path": path}),
+                );
+                self.side_tab = RightTab::Editor;
+                self.right_open = true;
+            }
             ui.add_space(6.0);
         }
         if self.files.entries.is_empty() {
@@ -2009,6 +2043,53 @@ impl ApatraApp {
                     }
                 }
             });
+    }
+
+    fn editor_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(file) = self.editor.open.clone() else {
+            ui.label(theme::text(
+                tr("Open a file from the Files panel."),
+                12.0,
+                text_secondary(),
+            ));
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(theme::mono(file.path.clone(), 12.5, accent2()));
+            if self.editor.dirty() {
+                ui.label(theme::text("●", 11.0, warning()));
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button(tr("Save")).clicked()
+                && let Some(params) = self.editor.save_params(&self.cwd)
+            {
+                self.request(RespKind::FileSaved, rpc::FILE_WRITE, params);
+            }
+            if ui.button(tr("Revert")).clicked() {
+                self.editor.revert();
+            }
+        });
+        if let Some(err) = &self.editor.error {
+            ui.label(theme::text(err.clone(), 11.0, error()));
+        }
+        let mut draft = file.draft.clone();
+        let response = ui.add(
+            egui::TextEdit::multiline(&mut draft)
+                .code_editor()
+                .desired_rows(24)
+                .desired_width(f32::INFINITY),
+        );
+        if response.changed()
+            && let Some(open) = self.editor.open.as_mut()
+        {
+            open.draft = draft;
+        }
+        ui.label(theme::text(
+            tr("Save checks the file's SHA-256 and refuses stale overwrites."),
+            10.5,
+            text_secondary(),
+        ));
     }
 
     fn context_ui(&mut self, ui: &mut egui::Ui) {

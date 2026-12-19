@@ -481,6 +481,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Search settings", "Cari pengaturan"),
     ("proxy, memory, thinking…", "proxy, memori, thinking…"),
     ("No matching settings", "Tidak ada pengaturan yang cocok"),
+    ("Editor", "Editor"),
+    ("Revert", "Kembalikan"),
+    (
+        "Open a file from the Files panel.",
+        "Buka file dari panel Files.",
+    ),
+    (
+        "Save checks the file's SHA-256 and refuses stale overwrites.",
+        "Simpan memeriksa SHA-256 file dan menolak timpaan basi.",
+    ),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

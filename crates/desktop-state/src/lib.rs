@@ -1992,6 +1992,84 @@ impl SubagentState {
     }
 }
 
+// ---------- Editor ----------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorFile {
+    pub path: String,
+    pub content: String,
+    pub draft: String,
+    pub base_sha256: Option<String>,
+    pub exists: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct EditorState {
+    pub open: Option<EditorFile>,
+    pub error: Option<String>,
+}
+
+impl EditorState {
+    /// Applies a `file/read` response, opening the file for editing.
+    pub fn open_file(&mut self, path: &str, value: &Value) {
+        let content = value["content"].as_str().unwrap_or_default().to_string();
+        self.open = Some(EditorFile {
+            path: value["path"].as_str().unwrap_or(path).to_string(),
+            draft: content.clone(),
+            content,
+            base_sha256: value["sha256"].as_str().map(str::to_string),
+            exists: value["exists"].as_bool().unwrap_or(false),
+        });
+        self.error = None;
+    }
+
+    pub fn close(&mut self) {
+        self.open = None;
+        self.error = None;
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|file| file.draft != file.content)
+    }
+
+    /// Params for `file/write`, including the SHA-256 the draft was based on.
+    pub fn save_params(&self, cwd: &str) -> Option<Value> {
+        let file = self.open.as_ref()?;
+        let mut params = json!({
+            "cwd": cwd,
+            "path": file.path,
+            "content": file.draft,
+        });
+        if let Some(sha) = &file.base_sha256 {
+            params["base_sha256"] = Value::String(sha.clone());
+        }
+        Some(params)
+    }
+
+    pub fn apply_save(&mut self, value: &Value) {
+        if let Some(file) = self.open.as_mut() {
+            file.content = file.draft.clone();
+            file.base_sha256 = value["sha256"].as_str().map(str::to_string);
+            file.exists = true;
+        }
+        self.error = None;
+    }
+
+    pub fn set_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
+    /// Drops the draft back to the last loaded/saved content.
+    pub fn revert(&mut self) {
+        if let Some(file) = self.open.as_mut() {
+            file.draft = file.content.clone();
+        }
+        self.error = None;
+    }
+}
+
 // ---------- Memory ----------
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

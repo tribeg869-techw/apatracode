@@ -2247,3 +2247,116 @@ async fn subagent_cancel_rpc_reports_unknown_and_validates_params() {
         "{response}"
     );
 }
+
+#[tokio::test]
+async fn file_editor_rpcs_read_write_and_refuse_stale_saves() {
+    let (engine, _store, _dir) = setup(Scripted::new(vec![]), "rpc-editor");
+    let (mut w, mut r) = start(engine).await;
+    let cwd = temp_dir("rpc-editor-cwd");
+    std::fs::write(cwd.join("a.txt"), "hello\n").unwrap();
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "file/read", "params": {"cwd": cwd, "path": "a.txt"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["exists"], true, "{response}");
+    assert_eq!(response["result"]["content"], "hello\n");
+    let first_sha = response["result"]["sha256"].as_str().unwrap().to_string();
+    assert_eq!(first_sha.len(), 64);
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "file/write", "params": {
+            "cwd": cwd, "path": "a.txt", "content": "changed\n", "base_sha256": first_sha
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["ok"], true, "{response}");
+    let second_sha = response["result"]["sha256"].as_str().unwrap().to_string();
+    assert_ne!(second_sha, first_sha);
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("a.txt")).unwrap(),
+        "changed\n"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "file/write", "params": {
+            "cwd": cwd, "path": "a.txt", "content": "stale\n", "base_sha256": first_sha
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("stale save"),
+        "{response}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("a.txt")).unwrap(),
+        "changed\n"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "file/read", "params": {"cwd": cwd, "path": "new.txt"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["exists"], false, "{response}");
+    assert!(response["result"]["sha256"].is_null());
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "file/write", "params": {
+            "cwd": cwd, "path": "new.txt", "content": "brand new\n"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["ok"], true, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 7, "method": "file/write", "params": {
+            "cwd": cwd, "path": "new.txt", "content": "overwrite\n"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("already exists"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 8, "method": "file/read", "params": {"cwd": cwd, "path": "../escape.txt"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(!response["error"].is_null(), "{response}");
+
+    std::fs::write(cwd.join("b.bin"), [0xffu8, 0xfe, 0x00]).unwrap();
+    send(
+        &mut w,
+        json!({"id": 9, "method": "file/read", "params": {"cwd": cwd, "path": "b.bin"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("UTF-8"),
+        "{response}"
+    );
+}

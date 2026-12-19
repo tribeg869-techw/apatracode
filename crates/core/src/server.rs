@@ -197,6 +197,177 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
             )
             .await?;
         }
+        rpc::FILE_READ => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let path = request.params["path"].as_str().map(str::to_string);
+            let (Some(cwd), Some(path)) = (cwd, path) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(request.id), -32602, "missing `cwd` or `path`"),
+                )
+                .await;
+            };
+            let target = match apatracode_tools::resolve_in_cwd(Path::new(&cwd), &path) {
+                Ok(target) => target,
+                Err(err) => {
+                    return write_line(
+                        writer,
+                        &Response::error(Some(request.id), -32000, err.to_string()),
+                    )
+                    .await;
+                }
+            };
+            let bytes = match std::fs::read(&target) {
+                Ok(bytes) => bytes,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            request.id,
+                            json!({
+                                "exists": false,
+                                "path": path,
+                                "content": "",
+                                "sha256": null,
+                            }),
+                        ),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                Err(err) => {
+                    return write_line(
+                        writer,
+                        &Response::error(Some(request.id), -32000, err.to_string()),
+                    )
+                    .await;
+                }
+            };
+            if bytes.len() > 2 * 1024 * 1024 {
+                return write_line(
+                    writer,
+                    &Response::error(
+                        Some(request.id),
+                        -32000,
+                        "file is too large for the editor (over 2 MB)",
+                    ),
+                )
+                .await;
+            }
+            let Ok(content) = String::from_utf8(bytes) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(request.id), -32000, "file is not UTF-8 text"),
+                )
+                .await;
+            };
+            let sha256 = apatracode_tools::file_util::sha256_hex(content.as_bytes());
+            write_line(
+                writer,
+                &Response::ok(
+                    request.id,
+                    json!({
+                        "exists": true,
+                        "path": path,
+                        "content": content,
+                        "sha256": sha256,
+                    }),
+                ),
+            )
+            .await?;
+        }
+        rpc::FILE_WRITE => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let path = request.params["path"].as_str().map(str::to_string);
+            let content = request.params["content"].as_str().map(str::to_string);
+            let (Some(cwd), Some(path), Some(content)) = (cwd, path, content) else {
+                return write_line(
+                    writer,
+                    &Response::error(
+                        Some(request.id),
+                        -32602,
+                        "missing `cwd`, `path` or `content`",
+                    ),
+                )
+                .await;
+            };
+            let base_sha256 = request.params["base_sha256"]
+                .as_str()
+                .or_else(|| request.params["baseSha256"].as_str())
+                .map(str::to_string);
+            let target = match apatracode_tools::resolve_in_cwd(Path::new(&cwd), &path) {
+                Ok(target) => target,
+                Err(err) => {
+                    return write_line(
+                        writer,
+                        &Response::error(Some(request.id), -32000, err.to_string()),
+                    )
+                    .await;
+                }
+            };
+            if let Err(err) = apatracode_tools::file_util::ensure_not_symlink(&target, &path) {
+                return write_line(
+                    writer,
+                    &Response::error(Some(request.id), -32000, err.to_string()),
+                )
+                .await;
+            }
+            let current = std::fs::read(&target).ok();
+            match (&base_sha256, &current) {
+                (Some(base), Some(bytes)) => {
+                    let current_hex = apatracode_tools::file_util::sha256_hex(bytes);
+                    if &current_hex != base {
+                        return write_line(
+                            writer,
+                            &Response::error(
+                                Some(request.id),
+                                -32000,
+                                format!(
+                                    "stale save: file changed on disk (current sha256 {current_hex})"
+                                ),
+                            ),
+                        )
+                        .await;
+                    }
+                }
+                (Some(_), None) => {
+                    return write_line(
+                        writer,
+                        &Response::error(
+                            Some(request.id),
+                            -32000,
+                            "stale save: file no longer exists",
+                        ),
+                    )
+                    .await;
+                }
+                (None, Some(_)) => {
+                    return write_line(
+                        writer,
+                        &Response::error(
+                            Some(request.id),
+                            -32000,
+                            "stale save: file already exists; reload before saving",
+                        ),
+                    )
+                    .await;
+                }
+                (None, None) => {}
+            }
+            if let Err(err) = apatracode_tools::file_util::atomic_write(&target, content.as_bytes())
+            {
+                return write_line(writer, &Response::error(Some(request.id), -32000, err)).await;
+            }
+            let sha256 = apatracode_tools::file_util::sha256_hex(content.as_bytes());
+            write_line(
+                writer,
+                &Response::ok(
+                    request.id,
+                    json!({ "ok": true, "path": path, "sha256": sha256 }),
+                ),
+            )
+            .await?;
+        }
         rpc::APPROVAL_RESPOND => {
             let approval_id = request.params["approval_id"].as_str().map(str::to_string);
             let decision =
