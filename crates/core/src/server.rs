@@ -1,7 +1,7 @@
 //! Line-delimited JSON-RPC server that fronts an [`Engine`].
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use apatracode_protocol::rpc::{self, ClientMessage, Notification, Request, Response};
@@ -474,6 +474,8 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::PLUGINS_UPDATE
         | rpc::PLUGINS_UNINSTALL
         | rpc::PLUGINS_SET_ENABLED
+        | rpc::PLUGINS_NPM_INSTALL
+        | rpc::PLUGINS_RUN_COMMAND
         | rpc::PLUGINS_COMMANDS
         | rpc::AUTOMATION_LIST
         | rpc::AUTOMATION_ADD
@@ -2650,6 +2652,7 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                                 "name": command.name,
                                 "description": command.description,
                                 "prompt": command.prompt,
+                                "shell": command.shell,
                                 "plugin": command.plugin,
                                 "scope": match command.scope {
                                     apatracode_config::plugins::PluginScope::Global => "global",
@@ -2659,6 +2662,91 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         })
                         .collect();
                     write_line(writer, &Response::ok(id, json!({ "commands": items }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::PLUGINS_NPM_INSTALL => {
+            let Some(package) = request.params["package"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `package`"),
+                )
+                .await;
+            };
+            if package.trim().is_empty() {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "`package` must not be empty"),
+                )
+                .await;
+            }
+            let data_dir = {
+                let guard = engine.lock().await;
+                guard.config_state().data_dir()
+            };
+            let Some(data_dir) = data_dir else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "no data directory configured"),
+                )
+                .await;
+            };
+            let path = PathBuf::from(&package);
+            match apatracode_config::plugins::install_npm(&data_dir, &path) {
+                Ok(bundle) => {
+                    if let Ok(loaded) = crate::config_state::ConfigState::load(&data_dir) {
+                        *engine.lock().await.config_state_mut() = loaded;
+                    }
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            id,
+                            json!({
+                                "name": bundle.name,
+                                "directory": bundle.directory,
+                            }),
+                        ),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::PLUGINS_RUN_COMMAND => {
+            let name = request.params["name"].as_str().map(str::to_string);
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let arguments = request.params["arguments"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let session_id = request.params["session_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let (Some(name), Some(cwd)) = (name, cwd) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `name` or `cwd`"),
+                )
+                .await;
+            };
+            match engine
+                .lock()
+                .await
+                .run_plugin_command(&session_id, Path::new(&cwd), &name, &arguments)
+                .await
+            {
+                Ok((ok, output)) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "ok": ok, "output": output })),
+                    )
+                    .await?;
                 }
                 Err(err) => {
                     write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;

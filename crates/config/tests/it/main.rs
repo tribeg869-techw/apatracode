@@ -1162,3 +1162,106 @@ fn lsp_config_validates_servers_and_round_trips() {
     }
     assert!(config.validate().unwrap_err().contains("duplicate"));
 }
+
+#[test]
+fn npm_package_installs_from_folder_and_tarball() {
+    use apatracode_config::plugins::{install_npm, installed_plugins};
+
+    let data = temp_dir("npm-plugin-data");
+    let package = temp_dir("npm-plugin-package");
+    std::fs::create_dir_all(package.join("skills")).unwrap();
+    std::fs::write(
+        package.join("plugin.json"),
+        r#"{"name":"npmkit","version":"0.1.0","skills":"skills"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(package.join("skills/one")).unwrap();
+    std::fs::write(package.join("skills/one/SKILL.md"), "one").unwrap();
+    let bundle = install_npm(&data, &package).unwrap();
+    assert_eq!(bundle.name, "npmkit");
+    assert_eq!(bundle.version.as_deref(), Some("0.1.0"));
+    assert!(data.join("plugins/npmkit/plugin.json").exists());
+    let installed = installed_plugins(&data);
+    assert_eq!(installed.len(), 1);
+    let canonical_package = std::fs::canonicalize(&package).unwrap();
+    assert_eq!(
+        installed[0].source.as_deref(),
+        Some(canonical_package.to_string_lossy().as_ref())
+    );
+
+    // A node_modules/<name> folder works the same way.
+    let modules = temp_dir("npm-modules");
+    let scoped = modules.join("@scope").join("kit2");
+    std::fs::create_dir_all(&scoped).unwrap();
+    std::fs::write(scoped.join("plugin.json"), r#"{"name":"scoped-kit"}"#).unwrap();
+    let bundle = install_npm(&data, &scoped).unwrap();
+    assert_eq!(bundle.name, "scoped-kit");
+
+    // Reinstalling the same package is refused, mirroring folder installs.
+    assert!(
+        install_npm(&data, &package)
+            .unwrap_err()
+            .contains("already installed")
+    );
+
+    // Missing package path fails clearly.
+    assert!(
+        install_npm(&data, &package.join("missing.txt"))
+            .unwrap_err()
+            .contains("not found")
+    );
+}
+
+#[test]
+fn plugin_shell_commands_validate_and_list() {
+    use apatracode_config::plugins::{PluginScope, load_manifest, plugin_commands};
+
+    let workspace = temp_dir("plugin-shell-cmd-ws");
+    let root = workspace.join(".apatracode/plugins/shellkit");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("plugin.json"),
+        r#"{"name":"shellkit","commands":[
+            {"name":"echo","description":"Echo args","shell":"echo $ARGUMENTS"},
+            {"name":"promptonly","prompt":"Say $ARGUMENTS"}
+        ]}"#,
+    )
+    .unwrap();
+    let bundle = load_manifest(&root, PluginScope::Workspace).unwrap();
+    assert_eq!(bundle.commands[0].shell.as_deref(), Some("echo $ARGUMENTS"));
+    assert!(bundle.commands[0].prompt.is_empty());
+    let commands = plugin_commands(&Config::default(), None, Some(&workspace)).unwrap();
+    assert_eq!(
+        commands
+            .iter()
+            .find(|command| command.name == "echo")
+            .unwrap()
+            .shell
+            .as_deref(),
+        Some("echo $ARGUMENTS")
+    );
+    assert!(
+        commands
+            .iter()
+            .find(|command| command.name == "promptonly")
+            .unwrap()
+            .shell
+            .is_none()
+    );
+    let bad = write_plugin(
+        &workspace.join(".apatracode/plugins"),
+        "empty-cmd",
+        r#"{"name":"nope","commands":[{"name":"x"}]}"#,
+    );
+    assert!(load_manifest(&bad, PluginScope::Workspace).is_err());
+    let long_shell = format!(
+        r#"{{"name":"long","commands":[{{"name":"x","shell":"{}"}}]}}"#,
+        "x".repeat(2001)
+    );
+    let long = write_plugin(
+        &workspace.join(".apatracode/plugins"),
+        "long-cmd",
+        &long_shell,
+    );
+    assert!(load_manifest(&long, PluginScope::Workspace).is_err());
+}

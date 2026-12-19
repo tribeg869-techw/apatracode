@@ -25,7 +25,11 @@ pub struct PluginCommand {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub prompt: String,
+    /// Optional shell command (`!cmd`); executes only when `plugins.hooksEnabled` is true.
+    #[serde(default)]
+    pub shell: Option<String>,
 }
 
 /// Lifecycle event a plugin hook attaches to.
@@ -66,6 +70,7 @@ pub struct AvailablePluginCommand {
     pub name: String,
     pub description: String,
     pub prompt: String,
+    pub shell: Option<String>,
     pub plugin: String,
     pub scope: PluginScope,
 }
@@ -258,9 +263,23 @@ pub fn load_manifest(directory: &Path, scope: PluginScope) -> Result<PluginBundl
                     command.name
                 )));
             }
-            if command.prompt.trim().is_empty() {
+            let shell = command
+                .shell
+                .as_deref()
+                .map(str::trim)
+                .filter(|shell| !shell.is_empty())
+                .map(str::to_string);
+            if command.prompt.trim().is_empty() && shell.is_none() {
                 return Err(ConfigError::Parse(format!(
-                    "plugin `{name}`: command `{command_name}` needs a prompt"
+                    "plugin `{name}`: command `{command_name}` needs a prompt or shell command"
+                )));
+            }
+            if shell
+                .as_deref()
+                .is_some_and(|shell| shell.chars().count() > 2000)
+            {
+                return Err(ConfigError::Parse(format!(
+                    "plugin `{name}`: command `{command_name}` shell must be at most 2000 characters"
                 )));
             }
             if commands
@@ -275,6 +294,7 @@ pub fn load_manifest(directory: &Path, scope: PluginScope) -> Result<PluginBundl
                 name: command_name.to_string(),
                 description: command.description,
                 prompt: command.prompt,
+                shell,
             });
         }
     }
@@ -434,6 +454,7 @@ pub fn plugin_commands(
                     name: command.name.clone(),
                     description: command.description.clone(),
                     prompt: command.prompt.clone(),
+                    shell: command.shell.clone(),
                     plugin: bundle.name.clone(),
                     scope: bundle.scope,
                 },
@@ -955,6 +976,28 @@ fn install_extracted(
     registry.installed.sort_by(|a, b| a.name.cmp(&b.name));
     write_registry(data_dir, &registry)?;
     load_manifest(&dest, PluginScope::Global).map_err(|error| error.to_string())
+}
+
+/// Installs an npm package as a plugin: a tarball (.tgz/.zip, e.g. `npm pack` output),
+/// an unpacked package folder, or a `node_modules/<name>` folder. The bundle is the
+/// package itself: plugin.json at its root or one folder down (npm tarball layout).
+pub fn install_npm(data_dir: &Path, source: &Path) -> Result<PluginBundle, String> {
+    if !source.exists() {
+        return Err(format!("npm package `{}` was not found", source.display()));
+    }
+    if source.is_dir() {
+        return install_folder(data_dir, source);
+    }
+    if source.is_file() {
+        return install_archive_bytes(
+            data_dir,
+            &fs::read(source).map_err(|error| error.to_string())?,
+        );
+    }
+    Err(format!(
+        "npm package `{}` is neither a file nor a directory",
+        source.display()
+    ))
 }
 
 /// Installs a plugin from a zip, tar or tar.gz archive file; updates can re-read the archive.

@@ -194,6 +194,8 @@ enum RespKind {
     PluginList,
     PluginChanged,
     PluginCommands,
+    PluginNpmInstall,
+    PluginCommandRun,
 }
 
 enum Msg {
@@ -841,6 +843,20 @@ impl ApatraApp {
                         self.start_turn_text(expanded);
                         return;
                     }
+                    if self.plugins.shell_command(name, rest).is_some() {
+                        self.input.clear();
+                        self.request(
+                            RespKind::PluginCommandRun,
+                            rpc::PLUGINS_RUN_COMMAND,
+                            json!({
+                                "name": name,
+                                "cwd": self.cwd,
+                                "arguments": rest,
+                                "session_id": self.session_id
+                            }),
+                        );
+                        return;
+                    }
                 }
             }
         }
@@ -1398,12 +1414,44 @@ impl ApatraApp {
                             json!({"cwd": self.cwd}),
                         );
                         self.request(RespKind::Config, rpc::CONFIG_GET, json!({}));
+                        self.request(
+                            RespKind::PluginCommands,
+                            rpc::PLUGINS_COMMANDS,
+                            json!({"cwd": self.cwd}),
+                        );
                     }
                     (RespKind::PluginList, Err(err)) | (RespKind::PluginChanged, Err(err)) => {
                         self.plugins.set_error(err);
                     }
                     (RespKind::PluginCommands, Ok(value)) => self.plugins.apply_commands(&value),
                     (RespKind::PluginCommands, Err(err)) => self.plugins.set_error(err),
+                    (RespKind::PluginNpmInstall, Ok(value)) => {
+                        let name = value["name"].as_str().unwrap_or_default();
+                        let message = format!("{}: {name}", tr("Installed"));
+                        self.plugins.apply_report(message);
+                        self.request(
+                            RespKind::PluginList,
+                            rpc::PLUGINS_LIST,
+                            json!({"cwd": self.cwd}),
+                        );
+                        self.request(
+                            RespKind::PluginCommands,
+                            rpc::PLUGINS_COMMANDS,
+                            json!({"cwd": self.cwd}),
+                        );
+                    }
+                    (RespKind::PluginNpmInstall, Err(err)) => self.plugins.set_error(err),
+                    (RespKind::PluginCommandRun, Ok(value)) => {
+                        let ok = value["ok"].as_bool().unwrap_or(false);
+                        let output = value["output"].as_str().unwrap_or_default();
+                        self.notice(format!(
+                            "{}: {output}",
+                            if ok { tr("ok") } else { tr("error") }
+                        ));
+                    }
+                    (RespKind::PluginCommandRun, Err(err)) => {
+                        self.notice(format!("{}: {err}", tr("error")));
+                    }
                     (_, Err(err)) => {
                         self.timeline.cards.push(Card::Notice {
                             text: format!("error: {err}"),
@@ -4418,7 +4466,12 @@ impl ApatraApp {
                             if ui.button(tr("Install")).clicked()
                                 && let Some(params) = self.plugins.install_params()
                             {
-                                self.request(RespKind::PluginChanged, rpc::PLUGINS_INSTALL, params);
+                                let method = if params.get("package").is_some() {
+                                    rpc::PLUGINS_NPM_INSTALL
+                                } else {
+                                    rpc::PLUGINS_INSTALL
+                                };
+                                self.request(RespKind::PluginNpmInstall, method, params);
                             }
                         });
                         if let Some(report) = &self.plugins.report {

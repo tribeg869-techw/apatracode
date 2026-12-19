@@ -449,14 +449,19 @@ folder or root `plugin.json`) or an http(s) archive URL into `<data_dir>/plugins
 source registry (`plugin-registry.json`) for folder/archive updates, refuse symlinks/path
 escapes, cap archives at 20 MB (30 MB extracted) and rewrite the manifest's `enabled` flag.
 Desktop Settings → **Plugins** lists bundles with enable, Update, Uninstall and a source/URL
-Install field.
+Install field. `plugins/npm_install` (and an `npm:` prefix in the Install field) installs an npm
+package from a local package folder, `node_modules/<name>` or `npm pack` tarball; no npm registry
+network calls are made yet.
 
 Plugins may also contribute declarative extensions without any executable code: `agents` maps
 named agent profiles (same shape as the `agents` config block, parsed and validated with user
 config profiles taking precedence) and `commands` declares prompt templates
 `{name, description, prompt}` where `$ARGUMENTS` is replaced by the text after the command.
 `plugins/commands` lists enabled commands (workspace overrides global by name) and the desktop
-composer expands `/name args` into the prompt.
+composer expands `/name args` into the prompt. A command may instead declare `shell` (`!cmd`
+shorthand): `$ARGUMENTS` is substituted into the shell line, it still requires
+`plugins.hooksEnabled`, asks for approval (Blaze auto-runs), uses a 30s timeout with scrubbed
+environment and output capped at 4000 chars via `plugins/run_command`.
 
 Plugins may declare `hooks`: `[{event: "before_turn" | "after_turn", command, timeoutSeconds?}]`.
 Hooks run only when top-level `plugins.hooksEnabled` is true. Without an OS sandbox, isolation is
@@ -474,7 +479,9 @@ server is configured the `lsp` tool becomes available with actions `diagnostics`
 `server` override). It speaks Content-Length framed JSON-RPC to the server over stdio, applies
 the same scrubbed environment, uses 10s initialize/request timeouts and waits up to 2s for
 diagnostics, and runs with execute risk so Guard/Forge ask before starting a server. A
-CodeGraph-style whole-repository index is not implemented.
+A CodeGraph-style symbol index is available separately through the read-only `codegraph` tool
+(`symbols` with optional query, `references` with word-boundary matching, `outline` for one file),
+which scans up to 1000 workspace files (512 KB each, 20 MB total) and skips ignored directories.
 
 ## Status
 
@@ -487,7 +494,7 @@ provider settings forms (fallback chain, thinking levels, named key pools, proxy
 redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
 picker, automations panel, goal status bar, `oauth.redirectPort`, session
 rename/pin/archive/content search and Markdown rendering with collapsible tool cards (TUI uses
-the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) the file editor (SHA-256 stale-safe save), encrypted backup/restore, roll-up grouping of consecutive tool calls (desktop), side-by-side diff toggle, attachment chips with size/dedupe a localized CLI help text, plugin bundles (skills/instructions/MCP) and a local-folder plugin manager are in. Phase 8 PL3 hooks/LSP and M6 packaging remain. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) the file editor (SHA-256 stale-safe save), encrypted backup/restore, roll-up grouping of consecutive tool calls (desktop), side-by-side diff toggle, attachment chips with size/dedupe a localized CLI help text, plugin bundles (skills/instructions/MCP), plugin manager (folder/archive/URL/npm package), policy-gated hooks and `!cmd` commands, the LSP tool and the `codegraph` symbol index are in. M6 packaging/publishing is parked pending user decision. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

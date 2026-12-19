@@ -300,3 +300,85 @@ async fn plugin_hooks_require_enable_flag_and_approval() {
     )), "{events:?}");
     assert!(approver.requests().is_empty());
 }
+
+#[tokio::test]
+async fn plugin_shell_commands_require_enable_flag_and_approval() {
+    use apatracode_config::PermissionPreset;
+    use apatracode_protocol::ApprovalDecision;
+
+    let workspace = temp_dir("plugin-cmd-ws");
+    let plugin = workspace.join(".apatracode/plugins/cmdkit");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.json"),
+        r#"{"name":"cmdkit","commands":[
+            {"name":"write","shell":"echo $ARGUMENTS > cmd.txt"},
+            {"name":"say","prompt":"Say $ARGUMENTS"}
+        ]}"#,
+    )
+    .unwrap();
+
+    let provider = Scripted::new(vec![]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::AllowOnce]);
+    let (engine, _store) = make_engine_approver(provider, "cmd-disabled", approver.clone());
+    let mut engine = engine;
+    engine.config_state_mut().config.permission = PermissionPreset::Forge;
+    let error = engine
+        .run_plugin_command("s1", &workspace, "write", "hello")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("disabled"), "{error}");
+
+    engine.config_state_mut().config.plugins.hooks_enabled = true;
+    let (ok, output) = engine
+        .run_plugin_command("s1", &workspace, "write", "hello")
+        .await
+        .unwrap();
+    assert!(ok, "{output}");
+    assert!(workspace.join("cmd.txt").exists());
+    assert_eq!(approver.requests().len(), 1);
+    assert!(approver.requests()[0].summary.contains("cmdkit"));
+    let error = engine
+        .run_plugin_command("s1", &workspace, "say", "hi")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not an executable"), "{error}");
+    assert!(
+        engine
+            .run_plugin_command("s1", &workspace, "missing", "")
+            .await
+            .is_err()
+    );
+
+    let provider = Scripted::new(vec![]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::Deny]);
+    let (engine, _store) = make_engine_approver(provider, "cmd-denied", approver.clone());
+    let mut engine = engine;
+    engine.config_state_mut().config.plugins.hooks_enabled = true;
+    let (ok, output) = engine
+        .run_plugin_command("s1", &workspace, "write", "nope")
+        .await
+        .unwrap();
+    assert!(!ok);
+    assert!(output.contains("denied"), "{output}");
+
+    // Blaze runs executable commands without prompting.
+    let provider = Scripted::new(vec![]);
+    let approver = RecordingApprover::new(vec![]);
+    let (engine, _store) = make_engine_approver(provider, "cmd-blaze", approver.clone());
+    let mut engine = engine;
+    engine.config_state_mut().config.permission = PermissionPreset::Blaze;
+    engine.config_state_mut().config.plugins.hooks_enabled = true;
+    let (ok, _) = engine
+        .run_plugin_command("s1", &workspace, "write", "auto")
+        .await
+        .unwrap();
+    assert!(ok);
+    assert!(approver.requests().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("cmd.txt"))
+            .unwrap()
+            .trim(),
+        "auto"
+    );
+}

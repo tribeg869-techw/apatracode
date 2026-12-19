@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 pub mod background;
+pub mod codegraph;
 pub mod diff;
 pub mod edit_file;
 pub mod file_history;
@@ -31,6 +32,7 @@ pub mod write_file;
 pub use background::{
     BackgroundKillTool, BackgroundListTool, BackgroundShell, BackgroundStartTool,
 };
+pub use codegraph::CodeGraphTool;
 pub use edit_file::EditFile;
 pub use file_history::{FileHistoryTool, FileRestoreTool};
 pub use file_ops::{DeleteFile, MoveFile};

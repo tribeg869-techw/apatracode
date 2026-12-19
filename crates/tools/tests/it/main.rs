@@ -1297,3 +1297,87 @@ fn sensitive_env_names_are_scrubbed_for_child_processes() {
         assert!(!is_sensitive_env_name(safe), "{safe}");
     }
 }
+
+#[tokio::test]
+async fn codegraph_lists_symbols_references_and_outline() {
+    use apatracode_tools::{CodeGraphTool, Tool};
+    use serde_json::json;
+
+    let dir = temp_dir("codegraph");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn alpha() {\n    helper();\n}\nstruct Beta {\n    value: u32,\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.py"),
+        "class Widget:\n    pass\n\ndef render(alpha):\n    return alpha\n",
+    )
+    .unwrap();
+    let tool = CodeGraphTool;
+    assert_eq!(tool.spec().id, "codegraph");
+    assert_eq!(tool.spec().risk, Risk::Read);
+
+    let symbols = tool
+        .execute(json!({"action": "symbols"}), &dir)
+        .await
+        .unwrap()
+        .content;
+    assert!(symbols.contains("src/lib.rs:1 function alpha"), "{symbols}");
+    assert!(symbols.contains("src/lib.rs:4 struct Beta"), "{symbols}");
+    assert!(symbols.contains("src/main.py:1 class Widget"), "{symbols}");
+    assert!(
+        symbols.contains("src/main.py:4 function render"),
+        "{symbols}"
+    );
+
+    let filtered = tool
+        .execute(json!({"action": "symbols", "query": "wid"}), &dir)
+        .await
+        .unwrap()
+        .content;
+    assert!(filtered.contains("Widget"), "{filtered}");
+    assert!(!filtered.contains("alpha"), "{filtered}");
+
+    let refs = tool
+        .execute(json!({"action": "references", "symbol": "alpha"}), &dir)
+        .await
+        .unwrap()
+        .content;
+    assert!(refs.contains("src/lib.rs:1"), "{refs}");
+    assert!(refs.contains("src/main.py:4"), "{refs}");
+    assert!(refs.contains("src/main.py:5"), "{refs}");
+    assert_eq!(refs.lines().count(), 3, "{refs}");
+
+    let outline = tool
+        .execute(json!({"action": "outline", "path": "src/lib.rs"}), &dir)
+        .await
+        .unwrap()
+        .content;
+    assert!(outline.contains("function alpha"), "{outline}");
+    assert!(outline.contains("struct Beta"), "{outline}");
+    assert!(!outline.contains("Widget"), "{outline}");
+
+    // Ignored directories and missing/unsafe paths behave clearly.
+    std::fs::create_dir_all(dir.join("target")).unwrap();
+    std::fs::write(dir.join("target/gen.rs"), "fn ignored() {}\n").unwrap();
+    let symbols = tool
+        .execute(json!({"action": "symbols"}), &dir)
+        .await
+        .unwrap()
+        .content;
+    assert!(!symbols.contains("ignored"), "{symbols}");
+    assert!(
+        tool.execute(json!({"action": "references"}), &dir)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("symbol")
+    );
+    assert!(
+        tool.execute(json!({"action": "outline", "path": "../x.rs"}), &dir)
+            .await
+            .is_err()
+    );
+}

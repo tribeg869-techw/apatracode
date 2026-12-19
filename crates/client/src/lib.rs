@@ -233,6 +233,7 @@ fn build_registry(
             config: config.memory.clone(),
         }));
     }
+    registry.register(Arc::new(apatracode_tools::CodeGraphTool));
     if !config.lsp.servers.is_empty() {
         registry.register(Arc::new(apatracode_tools::LspTool::new(config.lsp.clone())));
     }

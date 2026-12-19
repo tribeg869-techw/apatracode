@@ -495,6 +495,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Inline", "Sebaris"),
     ("Side-by-side", "Berdampingan"),
     ("Plugins", "Plugin"),
+    ("Installed", "Terpasang"),
     ("Plugin source folder", "Folder sumber plugin"),
     ("Install", "Pasang"),
     ("Uninstall", "Copot"),

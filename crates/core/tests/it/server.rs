@@ -2763,3 +2763,152 @@ async fn plugin_commands_rpc_returns_workspace_commands() {
     assert_eq!(listed["agents"][0], "plugin_reviewer", "{response}");
     assert_eq!(listed["commands"][0], "review");
 }
+
+#[tokio::test]
+async fn plugin_npm_install_rpc_installs_package_folders() {
+    let dir = temp_dir("rpc-npm-plugin");
+    let store = SessionStore::new(dir.join("sessions"));
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:m".into());
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let package = temp_dir("rpc-npm-package");
+    std::fs::write(
+        package.join("plugin.json"),
+        r#"{"name":"npmrpc","version":"0.2.0"}"#,
+    )
+    .unwrap();
+    send(
+        &mut w,
+        json!({"id": 2, "method": "plugins/npm_install", "params": {"package": package}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["name"], "npmrpc", "{response}");
+    assert!(dir.join("plugins/npmrpc/plugin.json").exists());
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "plugins/npm_install", "params": {"package": ""}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(!response["error"].is_null(), "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "plugins/npm_install", "params": {"package": "missing-package-xyz"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not found"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "plugins/list", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["plugins"][0]["name"], "npmrpc");
+}
+
+#[tokio::test]
+async fn plugin_run_command_rpc_runs_enabled_shell_commands() {
+    use apatracode_config::PermissionPreset;
+
+    let dir = temp_dir("rpc-plugin-run");
+    let store = SessionStore::new(dir.join("sessions"));
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.permission = PermissionPreset::Blaze;
+    state.config.plugins.hooks_enabled = true;
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let workspace = temp_dir("rpc-plugin-run-ws");
+    let plugin = workspace.join(".apatracode/plugins/runner");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.json"),
+        r#"{"name":"runner","commands":[
+            {"name":"echo","shell":"echo $ARGUMENTS"},
+            {"name":"say","prompt":"Say $ARGUMENTS"}
+        ]}"#,
+    )
+    .unwrap();
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "plugins/commands", "params": {"cwd": workspace}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let commands = response["result"]["commands"].as_array().unwrap();
+    let echo = commands.iter().find(|item| item["name"] == "echo").unwrap();
+    assert_eq!(echo["shell"], "echo $ARGUMENTS", "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "plugins/run_command", "params": {
+            "name": "echo", "cwd": workspace, "arguments": "hello-rpc"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["ok"], true, "{response}");
+    assert!(
+        response["result"]["output"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("hello-rpc"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "plugins/run_command", "params": {
+            "name": "say", "cwd": workspace, "arguments": "x"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not an executable"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "plugins/run_command", "params": {
+            "name": "missing", "cwd": workspace
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(!response["error"].is_null(), "{response}");
+}

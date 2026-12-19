@@ -2062,6 +2062,7 @@ pub struct PluginCommandRow {
     pub name: String,
     pub description: String,
     pub prompt: String,
+    pub shell: Option<String>,
     pub plugin: String,
 }
 
@@ -2119,6 +2120,7 @@ impl PluginsState {
                                 .unwrap_or_default()
                                 .to_string(),
                             prompt: item["prompt"].as_str().unwrap_or_default().to_string(),
+                            shell: item["shell"].as_str().map(str::to_string),
                             plugin: item["plugin"].as_str().unwrap_or_default().to_string(),
                         })
                     })
@@ -2127,10 +2129,20 @@ impl PluginsState {
             .unwrap_or_default();
     }
 
-    /// Expands `/name args` for a plugin command; returns `None` when unknown.
+    /// Expands `/name args` for a prompt plugin command; `None` when unknown or executable.
     pub fn expand_command(&self, name: &str, arguments: &str) -> Option<String> {
         let command = self.commands.iter().find(|row| row.name == name)?;
+        if command.shell.is_some() {
+            return None;
+        }
         Some(command.prompt.replace("$ARGUMENTS", arguments.trim()))
+    }
+
+    /// Shell text for an executable plugin command, with `$ARGUMENTS` replaced.
+    pub fn shell_command(&self, name: &str, arguments: &str) -> Option<String> {
+        let command = self.commands.iter().find(|row| row.name == name)?;
+        let shell = command.shell.as_ref()?;
+        Some(shell.replace("$ARGUMENTS", arguments.trim()))
     }
 
     pub fn install_params(&mut self) -> Option<Value> {
@@ -2141,6 +2153,14 @@ impl PluginsState {
         }
         if source.starts_with("http://") || source.starts_with("https://") {
             return Some(json!({ "url": source }));
+        }
+        if source.starts_with("npm:") {
+            let package = source.trim_start_matches("npm:").trim().to_string();
+            if package.is_empty() {
+                self.error = Some("npm package name or path is required".to_string());
+                return None;
+            }
+            return Some(json!({ "package": package }));
         }
         Some(json!({ "source": source }))
     }

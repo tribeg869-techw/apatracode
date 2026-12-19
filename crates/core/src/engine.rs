@@ -1753,6 +1753,74 @@ impl Engine {
         Ok(Some((outcome.0, outcome.1, change)))
     }
 
+    /// Runs an executable plugin command (`!cmd`) after the same approval gate as hooks.
+    pub async fn run_plugin_command(
+        &mut self,
+        session_id: &str,
+        cwd: &Path,
+        name: &str,
+        arguments: &str,
+    ) -> Result<(bool, String), EngineError> {
+        let data_dir = self.config.data_dir();
+        let commands = apatracode_config::plugins::plugin_commands(
+            &self.config.config,
+            data_dir.as_deref(),
+            Some(cwd),
+        )
+        .map_err(|error| EngineError::Config(error.to_string()))?;
+        let Some(command) = commands.into_iter().find(|command| command.name == name) else {
+            return Err(EngineError::Config(format!(
+                "unknown plugin command `{name}`"
+            )));
+        };
+        let Some(shell) = command.shell.clone() else {
+            return Err(EngineError::Config(format!(
+                "plugin command `{name}` is not an executable command"
+            )));
+        };
+        if !self.config.config.plugins.hooks_enabled {
+            return Err(EngineError::Config(
+                "plugin commands are disabled; set plugins.hooksEnabled to true".into(),
+            ));
+        }
+        let allow_key = format!("command:{}:{}", command.plugin, command.name);
+        let auto = matches!(self.permission(session_id), PermissionPreset::Blaze);
+        if !auto && !self.is_allowed(session_id, &allow_key) {
+            let request = ApprovalRequest {
+                approval_id: uuid::Uuid::new_v4().to_string(),
+                session_id: session_id.to_string(),
+                tool: allow_key.clone(),
+                risk: "execute".to_string(),
+                summary: format!(
+                    "run plugin command {}/{} — {shell}",
+                    command.plugin, command.name
+                ),
+                diff: None,
+            };
+            let approver = self.approver.clone();
+            match approver.approve(request).await {
+                ApprovalDecision::Deny => {
+                    return Ok((false, "denied by the user".to_string()));
+                }
+                ApprovalDecision::AllowSession => {
+                    self.allowlists
+                        .entry(session_id.to_string())
+                        .or_default()
+                        .insert(allow_key);
+                }
+                ApprovalDecision::AllowOnce => {}
+            }
+        }
+        let hook = apatracode_config::plugins::PluginHook {
+            event: apatracode_config::plugins::HookEvent::BeforeTurn,
+            command: shell.replace("$ARGUMENTS", arguments.trim()),
+            timeout_seconds: 30,
+            plugin: command.plugin.clone(),
+        };
+        let token = CancellationToken::new();
+        Ok(self.run_hook_command(&hook, cwd, &token).await)
+    }
+
     /// Runs enabled plugin hooks for `event`. Hooks are denied unless explicitly
     /// enabled in config, then approved (Blaze auto-runs) with a timeout and no secrets in env.
     async fn run_plugin_hooks(
