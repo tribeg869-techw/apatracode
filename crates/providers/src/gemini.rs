@@ -227,7 +227,11 @@ async fn run(
                 if let Some(text) = part["text"].as_str()
                     && !text.is_empty()
                 {
-                    let _ = tx.send(Ok(ProviderEvent::TextDelta(text.to_string())));
+                    if part["thought"].as_bool() == Some(true) {
+                        let _ = tx.send(Ok(ProviderEvent::ThinkingDelta(text.to_string())));
+                    } else {
+                        let _ = tx.send(Ok(ProviderEvent::TextDelta(text.to_string())));
+                    }
                 }
                 if let Some(call) = part.get("functionCall") {
                     call_counter += 1;

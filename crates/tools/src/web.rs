@@ -83,17 +83,26 @@ impl Tool for WebFetchTool {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let body = response
-            .text()
+        let bytes = response
+            .bytes()
             .await
             .map_err(|error| ToolError(format!("cannot read response: {error}")))?;
-        let is_html = content_type.contains("text/html") || content_type.contains("xhtml");
+        let is_pdf = content_type.contains("application/pdf") || bytes.starts_with(b"%PDF");
+        let body = if is_pdf {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&bytes).to_string()
+        };
+        let is_html =
+            !is_pdf && (content_type.contains("text/html") || content_type.contains("xhtml"));
         let images = if is_html {
             extract_image_urls(&body)
         } else {
             Vec::new()
         };
-        let mut text = if is_html {
+        let mut text = if is_pdf {
+            crate::net::extract_pdf_text(&bytes).map_err(ToolError)?
+        } else if is_html {
             extract_html_text(&body)
         } else if content_type.starts_with("text/")
             || content_type.contains("json")
@@ -103,7 +112,7 @@ impl Tool for WebFetchTool {
             body
         } else {
             return Err(ToolError(format!(
-                "unsupported content type `{content_type}` (PDF extraction is not available)"
+                "unsupported content type `{content_type}`"
             )));
         };
         if let Some(find) = args["find"].as_str().filter(|find| !find.trim().is_empty()) {

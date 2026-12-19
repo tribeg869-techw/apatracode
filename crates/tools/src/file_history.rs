@@ -48,6 +48,30 @@ fn sanitize_id(path: &str) -> String {
     out
 }
 
+fn compress_blob(data: &[u8]) -> Vec<u8> {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    if encoder.write_all(data).is_err() {
+        return data.to_vec();
+    }
+    encoder.finish().unwrap_or_else(|_| data.to_vec())
+}
+
+/// Decompresses a recorded blob, also accepting legacy uncompressed copies.
+pub fn decompress_blob(bytes: &[u8]) -> Vec<u8> {
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        let mut out = Vec::new();
+        if GzDecoder::new(bytes).read_to_end(&mut out).is_ok() {
+            return out;
+        }
+    }
+    bytes.to_vec()
+}
+
 pub fn record(
     root: &Path,
     path: &str,
@@ -67,7 +91,7 @@ pub fn record(
             return Ok(None);
         };
         let name = format!("{id}.{suffix}");
-        fs::write(root.join(&name), data).map_err(|error| error.to_string())?;
+        fs::write(root.join(&name), compress_blob(data)).map_err(|error| error.to_string())?;
         Ok(Some(name))
     };
     let before_blob = write_blob("before", before)?;
@@ -129,6 +153,7 @@ pub fn restore(
     };
     let bytes = fs::read(root.join(blob))
         .map_err(|error| ToolError(format!("cannot read history copy: {error}")))?;
+    let bytes = decompress_blob(&bytes);
     let target = resolve_in_cwd(cwd, &entry.path)?;
     ensure_not_symlink(&target, &entry.path)?;
     if target.exists() {

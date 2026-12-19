@@ -346,6 +346,7 @@ dependencies = [
  "apatracode-config",
  "apatracode-skills",
  "async-trait",
+ "flate2",
  "reqwest",
  "serde",
  "serde_json",

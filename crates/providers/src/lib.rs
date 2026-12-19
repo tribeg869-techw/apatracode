@@ -122,6 +122,7 @@ pub enum StopReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderEvent {
     TextDelta(String),
+    ThinkingDelta(String),
     ToolCall {
         id: String,
         name: String,

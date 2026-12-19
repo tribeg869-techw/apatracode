@@ -559,3 +559,54 @@ fn settings_backup_preview_lists_files_without_restoring() {
             .contains("wrong password")
     );
 }
+
+#[tokio::test]
+async fn thinking_deltas_are_streamed_as_turn_events() {
+    use apatracode_providers::{ProviderEvent, StopReason};
+
+    let provider = Scripted::new(vec![vec![
+        Ok(ProviderEvent::ThinkingDelta("plan".into())),
+        Ok(ProviderEvent::TextDelta("answer".into())),
+        Ok(ProviderEvent::Finished {
+            stop: StopReason::EndTurn,
+        }),
+    ]]);
+    let (mut engine, _store) = make_engine(provider, "thinking-events");
+    let cwd = temp_dir("thinking-events-cwd");
+    let session_id = engine.new_session(&cwd).unwrap();
+    let events = run_turn_text(&mut engine, &session_id, "hi").await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            TurnEvent::ThinkingDelta { text } if text == "plan"
+        )),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        TurnEvent::TextDelta { text } if text == "answer"
+    )));
+}
+
+#[tokio::test]
+async fn unmetered_only_automations_skip_when_network_is_metered() {
+    use apatracode_core::automation::AutomationSchedule;
+
+    let provider = Scripted::new(vec![text_reply("ran")]);
+    let (mut engine, _store) = make_engine(provider, "automation-unmetered");
+    let workspace = temp_dir("automation-unmetered-ws");
+    let automation = engine
+        .add_automation_with_unmetered(
+            "go".into(),
+            AutomationSchedule::Hourly { minute: 0 },
+            Some(workspace.to_string_lossy().to_string()),
+            None,
+            true,
+        )
+        .unwrap();
+    assert!(automation.unmetered_only);
+    let ran = engine.run_due_automations_with(600, true).await.unwrap();
+    assert!(ran.is_empty(), "{ran:?}");
+    let ran = engine.run_due_automations_with(600, false).await.unwrap();
+    assert_eq!(ran, vec![automation.id]);
+}

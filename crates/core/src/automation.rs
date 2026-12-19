@@ -55,6 +55,9 @@ pub struct Automation {
     pub enabled: bool,
     #[serde(default)]
     pub last_run_minute: Option<i64>,
+    /// Skip this automation while the network is metered (`APATRACODE_METERED`).
+    #[serde(default)]
+    pub unmetered_only: bool,
 }
 
 fn default_true() -> bool {
@@ -96,6 +99,17 @@ impl AutomationStore {
         workspace: Option<String>,
         model: Option<String>,
     ) -> Result<Automation, String> {
+        self.add_with_unmetered(prompt, schedule, workspace, model, false)
+    }
+
+    pub fn add_with_unmetered(
+        &mut self,
+        prompt: String,
+        schedule: AutomationSchedule,
+        workspace: Option<String>,
+        model: Option<String>,
+        unmetered_only: bool,
+    ) -> Result<Automation, String> {
         let prompt = prompt.trim().to_string();
         if prompt.is_empty() || prompt.chars().count() > 4000 {
             return Err("automation prompt must be 1-4000 characters".into());
@@ -114,6 +128,7 @@ impl AutomationStore {
             model,
             enabled: true,
             last_run_minute: None,
+            unmetered_only,
         };
         self.items.push(automation.clone());
         Ok(automation)

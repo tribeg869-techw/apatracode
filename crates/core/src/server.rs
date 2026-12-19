@@ -1689,11 +1689,17 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 };
             let workspace = request.params["workspace"].as_str().map(str::to_string);
             let model = request.params["model"].as_str().map(str::to_string);
-            match engine
-                .lock()
-                .await
-                .add_automation(prompt, schedule, workspace, model)
-            {
+            let unmetered_only = request.params["unmetered_only"]
+                .as_bool()
+                .or_else(|| request.params["unmeteredOnly"].as_bool())
+                .unwrap_or(false);
+            match engine.lock().await.add_automation_with_unmetered(
+                prompt,
+                schedule,
+                workspace,
+                model,
+                unmetered_only,
+            ) {
                 Ok(automation) => {
                     write_line(
                         writer,
@@ -1764,7 +1770,13 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         .map(|duration| (duration.as_secs() / 60) as i64)
                         .unwrap_or(0)
                 });
-            match engine.lock().await.run_due_automations(now_minute).await {
+            let metered = request.params["metered"].as_bool();
+            let mut guard = engine.lock().await;
+            let result = match metered {
+                Some(metered) => guard.run_due_automations_with(now_minute, metered).await,
+                None => guard.run_due_automations(now_minute).await,
+            };
+            match result {
                 Ok(ran) => {
                     write_line(writer, &Response::ok(id, json!({ "ran": ran }))).await?;
                 }

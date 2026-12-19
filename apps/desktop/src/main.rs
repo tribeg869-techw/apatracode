@@ -1518,9 +1518,10 @@ impl ApatraApp {
             .cards
             .iter()
             .map(|card| match card {
-                Card::User { text } | Card::Assistant { text, .. } | Card::Notice { text } => {
-                    text.chars().count()
-                }
+                Card::User { text }
+                | Card::Assistant { text, .. }
+                | Card::Notice { text }
+                | Card::Thinking { text, .. } => text.chars().count(),
                 Card::Tool {
                     preview, output, ..
                 } => preview.chars().count() + output.as_deref().unwrap_or("").chars().count(),
@@ -2643,6 +2644,7 @@ impl ApatraApp {
                         Card::Assistant { .. } => "assistant",
                         Card::Tool { .. } => "tool",
                         Card::Notice { .. } => "notice",
+                        Card::Thinking { .. } => "thinking",
                     };
                     let anim_id = egui::Id::unique(("timeline-card", index, kind));
                     let t = if self.reduce_motion {
@@ -2740,6 +2742,38 @@ impl ApatraApp {
                             Card::Tool { .. } => {}
                             Card::Notice { text } => {
                                 ui.label(theme::text(format!("· {text}"), 12.0, text_secondary()));
+                            }
+                            Card::Thinking { text, expanded } => {
+                                Frame::new()
+                                    .fill(bg_surface())
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::same(8))
+                                    .show(ui, |ui| {
+                                        let label = format!(
+                                            "{} {}",
+                                            tr("Thinking"),
+                                            if *expanded { "▾" } else { "▸" }
+                                        );
+                                        if ui.small_button(label).clicked() {
+                                            self.timeline.toggle_thinking(index);
+                                        }
+                                        if *expanded {
+                                            let mut job =
+                                                theme::text(text.clone(), 12.0, text_secondary());
+                                            job.wrap.max_width = ui.available_width();
+                                            ui.label(job);
+                                        } else {
+                                            let preview: String = text
+                                                .split_whitespace()
+                                                .collect::<Vec<_>>()
+                                                .join(" ")
+                                                .chars()
+                                                .take(90)
+                                                .collect();
+                                            ui.label(theme::text(preview, 11.5, text_secondary()));
+                                        }
+                                    });
+                                ui.add_space(4.0);
                             }
                         }
                     });
@@ -4365,6 +4399,10 @@ impl ApatraApp {
                                     .desired_width(120.0),
                             );
                         });
+                        ui.checkbox(
+                            &mut self.automations.draft.unmetered_only,
+                            tr("Unmetered connections only"),
+                        );
                         if let Some(err) = &self.automations.error {
                             ui.label(theme::text(err.clone(), 11.0, error()));
                         }

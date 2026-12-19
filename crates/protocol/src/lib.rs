@@ -22,6 +22,9 @@ pub enum TurnEvent {
     TextDelta {
         text: String,
     },
+    ThinkingDelta {
+        text: String,
+    },
     ToolCall {
         call_id: String,
         tool: String,

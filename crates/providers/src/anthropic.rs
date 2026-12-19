@@ -255,6 +255,13 @@ async fn run(
                             let _ = tx.send(Ok(ProviderEvent::TextDelta(text.to_string())));
                         }
                     }
+                    Some("thinking_delta") => {
+                        if let Some(text) = delta["thinking"].as_str()
+                            && !text.is_empty()
+                        {
+                            let _ = tx.send(Ok(ProviderEvent::ThinkingDelta(text.to_string())));
+                        }
+                    }
                     Some("input_json_delta") => {
                         if let Some(partial) = delta["partial_json"].as_str()
                             && let Some(entry) = pending.get_mut(&index)

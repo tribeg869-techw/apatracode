@@ -456,6 +456,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Minute", "Menit"),
     ("Hour", "Jam"),
     ("Prompt", "Prompt"),
+    (
+        "Unmetered connections only",
+        "Hanya koneksi tanpa batas kuota",
+    ),
     ("Search contents", "Cari isi"),
     ("Show archived", "Tampilkan arsip"),
     ("Pin", "Sematkan"),

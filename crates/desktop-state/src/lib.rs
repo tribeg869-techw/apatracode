@@ -203,6 +203,10 @@ pub enum Card {
     Notice {
         text: String,
     },
+    Thinking {
+        text: String,
+        expanded: bool,
+    },
 }
 
 /// Index ranges `(start, end)` of consecutive tool cards, for rolling them up in the timeline.
@@ -267,6 +271,13 @@ impl TimelineState {
         self.tool_expanded.contains(call_id)
     }
 
+    /// Expands or collapses a thinking card at `index`.
+    pub fn toggle_thinking(&mut self, index: usize) {
+        if let Some(Card::Thinking { expanded, .. }) = self.cards.get_mut(index) {
+            *expanded = !*expanded;
+        }
+    }
+
     pub fn toggle_tool(&mut self, call_id: &str) {
         if !self.tool_expanded.remove(call_id) {
             self.tool_expanded.insert(call_id.to_string());
@@ -288,6 +299,16 @@ impl TimelineState {
 
     pub fn apply_event(&mut self, event: &TurnEvent, now_ms: u64) {
         match event {
+            TurnEvent::ThinkingDelta { text } => {
+                if let Some(Card::Thinking { text: current, .. }) = self.cards.last_mut() {
+                    current.push_str(text);
+                } else {
+                    self.cards.push(Card::Thinking {
+                        text: text.clone(),
+                        expanded: false,
+                    });
+                }
+            }
             TurnEvent::TextDelta { text } => {
                 if let Some(Card::Assistant { text: current, .. }) = self.cards.last_mut() {
                     current.push_str(text);
@@ -2745,6 +2766,7 @@ pub struct AutomationDraft {
     pub at_minute: String,
     pub workspace: String,
     pub model: String,
+    pub unmetered_only: bool,
 }
 
 impl Default for AutomationDraft {
@@ -2757,6 +2779,7 @@ impl Default for AutomationDraft {
             at_minute: String::new(),
             workspace: String::new(),
             model: String::new(),
+            unmetered_only: false,
         }
     }
 }
@@ -2859,7 +2882,11 @@ impl AutomationState {
                 return None;
             }
         };
-        let mut params = json!({"prompt": prompt, "schedule": schedule});
+        let mut params = json!({
+            "prompt": prompt,
+            "schedule": schedule,
+            "unmetered_only": self.draft.unmetered_only
+        });
         let workspace = self.draft.workspace.trim();
         if !workspace.is_empty() {
             params["workspace"] = Value::String(workspace.to_string());

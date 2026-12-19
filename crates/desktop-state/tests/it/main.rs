@@ -1129,8 +1129,10 @@ fn automation_state_parses_adds_toggles_and_updates() {
     );
     state.draft.prompt = "Run lint".into();
     state.draft.workspace = "/w".into();
+    state.draft.unmetered_only = true;
     let params = state.add_params().expect("params");
     assert_eq!(params["prompt"], "Run lint");
+    assert_eq!(params["unmetered_only"], true);
     assert_eq!(
         params["schedule"],
         json!({"kind": "daily", "hour": 9, "minute": 0})
@@ -1708,4 +1710,49 @@ fn backup_state_previews_settings_files_before_restore() {
     backup.password = "abc".into();
     backup.settings_archive = "encrypted".into();
     assert!(backup.preview_settings_params().is_none());
+}
+
+#[test]
+fn thinking_deltas_form_one_collapsible_card() {
+    let mut timeline = TimelineState::default();
+    timeline.apply_event(
+        &TurnEvent::ThinkingDelta {
+            text: "first ".into(),
+        },
+        1,
+    );
+    timeline.apply_event(
+        &TurnEvent::ThinkingDelta {
+            text: "second".into(),
+        },
+        2,
+    );
+    assert_eq!(timeline.cards.len(), 1);
+    match &timeline.cards[0] {
+        Card::Thinking { text, expanded } => {
+            assert_eq!(text, "first second");
+            assert!(!*expanded);
+        }
+        other => panic!("{other:?}"),
+    }
+    timeline.toggle_thinking(0);
+    assert!(matches!(
+        &timeline.cards[0],
+        Card::Thinking { expanded: true, .. }
+    ));
+    timeline.apply_event(
+        &TurnEvent::TextDelta {
+            text: "answer".into(),
+        },
+        3,
+    );
+    timeline.apply_event(
+        &TurnEvent::ThinkingDelta {
+            text: "again".into(),
+        },
+        4,
+    );
+    assert_eq!(timeline.cards.len(), 3);
+    assert!(matches!(&timeline.cards[1], Card::Assistant { text, .. } if text == "answer"));
+    assert!(tool_runs(&timeline.cards).is_empty());
 }

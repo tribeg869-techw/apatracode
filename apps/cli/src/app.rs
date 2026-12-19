@@ -8,6 +8,7 @@ use apatracode_protocol::{ApprovalDecision, ApprovalRequest, QuestionRequest, Tu
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     User(String),
+    Thinking(String),
     Assistant(String),
     ToolCall { tool: String },
     ToolResult { ok: bool, content: String },
@@ -86,6 +87,10 @@ impl App {
 
     pub fn apply(&mut self, event: &TurnEvent) {
         match event {
+            TurnEvent::ThinkingDelta { text } => match self.transcript.last_mut() {
+                Some(Block::Thinking(current)) => current.push_str(text),
+                _ => self.transcript.push(Block::Thinking(text.clone())),
+            },
             TurnEvent::TextDelta { text } => match self.transcript.last_mut() {
                 Some(Block::Assistant(existing)) => existing.push_str(text),
                 _ => self.transcript.push(Block::Assistant(text.clone())),

@@ -129,7 +129,9 @@ Three columns, all animated:
   **Active** (selected) and **Finished**. Clicking a session resumes it.
 - **Centre**: welcome logo with a breathing glow, or the timeline (user bubbles right, assistant
   cards whose text renders Markdown headings, lists, code blocks, tables and links, plus Copy,
-  Save answer, step count/elapsed time and a `N changed files` link; collapsible tool cards with duration that
+  Save answer, step count/elapsed time and a `N changed files` link; collapsible Thinking cards
+  for provider reasoning (OpenAI-compatible `reasoning_content`/`reasoning`, Anthropic
+  `thinking_delta`, Gemini thought parts), collapsible tool cards with duration that
   show Input/Output tabs when expanded, and notices). Below it
   the composer: rounded card with placeholder `Ask for follow-up changes…`, paperclip attach
   (native file picker; files are sent as `<file>` context blocks), send `↑` / stop `■`, and a
@@ -180,6 +182,8 @@ every 30 seconds and runs due automations in the workspace session (creating/reu
 session; model override temporarily swaps provider/model). `automation/run_due` accepts
 `now_minute` for tests/fake clocks. Desktop Settings → **Automations** lists schedules with
 Pause/Resume and Remove buttons plus an add form (once/hourly/daily, optional workspace/model).
+Automations may set `unmeteredOnly` to skip while the network is metered; metered state comes from
+`APATRACODE_METERED` (`1`/`true`/`yes`/`on`) or the `metered` parameter of `automation/run_due`.
 
 Goals (`session/set_goal`, `session/goal`; TUI `/goal <goal> | <check command> [| max=N]`,
 `/goal status`, `/goal clear`): after each final answer the engine runs the check command; a
@@ -261,8 +265,9 @@ every file it creates, changes or deletes is recorded in file history (created/d
 have one empty side).
 `move_file` and `delete_file` protect the workspace root and require `overwrite=true` or
 `recursive=true` when needed. `file_history` lists before/after copies recorded for writes under
-`<data_dir>/file-history` (32 MB limit per file) and `file_restore` restores `before`/`after`
-versions, requiring `expected_sha256` (or `overwrite=true`) when replacing an existing file.
+`<data_dir>/file-history` (32 MB limit per file, gzip-compressed; legacy raw blobs still
+restore) and `file_restore` restores `before`/`after` versions, requiring `expected_sha256`
+(or `overwrite=true`) when replacing an existing file.
 Lists and grep accept `offset`/`limit` paging with `next_offset`; ignored directories include
 `.git`, `target`, `node_modules`, `.apatracode` and `.harness`. Long tool outputs are saved under
 `<data_dir>/tool-outputs/<call_id>.txt` and paged with `read_tool_output`.
@@ -274,8 +279,8 @@ refs starting with `-` or containing `..`/whitespace are rejected and Git runs w
 as its working directory only.
 
 Web tools require approval under Guard/Forge (Execute): `web_fetch` (public URLs only, no
-automatic redirects, readable HTML/plain/JSON text, paging, `find`, image URL list; no PDF
-extraction), `http_request` (GET/POST/PUT/PATCH/DELETE, SSRF guard resolving DNS to public
+automatic redirects, readable HTML/plain/JSON text and PDF text extracted from uncompressed or
+FlateDecode streams — scanned PDFs report a clear error; paging, `find`, image URL list), `http_request` (GET/POST/PUT/PATCH/DELETE, SSRF guard resolving DNS to public
 addresses, no redirects, restricted headers, bounded output) and `web_search` (provider chain
 from `webSearch.providers` in config, or `TAVILY_API_KEY` / `BRAVE_SEARCH_API_KEY`; falls
 through on failures and reports the provider).
@@ -510,10 +515,12 @@ picker, automations panel, goal status bar, `oauth.redirectPort`, session
 rename/pin/archive/content search and Markdown rendering with collapsible tool cards (TUI uses
 the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) the file editor (SHA-256 stale-safe save), encrypted backup/restore, roll-up grouping of consecutive tool calls (desktop), side-by-side diff toggle, attachment chips with size/dedupe a localized CLI help text, plugin bundles (skills/instructions/MCP), plugin manager (folder/archive/URL/npm package), policy-gated hooks and `!cmd` commands, the LSP tool and the `codegraph` symbol index, plus remote npm registry install with integrity
 checks are in. Phase 7 follow-up gaps closed: Save answer, persisted editor drafts, Changes Rewind,
-settings backup preview and /doctor report output. Known remaining differences: no thinking-card
-collapse (no reasoning stream in the protocol), provider/engine error prose stays English, and
-optional items (history blobs uncompressed, MCP auto-reconnect backoff, PDF text extraction,
-automation unmeteredOnly). M6 packaging/publishing is parked pending user decision. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+settings backup preview and /doctor report output. Optional follow-ups done: gzip-compressed
+file history blobs (legacy raw still readable), PDF text extraction, automation unmeteredOnly,
+and collapsible Thinking cards fed by provider reasoning streams (OpenAI-compatible reasoning
+fields, Anthropic thinking_delta, Gemini thought parts); MCP reconnect already retries with
+backoff. Provider/engine error prose stays English by request. M6 packaging/publishing is
+parked pending user decision. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

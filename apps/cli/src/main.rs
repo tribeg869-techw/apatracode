@@ -126,6 +126,7 @@ fn context_stats(app: &App) -> (String, u32) {
                     Block::User(text)
                     | Block::Assistant(text)
                     | Block::Notice(text)
+                    | Block::Thinking(text)
                     | Block::ToolResult { content: text, .. } => text.chars().count(),
                     Block::ToolCall { tool } => tool.chars().count(),
                 })
@@ -1610,6 +1611,16 @@ fn draw_transcript(frame: &mut ratatui::Frame, app: &App, area: Rect) {
     for block in &app.transcript {
         match block {
             Block::User(text) => lines.push(Line::from(format!("{}> {text}", t("you")))),
+            Block::Thinking(text) => {
+                let preview: String = text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(80)
+                    .collect();
+                lines.push(Line::from(format!("{}> {preview}", t("Thinking"))));
+            }
             Block::Assistant(text) => {
                 for (index, line) in markdown_lines(text).into_iter().enumerate() {
                     if index == 0 {

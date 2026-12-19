@@ -1425,3 +1425,61 @@ async fn list_files_grep_and_codegraph_respect_root_gitignore() {
     assert!(symbols.contains("visible_fn"), "{symbols}");
     assert!(!symbols.contains("ignored_build"), "{symbols}");
 }
+
+#[tokio::test]
+async fn file_history_compresses_blobs_and_reads_legacy_raw_copies() {
+    use apatracode_tools::file_history::{decompress_blob, history_root, record, restore};
+
+    let data = temp_dir("history-compress-data");
+    let cwd = temp_dir("history-compress-cwd");
+    let root = history_root(&data);
+    let repeated = "abc123 ".repeat(400);
+    let entry = record(&root, "big.txt", Some(repeated.as_bytes()), Some(b"small")).unwrap();
+    let blob = root.join(entry.before_blob.as_deref().unwrap());
+    let stored = std::fs::read(&blob).unwrap();
+    assert!(stored.starts_with(&[0x1f, 0x8b]), "blob must be gzip");
+    assert!(
+        stored.len() < repeated.len(),
+        "compressed blob {} should be smaller than {}",
+        stored.len(),
+        repeated.len()
+    );
+    assert_eq!(decompress_blob(&stored), repeated.as_bytes());
+    // Legacy uncompressed blob still restores.
+    std::fs::write(&blob, repeated.as_bytes()).unwrap();
+    restore(&root, &cwd, &entry.id, "before", None, true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("big.txt")).unwrap(),
+        repeated
+    );
+}
+
+#[test]
+fn pdf_text_extraction_reads_plain_and_flate_streams() {
+    use apatracode_tools::net::extract_pdf_text;
+
+    let plain = b"BT /F1 12 Tf (Hello PDF) Tj (Second line) Tj ET";
+    let mut pdf = b"%PDF-1.4\n1 0 obj << /Length 10 >>\nstream\n".to_vec();
+    pdf.extend_from_slice(plain);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+    let text = extract_pdf_text(&pdf).unwrap();
+    assert!(text.contains("Hello PDF"), "{text}");
+    assert!(text.contains("Second line"), "{text}");
+
+    use flate2::write::ZlibEncoder;
+    let mut encoder = ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, plain).unwrap();
+    let compressed = encoder.finish().unwrap();
+    let mut zipped = b"%PDF-1.4\n1 0 obj << /Filter /FlateDecode >>\nstream\n".to_vec();
+    zipped.extend_from_slice(&compressed);
+    zipped.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+    let text = extract_pdf_text(&zipped).unwrap();
+    assert!(text.contains("Hello PDF"), "{text}");
+
+    let scanned = b"%PDF-1.4\n1 0 obj << /Length 0 >>\nstream\n\nendstream\n%%EOF";
+    assert!(
+        extract_pdf_text(scanned)
+            .unwrap_err()
+            .contains("no extractable text")
+    );
+}

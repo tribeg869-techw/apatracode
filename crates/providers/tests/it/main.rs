@@ -792,3 +792,30 @@ async fn system_prompt_maps_to_each_service() {
     assert!(request.contains("systemInstruction"), "{request}");
     assert!(request.contains("SYS RULE"), "{request}");
 }
+
+#[tokio::test]
+async fn reasoning_content_streams_as_thinking_delta() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let base = serve_once(body).await;
+    let provider = OpenAiCompat::new(base, None, "test-model".into());
+    let mut stream = provider.stream(request());
+    let mut events = Vec::new();
+    while let Some(item) = stream.next().await {
+        events.push(item.expect("stream item"));
+    }
+    assert_eq!(
+        events,
+        vec![
+            ProviderEvent::ThinkingDelta("plan".into()),
+            ProviderEvent::TextDelta("answer".into()),
+            ProviderEvent::Finished {
+                stop: StopReason::EndTurn
+            },
+        ]
+    );
+}

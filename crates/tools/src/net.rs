@@ -173,3 +173,131 @@ pub fn json_body_preview(value: &Value, limit: usize) -> String {
     let text = serde_json::to_string_pretty(value).unwrap_or_default();
     text.chars().take(limit).collect()
 }
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn collect_pdf_tokens(bytes: &[u8], tokens: &mut Vec<String>) {
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] != b'(' {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        let mut text = String::new();
+        let mut depth = 1usize;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte == b'\\' {
+                index += 1;
+                let Some(&next) = bytes.get(index) else {
+                    break;
+                };
+                match next {
+                    b'n' => text.push('\n'),
+                    b'r' => text.push('\r'),
+                    b't' => text.push('\t'),
+                    b'b' => text.push('\u{8}'),
+                    b'f' => text.push('\u{c}'),
+                    b'(' => text.push('('),
+                    b')' => text.push(')'),
+                    b'\\' => text.push('\\'),
+                    b'\n' | b'\r' => {}
+                    digit if digit.is_ascii_digit() => {
+                        let mut value = 0u32;
+                        let mut count = 0;
+                        while count < 3 && index < bytes.len() && bytes[index].is_ascii_digit() {
+                            value = value * 8 + u32::from(bytes[index] - b'0');
+                            index += 1;
+                            count += 1;
+                        }
+                        if value > 0 && value < 256 {
+                            text.push(value as u8 as char);
+                        }
+                        continue;
+                    }
+                    other => text.push(other as char),
+                }
+                index += 1;
+                continue;
+            }
+            if byte == b'(' {
+                depth += 1;
+                text.push('(');
+                index += 1;
+                continue;
+            }
+            if byte == b')' {
+                depth -= 1;
+                index += 1;
+                if depth == 0 {
+                    break;
+                }
+                text.push(')');
+                continue;
+            }
+            if byte >= 0x20 || byte == b'\n' || byte == b'\t' {
+                text.push(byte as char);
+            }
+            index += 1;
+        }
+        let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !cleaned.is_empty() {
+            tokens.push(cleaned);
+        }
+    }
+}
+
+/// Extracts text tokens from PDF content streams (uncompressed or FlateDecode).
+/// Scanned/image-only PDFs return a clear error instead of empty text.
+pub fn extract_pdf_text(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err("PDF is too large (over 20 MB)".into());
+    }
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(relative) = find_subslice(&bytes[cursor..], b"stream") {
+        let keyword = cursor + relative;
+        if keyword >= 3 && &bytes[keyword - 3..keyword] == b"end" {
+            cursor = keyword + 6;
+            continue;
+        }
+        let dict = &bytes[keyword.saturating_sub(400)..keyword];
+        let mut data_start = keyword + 6;
+        if bytes.get(data_start) == Some(&b'\r') {
+            data_start += 1;
+        }
+        if bytes.get(data_start) == Some(&b'\n') {
+            data_start += 1;
+        }
+        let Some(end_relative) = find_subslice(&bytes[data_start..], b"endstream") else {
+            break;
+        };
+        let data = &bytes[data_start..data_start + end_relative];
+        let compressed = find_subslice(dict, b"/FlateDecode").is_some();
+        if compressed {
+            use std::io::Read;
+            let mut decoded = Vec::new();
+            if let Ok(_) = flate2::read::ZlibDecoder::new(data)
+                .take(5 * 1024 * 1024)
+                .read_to_end(&mut decoded)
+            {
+                collect_pdf_tokens(&decoded, &mut tokens);
+            }
+        } else {
+            collect_pdf_tokens(data, &mut tokens);
+        }
+        cursor = data_start + end_relative + b"endstream".len();
+    }
+    if tokens.is_empty() {
+        return Err("no extractable text found in PDF (scanned PDFs are not supported)".into());
+    }
+    Ok(tokens.join(" "))
+}

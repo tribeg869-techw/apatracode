@@ -236,6 +236,13 @@ async fn run(
             {
                 let _ = tx.send(Ok(ProviderEvent::TextDelta(text.to_string())));
             }
+            if let Some(text) = delta["reasoning_content"]
+                .as_str()
+                .or_else(|| delta["reasoning"].as_str())
+                && !text.is_empty()
+            {
+                let _ = tx.send(Ok(ProviderEvent::ThinkingDelta(text.to_string())));
+            }
             if let Some(calls) = delta["tool_calls"].as_array() {
                 for call in calls {
                     acc.push(call);

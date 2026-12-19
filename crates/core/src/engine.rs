@@ -215,6 +215,15 @@ pub async fn cancel_subagent_token(
     }
 }
 
+fn network_is_metered() -> bool {
+    std::env::var("APATRACODE_METERED").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 impl Engine {
     pub fn new(
         provider: Arc<dyn Provider>,
@@ -1011,9 +1020,20 @@ impl Engine {
         workspace: Option<String>,
         model: Option<String>,
     ) -> Result<Automation, EngineError> {
+        self.add_automation_with_unmetered(prompt, schedule, workspace, model, false)
+    }
+
+    pub fn add_automation_with_unmetered(
+        &mut self,
+        prompt: String,
+        schedule: AutomationSchedule,
+        workspace: Option<String>,
+        model: Option<String>,
+        unmetered_only: bool,
+    ) -> Result<Automation, EngineError> {
         let automation = self
             .automations
-            .add(prompt, schedule, workspace, model)
+            .add_with_unmetered(prompt, schedule, workspace, model, unmetered_only)
             .map_err(EngineError::Config)?;
         self.persist_automations()?;
         Ok(automation)
@@ -1044,9 +1064,22 @@ impl Engine {
         &mut self,
         now_minute: i64,
     ) -> Result<Vec<String>, EngineError> {
+        self.run_due_automations_with(now_minute, network_is_metered())
+            .await
+    }
+
+    /// Like `run_due_automations`, with an explicit metered-network state for callers/tests.
+    pub async fn run_due_automations_with(
+        &mut self,
+        now_minute: i64,
+        metered: bool,
+    ) -> Result<Vec<String>, EngineError> {
         let due = self.automations.due(now_minute);
         let mut ran = Vec::new();
         for automation in due {
+            if automation.unmetered_only && metered {
+                continue;
+            }
             self.automations.mark_run(&automation.id, now_minute);
             self.persist_automations()?;
             let cwd = std::path::PathBuf::from(
@@ -1212,6 +1245,7 @@ impl Engine {
                 };
                 match item {
                     None => break,
+                    Some(Ok(ProviderEvent::ThinkingDelta(_))) => {}
                     Some(Ok(ProviderEvent::TextDelta(delta))) => text.push_str(&delta),
                     Some(Ok(ProviderEvent::ToolCall {
                         id,
@@ -1350,6 +1384,9 @@ impl Engine {
                     break;
                 }
                 Ok(None) => break,
+                Ok(Some(Ok(ProviderEvent::ThinkingDelta(text)))) => {
+                    let _ = events.send(TurnEvent::ThinkingDelta { text });
+                }
                 Ok(Some(Ok(ProviderEvent::TextDelta(text)))) => {
                     result.text.push_str(&text);
                     result.emitted_any = true;
