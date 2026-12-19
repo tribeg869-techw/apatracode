@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apatracode_config::{
-    Config, Credentials, FallbackTarget, Language, McpServerConfig, ModelConfig, PermissionPreset,
-    ProviderConfig, ProviderService, load, load_layered_with_env, mask_key, resolve_model_with_env,
-    save_config, save_credentials,
+    AgentConfig, Config, Credentials, FallbackTarget, Language, McpServerConfig, ModelConfig,
+    PermissionPreset, ProviderConfig, ProviderService, load, load_layered_with_env, mask_key,
+    resolve_model_with_env, save_config, save_credentials,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -936,5 +936,119 @@ fn plugin_archives_install_zip_tar_and_targz_and_refuse_unsafe_entries() {
         install_archive(&data, &archive_path)
             .unwrap_err()
             .contains("already installed")
+    );
+}
+
+#[test]
+fn plugin_agents_and_prompt_commands_validate_merge_and_expand() {
+    use apatracode_config::plugins::{
+        PluginScope, apply_plugins, expand_plugin_command, load_manifest, plugin_commands,
+    };
+
+    let data = temp_dir("plugin-agents-data");
+    let workspace = temp_dir("plugin-agents-workspace");
+    let root = workspace.join(".apatracode").join("plugins");
+    let plugin = root.join("reviewer-kit");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.json"),
+        r#"{
+            "name": "reviewer-kit",
+            "agents": {
+                "plugin_reviewer": {
+                    "description": "Plugin reviewer",
+                    "instructions": "Review carefully",
+                    "readOnly": true,
+                    "tools": {"allow": ["read"]}
+                }
+            },
+            "commands": [{
+                "name": "review",
+                "description": "Review a change",
+                "prompt": "Review $ARGUMENTS and report risks"
+            }]
+        }"#,
+    )
+    .unwrap();
+    let bundle = load_manifest(&plugin, PluginScope::Workspace).unwrap();
+    assert!(bundle.agents.contains_key("plugin_reviewer"));
+    assert_eq!(bundle.commands.len(), 1);
+    assert_eq!(bundle.commands[0].name, "review");
+
+    // Manifest validation: bad agent name, invalid agent shape, missing prompt, duplicate command.
+    let bad_agent = write_plugin(
+        &root,
+        "bad-agent",
+        r#"{"name": "bad-agent", "agents": {"Bad Name": {"instructions": "x"}}}"#,
+    );
+    assert!(load_manifest(&bad_agent, PluginScope::Workspace).is_err());
+    let bad_agent_shape = write_plugin(
+        &root,
+        "bad-shape",
+        r#"{"name": "bad-shape", "agents": {"okay": {"readOnly": "yes"}}}"#,
+    );
+    assert!(load_manifest(&bad_agent_shape, PluginScope::Workspace).is_err());
+    let missing_prompt = write_plugin(
+        &root,
+        "bad-command",
+        r#"{"name": "bad-command", "commands": [{"name": "run"}]}"#,
+    );
+    assert!(load_manifest(&missing_prompt, PluginScope::Workspace).is_err());
+    let duplicate = write_plugin(
+        &root,
+        "dup-command",
+        r#"{"name": "dup-command", "commands": [
+            {"name": "run", "prompt": "one"},
+            {"name": "run", "prompt": "two"}
+        ]}"#,
+    );
+    assert!(load_manifest(&duplicate, PluginScope::Workspace).is_err());
+    // Remove the intentionally invalid bundles before scanning the workspace.
+    std::fs::remove_dir_all(&bad_agent).unwrap();
+    std::fs::remove_dir_all(&bad_agent_shape).unwrap();
+    std::fs::remove_dir_all(&missing_prompt).unwrap();
+    std::fs::remove_dir_all(&duplicate).unwrap();
+
+    // Plugin agents merge into config.agents; configured agents win.
+    let mut config = Config::default();
+    config.agents.insert(
+        "plugin_reviewer".into(),
+        AgentConfig {
+            description: "User copy".into(),
+            instructions: "User instructions".into(),
+            ..AgentConfig::default()
+        },
+    );
+    apply_plugins(&mut config, Some(&data), Some(&workspace)).unwrap();
+    assert_eq!(config.agents["plugin_reviewer"].description, "User copy");
+
+    let mut fresh = Config::default();
+    apply_plugins(&mut fresh, Some(&data), Some(&workspace)).unwrap();
+    let agent = &fresh.agents["plugin_reviewer"];
+    assert_eq!(agent.description, "Plugin reviewer");
+    assert!(agent.read_only);
+    assert_eq!(agent.tools.allow, vec!["read".to_string()]);
+
+    // Global command overridden by the workspace command with the same name.
+    let global_root = data.join("plugins").join("global-kit");
+    std::fs::create_dir_all(&global_root).unwrap();
+    std::fs::write(
+        global_root.join("plugin.json"),
+        r#"{"name": "global-kit", "commands": [{"name": "review", "prompt": "global $ARGUMENTS"}, {"name": "onlyglobal", "prompt": "hi"}]}"#,
+    )
+    .unwrap();
+    let commands = plugin_commands(&Config::default(), Some(&data), Some(&workspace)).unwrap();
+    let review = commands.iter().find(|c| c.name == "review").unwrap();
+    assert_eq!(review.plugin, "reviewer-kit");
+    assert_eq!(review.prompt, "Review $ARGUMENTS and report risks");
+    assert!(commands.iter().any(|c| c.name == "onlyglobal"));
+
+    assert_eq!(
+        expand_plugin_command(&review.prompt, "  src/main.rs  "),
+        "Review src/main.rs and report risks"
+    );
+    assert_eq!(
+        expand_plugin_command("no args placeholder", "x"),
+        "no args placeholder"
     );
 }

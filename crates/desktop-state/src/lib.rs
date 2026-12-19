@@ -2039,9 +2039,18 @@ pub struct PluginRow {
     pub instructions: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginCommandRow {
+    pub name: String,
+    pub description: String,
+    pub prompt: String,
+    pub plugin: String,
+}
+
 #[derive(Debug, Default)]
 pub struct PluginsState {
     pub items: Vec<PluginRow>,
+    pub commands: Vec<PluginCommandRow>,
     pub install_source: String,
     pub report: Option<String>,
     pub error: Option<String>,
@@ -2074,6 +2083,36 @@ impl PluginsState {
             })
             .unwrap_or_default();
         self.error = None;
+    }
+
+    /// Applies a `plugins/commands` response (prompt commands, never shell code).
+    pub fn apply_commands(&mut self, value: &Value) {
+        self.commands = value["commands"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item["name"].as_str()?;
+                        Some(PluginCommandRow {
+                            name: name.to_string(),
+                            description: item["description"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                            prompt: item["prompt"].as_str().unwrap_or_default().to_string(),
+                            plugin: item["plugin"].as_str().unwrap_or_default().to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    /// Expands `/name args` for a plugin command; returns `None` when unknown.
+    pub fn expand_command(&self, name: &str, arguments: &str) -> Option<String> {
+        let command = self.commands.iter().find(|row| row.name == name)?;
+        Some(command.prompt.replace("$ARGUMENTS", arguments.trim()))
     }
 
     pub fn install_params(&mut self) -> Option<Value> {

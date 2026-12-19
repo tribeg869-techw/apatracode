@@ -474,6 +474,7 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::PLUGINS_UPDATE
         | rpc::PLUGINS_UNINSTALL
         | rpc::PLUGINS_SET_ENABLED
+        | rpc::PLUGINS_COMMANDS
         | rpc::AUTOMATION_LIST
         | rpc::AUTOMATION_ADD
         | rpc::AUTOMATION_REMOVE
@@ -2404,6 +2405,12 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                                     .cloned()
                                     .collect::<Vec<_>>(),
                                 "source": source,
+                                "agents": bundle.agents.keys().cloned().collect::<Vec<_>>(),
+                                "commands": bundle
+                                    .commands
+                                    .iter()
+                                    .map(|command| command.name.clone())
+                                    .collect::<Vec<_>>(),
                             })
                         })
                         .collect();
@@ -2618,6 +2625,43 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 }
                 Err(err) => {
                     write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::PLUGINS_COMMANDS => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let (config, data_dir) = {
+                let guard = engine.lock().await;
+                (
+                    guard.config_state().config.clone(),
+                    guard.config_state().data_dir(),
+                )
+            };
+            match apatracode_config::plugins::plugin_commands(
+                &config,
+                data_dir.as_deref(),
+                cwd.as_deref().map(Path::new),
+            ) {
+                Ok(commands) => {
+                    let items: Vec<Value> = commands
+                        .into_iter()
+                        .map(|command| {
+                            json!({
+                                "name": command.name,
+                                "description": command.description,
+                                "prompt": command.prompt,
+                                "plugin": command.plugin,
+                                "scope": match command.scope {
+                                    apatracode_config::plugins::PluginScope::Global => "global",
+                                    apatracode_config::plugins::PluginScope::Workspace => "workspace",
+                                },
+                            })
+                        })
+                        .collect();
+                    write_line(writer, &Response::ok(id, json!({ "commands": items }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
                 }
             }
         }

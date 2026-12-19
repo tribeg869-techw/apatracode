@@ -1608,3 +1608,22 @@ fn plugins_state_lists_and_builds_manager_params() {
     plugins.apply_list(&json!({"plugins": []}));
     assert!(plugins.items.is_empty());
 }
+
+#[test]
+fn plugins_state_expands_prompt_commands() {
+    let mut plugins = PluginsState::default();
+    plugins.apply_commands(&json!({"commands": [{
+        "name": "review", "description": "Review code",
+        "prompt": "Review $ARGUMENTS and list risks", "plugin": "kit", "scope": "workspace"
+    }]}));
+    assert_eq!(plugins.commands.len(), 1);
+    assert_eq!(
+        plugins
+            .expand_command("review", "  src/main.rs ")
+            .as_deref(),
+        Some("Review src/main.rs and list risks")
+    );
+    assert!(plugins.expand_command("missing", "x").is_none());
+    plugins.apply_commands(&json!({"commands": []}));
+    assert!(plugins.commands.is_empty());
+}

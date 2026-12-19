@@ -1,7 +1,7 @@
 //! Plugin bundles: directories with a `plugin.json` manifest contributing skills,
 //! instruction files and optional MCP servers. No executable code is loaded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -9,13 +9,32 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Config, ConfigError, McpConfig, jsonc};
+use crate::{AgentConfig, Config, ConfigError, McpConfig, jsonc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginScope {
     Global,
     Workspace,
+}
+
+/// Declarative prompt command contributed by a plugin; never executes shell code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailablePluginCommand {
+    pub name: String,
+    pub description: String,
+    pub prompt: String,
+    pub plugin: String,
+    pub scope: PluginScope,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +50,8 @@ pub struct PluginBundle {
     /// Resolved instruction files declared by the manifest.
     pub instructions: Vec<PathBuf>,
     pub mcp: McpConfig,
+    pub agents: HashMap<String, AgentConfig>,
+    pub commands: Vec<PluginCommand>,
 }
 
 fn relative_inside(directory: &Path, relative: &str, label: &str) -> Result<PathBuf, ConfigError> {
@@ -155,6 +176,74 @@ pub fn load_manifest(directory: &Path, scope: PluginScope) -> Result<PluginBundl
         Some(value) => serde_json::from_value(value.clone())
             .map_err(|error| ConfigError::Parse(format!("plugin `{name}` mcp: {error}")))?,
     };
+    let mut agents: HashMap<String, AgentConfig> = HashMap::new();
+    if let Some(items) = value.get("agents").filter(|value| !value.is_null()) {
+        let Some(map) = items.as_object() else {
+            return Err(ConfigError::Parse(format!(
+                "plugin `{name}`: agents must be an object of named profiles"
+            )));
+        };
+        for (agent_name, agent_value) in map {
+            if agent_name.is_empty()
+                || agent_name.len() > 60
+                || agent_name
+                    .chars()
+                    .any(|ch| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')))
+            {
+                return Err(ConfigError::Parse(format!(
+                    "plugin `{name}`: agent name `{agent_name}` must use a-z, 0-9, '-' or '_'"
+                )));
+            }
+            let agent: AgentConfig =
+                serde_json::from_value(agent_value.clone()).map_err(|error| {
+                    ConfigError::Parse(format!("plugin `{name}` agent `{agent_name}`: {error}"))
+                })?;
+            agents.insert(agent_name.clone(), agent);
+        }
+    }
+    let mut commands: Vec<PluginCommand> = Vec::new();
+    if let Some(items) = value.get("commands").filter(|value| !value.is_null()) {
+        let Some(array) = items.as_array() else {
+            return Err(ConfigError::Parse(format!(
+                "plugin `{name}`: commands must be a list"
+            )));
+        };
+        for (index, item) in array.iter().enumerate() {
+            let command: PluginCommand = serde_json::from_value(item.clone()).map_err(|error| {
+                ConfigError::Parse(format!("plugin `{name}` command #{}: {error}", index + 1))
+            })?;
+            let command_name = command.name.trim();
+            if command_name.is_empty()
+                || command_name.len() > 40
+                || command_name
+                    .chars()
+                    .any(|ch| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')))
+            {
+                return Err(ConfigError::Parse(format!(
+                    "plugin `{name}`: command name `{}` must use a-z, 0-9, '-' or '_'",
+                    command.name
+                )));
+            }
+            if command.prompt.trim().is_empty() {
+                return Err(ConfigError::Parse(format!(
+                    "plugin `{name}`: command `{command_name}` needs a prompt"
+                )));
+            }
+            if commands
+                .iter()
+                .any(|existing| existing.name == command_name)
+            {
+                return Err(ConfigError::Parse(format!(
+                    "plugin `{name}`: duplicate command `{command_name}`"
+                )));
+            }
+            commands.push(PluginCommand {
+                name: command_name.to_string(),
+                description: command.description,
+                prompt: command.prompt,
+            });
+        }
+    }
     Ok(PluginBundle {
         name,
         scope,
@@ -165,6 +254,8 @@ pub fn load_manifest(directory: &Path, scope: PluginScope) -> Result<PluginBundl
         skills,
         instructions,
         mcp,
+        agents,
+        commands,
     })
 }
 
@@ -253,8 +344,44 @@ pub fn apply_plugins(
                 .entry(name.clone())
                 .or_insert_with(|| server.clone());
         }
+        for (name, agent) in &bundle.agents {
+            config
+                .agents
+                .entry(name.clone())
+                .or_insert_with(|| agent.clone());
+        }
     }
     Ok(())
+}
+
+/// Prompt commands from enabled bundles; workspace bundles override global names.
+pub fn plugin_commands(
+    config: &Config,
+    data_dir: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Result<Vec<AvailablePluginCommand>, ConfigError> {
+    let bundles = load_bundles(config, data_dir, cwd)?;
+    let mut commands: BTreeMap<String, AvailablePluginCommand> = BTreeMap::new();
+    for bundle in bundles.iter().filter(|bundle| bundle.enabled) {
+        for command in &bundle.commands {
+            commands.insert(
+                command.name.clone(),
+                AvailablePluginCommand {
+                    name: command.name.clone(),
+                    description: command.description.clone(),
+                    prompt: command.prompt.clone(),
+                    plugin: bundle.name.clone(),
+                    scope: bundle.scope,
+                },
+            );
+        }
+    }
+    Ok(commands.into_values().collect())
+}
+
+/// Replaces `$ARGUMENTS` in a plugin command prompt; never runs shell code.
+pub fn expand_plugin_command(prompt: &str, arguments: &str) -> String {
+    prompt.replace("$ARGUMENTS", arguments.trim())
 }
 
 // ---------- Plugin manager (local folder install/update/uninstall) ----------

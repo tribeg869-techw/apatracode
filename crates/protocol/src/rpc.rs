@@ -73,6 +73,7 @@ pub const PLUGINS_INSTALL: &str = "plugins/install";
 pub const PLUGINS_UPDATE: &str = "plugins/update";
 pub const PLUGINS_UNINSTALL: &str = "plugins/uninstall";
 pub const PLUGINS_SET_ENABLED: &str = "plugins/set_enabled";
+pub const PLUGINS_COMMANDS: &str = "plugins/commands";
 pub const AUTOMATION_LIST: &str = "automation/list";
 pub const AUTOMATION_ADD: &str = "automation/add";
 pub const AUTOMATION_REMOVE: &str = "automation/remove";

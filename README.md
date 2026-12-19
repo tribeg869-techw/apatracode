@@ -449,6 +449,15 @@ escapes, cap archives at 20 MB (30 MB extracted) and rewrite the manifest's `ena
 Desktop Settings → **Plugins** lists bundles with enable, Update, Uninstall and a source/URL
 Install field.
 
+Plugins may also contribute declarative extensions without any executable code: `agents` maps
+named agent profiles (same shape as the `agents` config block, parsed and validated with user
+config profiles taking precedence) and `commands` declares prompt templates
+`{name, description, prompt}` where `$ARGUMENTS` is replaced by the text after the command.
+`plugins/commands` lists enabled commands (workspace overrides global by name) and the desktop
+composer expands `/name args` into the prompt. Executable hooks (`!cmd`), an LSP/CodeGraph tool
+and plugin-provided shell commands are intentionally not implemented pending a security review
+and sandbox design.
+
 ## Status
 
 Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills v2), Phase 2

@@ -193,6 +193,7 @@ enum RespKind {
     BackupSettingsRestore,
     PluginList,
     PluginChanged,
+    PluginCommands,
 }
 
 enum Msg {
@@ -508,6 +509,11 @@ impl ApatraApp {
                     json!({"session_id": app.session_id}),
                 );
                 app.request(RespKind::AutomationList, rpc::AUTOMATION_LIST, json!({}));
+                app.request(
+                    RespKind::PluginCommands,
+                    rpc::PLUGINS_COMMANDS,
+                    json!({"cwd": app.cwd}),
+                );
             }
             Err(err) => {
                 app.engine_error = Some(err);
@@ -828,7 +834,14 @@ impl ApatraApp {
                     );
                     return;
                 }
-                _ => {}
+                other => {
+                    let name = other.trim_start_matches('/');
+                    if let Some(expanded) = self.plugins.expand_command(name, rest) {
+                        self.input.clear();
+                        self.start_turn_text(expanded);
+                        return;
+                    }
+                }
             }
         }
         let mut prompt = text.clone();
@@ -1324,6 +1337,11 @@ impl ApatraApp {
                     (RespKind::BackupSettingsRestore, Ok(value)) => {
                         self.backup.apply_report(&value);
                         self.request(RespKind::Config, rpc::CONFIG_GET, json!({}));
+                        self.request(
+                            RespKind::PluginCommands,
+                            rpc::PLUGINS_COMMANDS,
+                            json!({"cwd": self.cwd}),
+                        );
                     }
                     (RespKind::BackupExport, Err(err))
                     | (RespKind::BackupPreview, Err(err))
@@ -1384,6 +1402,8 @@ impl ApatraApp {
                     (RespKind::PluginList, Err(err)) | (RespKind::PluginChanged, Err(err)) => {
                         self.plugins.set_error(err);
                     }
+                    (RespKind::PluginCommands, Ok(value)) => self.plugins.apply_commands(&value),
+                    (RespKind::PluginCommands, Err(err)) => self.plugins.set_error(err),
                     (_, Err(err)) => {
                         self.timeline.cards.push(Card::Notice {
                             text: format!("error: {err}"),

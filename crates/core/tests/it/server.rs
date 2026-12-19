@@ -2711,3 +2711,55 @@ async fn plugin_install_rpc_accepts_archives_and_urls() {
     assert!(names.contains(&"arch"), "{response}");
     assert!(names.contains(&"remote"), "{response}");
 }
+
+#[tokio::test]
+async fn plugin_commands_rpc_returns_workspace_commands() {
+    let dir = temp_dir("rpc-plugin-commands");
+    let store = SessionStore::new(dir.join("sessions"));
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:m".into());
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let workspace = temp_dir("rpc-plugin-commands-ws");
+    let plugin = workspace.join(".apatracode/plugins/kit");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.json"),
+        r#"{
+            "name": "kit",
+            "agents": {"plugin_reviewer": {"description": "Plugin reviewer", "instructions": "Careful"}},
+            "commands": [{"name": "review", "description": "Review code", "prompt": "Review $ARGUMENTS"}]
+        }"#,
+    )
+    .unwrap();
+    send(
+        &mut w,
+        json!({"id": 2, "method": "plugins/commands", "params": {"cwd": workspace}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let command = &response["result"]["commands"][0];
+    assert_eq!(command["name"], "review", "{response}");
+    assert_eq!(command["prompt"], "Review $ARGUMENTS");
+    assert_eq!(command["plugin"], "kit");
+    assert_eq!(command["scope"], "workspace");
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "plugins/list", "params": {"cwd": workspace}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let listed = &response["result"]["plugins"][0];
+    assert_eq!(listed["agents"][0], "plugin_reviewer", "{response}");
+    assert_eq!(listed["commands"][0], "review");
+}
