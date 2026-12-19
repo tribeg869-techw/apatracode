@@ -205,6 +205,24 @@ pub enum Card {
     },
 }
 
+/// Index ranges `(start, end)` of consecutive tool cards, for rolling them up in the timeline.
+pub fn tool_runs(cards: &[Card]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut index = 0;
+    while index < cards.len() {
+        if matches!(cards[index], Card::Tool { .. }) {
+            let start = index;
+            while index < cards.len() && matches!(cards[index], Card::Tool { .. }) {
+                index += 1;
+            }
+            runs.push((start, index));
+        } else {
+            index += 1;
+        }
+    }
+    runs
+}
+
 #[derive(Debug, Default)]
 pub struct TimelineState {
     pub cards: Vec<Card>,
@@ -402,6 +420,7 @@ pub struct FileChange {
 pub struct ChangesState {
     pub files: Vec<FileChange>,
     pub focused: Option<String>,
+    pub side_by_side: bool,
 }
 
 impl ChangesState {
@@ -427,6 +446,10 @@ impl ChangesState {
                 });
             }
         }
+    }
+
+    pub fn toggle_layout(&mut self) {
+        self.side_by_side = !self.side_by_side;
     }
 
     pub fn totals(&self) -> (u32, u32) {

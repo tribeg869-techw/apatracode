@@ -34,6 +34,38 @@ ENVIRONMENT:
     APATRACODE_API_KEY      API key for the provider
     APATRACODE_DATA_DIR     Where sessions are stored";
 
+const USAGE_ID: &str = "\
+apatra — agen coding untuk terminal
+
+PENGGUNAAN:
+    apatra                        Buka UI terminal di direktori saat ini
+    apatra <path>                 Buka UI terminal di <path>
+    apatra --continue             Lanjutkan sesi terbaru di direktori ini
+    apatra --session <id>         Lanjutkan sesi tertentu
+    apatra --version              Cetak versi
+
+TOMBOL:
+    Enter kirim · Esc batal · Tab mode · Ctrl+P izin · /compact · y/a/n jawab persetujuan · Ctrl+Q keluar
+
+LINGKUNGAN:
+    APATRACODE_MODEL        Nama model (wajib)
+    APATRACODE_BASE_URL     Base URL kompatibel OpenAI (bawaan https://api.openai.com/v1)
+    APATRACODE_API_KEY      API key penyedia
+    APATRACODE_DATA_DIR     Lokasi penyimpanan sesi";
+
+fn help_language() -> UiLanguage {
+    apatracode_config::load(&apatracode_client::data_dir())
+        .map(|loaded| from_config_language(loaded.config.language))
+        .unwrap_or(UiLanguage::En)
+}
+
+fn usage_text(language: UiLanguage) -> &'static str {
+    match language {
+        UiLanguage::Id => USAGE_ID,
+        UiLanguage::En => USAGE,
+    }
+}
+
 const GLYPH_A: [&str; 5] = [" ████ ", "██  ██", "██████", "██  ██", "██  ██"];
 const GLYPH_P: [&str; 5] = ["██████", "██  ██", "██████", "██    ", "██    "];
 const GLYPH_T: [&str; 5] = ["██████", "  ██  ", "  ██  ", "  ██  ", "  ██  "];
@@ -154,6 +186,7 @@ impl AnimState {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let help_language = help_language();
     let mut dir: Option<String> = None;
     let mut continue_flag = false;
     let mut session: Option<String> = None;
@@ -165,7 +198,7 @@ fn main() {
                 return;
             }
             "--help" | "-h" => {
-                println!("{USAGE}");
+                println!("{}", usage_text(help_language));
                 return;
             }
             "--engine-stdio" => {
@@ -181,21 +214,33 @@ fn main() {
                 match args.get(index) {
                     Some(id) => session = Some(id.clone()),
                     None => {
-                        eprintln!("apatra: --session needs a session id\n\n{USAGE}");
+                        let message = match help_language {
+                            UiLanguage::Id => "apatra: --session butuh id sesi",
+                            UiLanguage::En => "apatra: --session needs a session id",
+                        };
+                        eprintln!("{message}\n\n{}", usage_text(help_language));
                         std::process::exit(2);
                     }
                 }
             }
             arg if !arg.starts_with('-') && dir.is_none() => dir = Some(arg.to_string()),
             other => {
-                eprintln!("apatra: unknown argument `{other}`\n\n{USAGE}");
+                let message = match help_language {
+                    UiLanguage::Id => format!("apatra: argumen tidak dikenal `{other}`"),
+                    UiLanguage::En => format!("apatra: unknown argument `{other}`"),
+                };
+                eprintln!("{message}\n\n{}", usage_text(help_language));
                 std::process::exit(2);
             }
         }
         index += 1;
     }
     if continue_flag && session.is_some() {
-        eprintln!("apatra: use either --continue or --session, not both\n\n{USAGE}");
+        let message = match help_language {
+            UiLanguage::Id => "apatra: pakai --continue atau --session, bukan keduanya",
+            UiLanguage::En => "apatra: use either --continue or --session, not both",
+        };
+        eprintln!("{message}\n\n{}", usage_text(help_language));
         std::process::exit(2);
     }
     let resume = match session {
@@ -1677,5 +1722,17 @@ mod token_tests {
         assert_eq!(parse_context_tokens("0"), None);
         assert_eq!(parse_context_tokens("abc"), None);
         assert_eq!(parse_context_tokens(""), None);
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::{UiLanguage, usage_text};
+
+    #[test]
+    fn usage_text_follows_language() {
+        assert!(usage_text(UiLanguage::En).contains("USAGE:"));
+        assert!(usage_text(UiLanguage::Id).contains("PENGGUNAAN:"));
+        assert_ne!(usage_text(UiLanguage::En), usage_text(UiLanguage::Id));
     }
 }

@@ -1837,16 +1837,31 @@ impl ApatraApp {
 
     fn changes_ui(&mut self, ui: &mut egui::Ui) {
         let (added, removed) = self.changes.totals();
-        ui.label(theme::text(
-            format!(
-                "{} · {} {}  +{added} -{removed}",
-                tr("All changes"),
-                self.changes.files.len(),
-                tr("files")
-            ),
-            12.0,
-            text_secondary(),
-        ));
+        let side_by_side = self.changes.side_by_side;
+        ui.horizontal(|ui| {
+            ui.label(theme::text(
+                format!(
+                    "{} · {} {}  +{added} -{removed}",
+                    tr("All changes"),
+                    self.changes.files.len(),
+                    tr("files")
+                ),
+                12.0,
+                text_secondary(),
+            ));
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(if side_by_side {
+                        tr("Inline")
+                    } else {
+                        tr("Side-by-side")
+                    })
+                    .clicked()
+                {
+                    self.changes.toggle_layout();
+                }
+            });
+        });
         if self.changes.files.is_empty() {
             ui.add_space(12.0);
             ui.label(theme::text(
@@ -1901,30 +1916,71 @@ impl ApatraApp {
                                     );
                                 });
                                 if file.expanded {
-                                    let mut shown = 0;
-                                    for line in file.diff.lines() {
-                                        if line.starts_with("--- ") || line.starts_with("+++ ") {
-                                            continue;
+                                    if side_by_side {
+                                        let mut left: Vec<(String, Color32)> = Vec::new();
+                                        let mut right: Vec<(String, Color32)> = Vec::new();
+                                        for line in file.diff.lines() {
+                                            if line.starts_with("--- ") || line.starts_with("+++ ")
+                                            {
+                                                continue;
+                                            }
+                                            if line.starts_with('-') {
+                                                left.push((line.to_string(), error()));
+                                            } else if line.starts_with('+') {
+                                                right.push((line.to_string(), success()));
+                                            } else {
+                                                left.push((line.to_string(), text_secondary()));
+                                                right.push((line.to_string(), text_secondary()));
+                                            }
+                                            if left.len() > 200 && right.len() > 200 {
+                                                break;
+                                            }
                                         }
-                                        shown += 1;
-                                        if shown > 200 {
-                                            ui.label(theme::text(
-                                                tr("… more diff lines"),
-                                                11.0,
-                                                text_secondary(),
-                                            ));
-                                            break;
+                                        ui.columns(2, |columns| {
+                                            for row in 0..left.len().max(right.len()).min(200) {
+                                                if let Some((line, color)) = left.get(row) {
+                                                    columns[0].label(theme::mono(
+                                                        line.clone(),
+                                                        11.5,
+                                                        *color,
+                                                    ));
+                                                }
+                                                if let Some((line, color)) = right.get(row) {
+                                                    columns[1].label(theme::mono(
+                                                        line.clone(),
+                                                        11.5,
+                                                        *color,
+                                                    ));
+                                                }
+                                            }
+                                        });
+                                    } else {
+                                        let mut shown = 0;
+                                        for line in file.diff.lines() {
+                                            if line.starts_with("--- ") || line.starts_with("+++ ")
+                                            {
+                                                continue;
+                                            }
+                                            shown += 1;
+                                            if shown > 200 {
+                                                ui.label(theme::text(
+                                                    tr("… more diff lines"),
+                                                    11.0,
+                                                    text_secondary(),
+                                                ));
+                                                break;
+                                            }
+                                            let color = if line.starts_with('+') {
+                                                success()
+                                            } else if line.starts_with('-') {
+                                                error()
+                                            } else if line.starts_with("@@") {
+                                                info()
+                                            } else {
+                                                text_secondary()
+                                            };
+                                            ui.label(theme::mono(line.to_string(), 12.0, color));
                                         }
-                                        let color = if line.starts_with('+') {
-                                            success()
-                                        } else if line.starts_with('-') {
-                                            error()
-                                        } else if line.starts_with("@@") {
-                                            info()
-                                        } else {
-                                            text_secondary()
-                                        };
-                                        ui.label(theme::mono(line.to_string(), 12.0, color));
                                     }
                                 }
                             });
@@ -2271,6 +2327,74 @@ impl ApatraApp {
         });
     }
 
+    fn tool_card_ui(&mut self, ui: &mut egui::Ui, card: &Card) {
+        let Card::Tool {
+            call_id,
+            tool,
+            preview,
+            input,
+            ok,
+            output,
+            full_output,
+            duration_ms,
+        } = card
+        else {
+            return;
+        };
+        let expanded = self.timeline.tool_expanded(call_id);
+        let shows_output = self.timeline.tool_shows_output(call_id);
+        Frame::new()
+            .fill(bg_surface())
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let dot_color = match ok {
+                        Some(true) => success(),
+                        Some(false) => error(),
+                        None => self.pulse_color(),
+                    };
+                    ui.label(theme::text("●", 12.0, dot_color));
+                    ui.label(theme::mono(tool.clone(), 12.0, text_primary()));
+                    ui.label(theme::mono(preview.clone(), 12.0, text_secondary()));
+                    if let Some(ms) = duration_ms {
+                        ui.label(theme::mono(format!("{ms} ms"), 10.5, text_secondary()));
+                    }
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button(if expanded { "▾" } else { "▸" }).clicked() {
+                            self.timeline.toggle_tool(call_id);
+                        }
+                    });
+                });
+                if expanded {
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(shows_output, tr("Output")).clicked() {
+                            self.timeline.set_tool_view(call_id, true);
+                        }
+                        if ui.selectable_label(!shows_output, tr("Input")).clicked() {
+                            self.timeline.set_tool_view(call_id, false);
+                        }
+                    });
+                    let body = if shows_output {
+                        full_output
+                            .clone()
+                            .or_else(|| output.clone())
+                            .unwrap_or_default()
+                    } else {
+                        input.clone()
+                    };
+                    let mut job = theme::mono(body, 11.5, text_secondary());
+                    job.wrap.max_width = ui.available_width();
+                    ui.label(job);
+                } else if let Some(line) = output
+                    && !line.is_empty()
+                {
+                    ui.label(theme::mono(line.clone(), 11.5, text_secondary()));
+                }
+            });
+        ui.add_space(4.0);
+    }
+
     fn timeline_ui(&mut self, ui: &mut egui::Ui) {
         if self.timeline.cards.is_empty() {
             ui.vertical_centered(|ui| {
@@ -2318,7 +2442,49 @@ impl ApatraApp {
                     .rposition(|card| matches!(card, Card::User { .. }));
                 let (added, removed) = self.changes.totals();
                 let first_change = self.changes.files.first().map(|f| f.path.clone());
-                for (index, card) in cards.iter().enumerate() {
+                let mut index = 0;
+                while index < cards.len() {
+                    let card = &cards[index];
+                    if let Some((_, end)) = tool_runs(&cards)
+                        .into_iter()
+                        .find(|(start, _)| *start == index)
+                    {
+                        let run_len = end - index;
+                        let anim_id = egui::Id::unique(("timeline-card", index, "tool"));
+                        let t = if self.reduce_motion {
+                            1.0
+                        } else {
+                            ui.ctx().animate_bool_with_time(anim_id, true, 0.18)
+                        };
+                        if t < 1.0 {
+                            ui.ctx().request_repaint_after(Duration::from_millis(16));
+                        }
+                        ui.scope(|ui| {
+                            ui.set_opacity(t.clamp(0.0, 1.0));
+                            ui.add_space((1.0 - t) * 8.0);
+                            if run_len > 1 {
+                                Frame::new()
+                                    .fill(bg_surface())
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.label(theme::text(
+                                            format!("{run_len} {}", tr("tool calls")),
+                                            11.0,
+                                            text_secondary(),
+                                        ));
+                                        for tool_index in index..end {
+                                            self.tool_card_ui(ui, &cards[tool_index]);
+                                        }
+                                    });
+                                ui.add_space(4.0);
+                            } else {
+                                self.tool_card_ui(ui, card);
+                            }
+                        });
+                        index = end;
+                        continue;
+                    }
                     let kind = match card {
                         Card::User { .. } => "user",
                         Card::Assistant { .. } => "assistant",
@@ -2411,106 +2577,13 @@ impl ApatraApp {
                                     });
                                 ui.add_space(8.0);
                             }
-                            Card::Tool {
-                                call_id,
-                                tool,
-                                preview,
-                                input,
-                                ok,
-                                output,
-                                full_output,
-                                duration_ms,
-                            } => {
-                                let expanded = self.timeline.tool_expanded(call_id);
-                                let shows_output = self.timeline.tool_shows_output(call_id);
-                                Frame::new()
-                                    .fill(bg_surface())
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::same(8))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let dot_color = match ok {
-                                                Some(true) => success(),
-                                                Some(false) => error(),
-                                                None => self.pulse_color(),
-                                            };
-                                            ui.label(theme::text("●", 12.0, dot_color));
-                                            ui.label(theme::mono(
-                                                tool.clone(),
-                                                12.0,
-                                                text_primary(),
-                                            ));
-                                            ui.label(theme::mono(
-                                                preview.clone(),
-                                                12.0,
-                                                text_secondary(),
-                                            ));
-                                            if let Some(ms) = duration_ms {
-                                                ui.label(theme::mono(
-                                                    format!("{ms} ms"),
-                                                    10.5,
-                                                    text_secondary(),
-                                                ));
-                                            }
-                                            ui.with_layout(
-                                                Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .small_button(if expanded {
-                                                            "▾"
-                                                        } else {
-                                                            "▸"
-                                                        })
-                                                        .clicked()
-                                                    {
-                                                        self.timeline.toggle_tool(call_id);
-                                                    }
-                                                },
-                                            );
-                                        });
-                                        if expanded {
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .selectable_label(shows_output, tr("Output"))
-                                                    .clicked()
-                                                {
-                                                    self.timeline.set_tool_view(call_id, true);
-                                                }
-                                                if ui
-                                                    .selectable_label(!shows_output, tr("Input"))
-                                                    .clicked()
-                                                {
-                                                    self.timeline.set_tool_view(call_id, false);
-                                                }
-                                            });
-                                            let body = if shows_output {
-                                                full_output
-                                                    .clone()
-                                                    .or_else(|| output.clone())
-                                                    .unwrap_or_default()
-                                            } else {
-                                                input.clone()
-                                            };
-                                            let mut job = theme::mono(body, 11.5, text_secondary());
-                                            job.wrap.max_width = ui.available_width();
-                                            ui.label(job);
-                                        } else if let Some(line) = output
-                                            && !line.is_empty()
-                                        {
-                                            ui.label(theme::mono(
-                                                line.clone(),
-                                                11.5,
-                                                text_secondary(),
-                                            ));
-                                        }
-                                    });
-                                ui.add_space(4.0);
-                            }
+                            Card::Tool { .. } => {}
                             Card::Notice { text } => {
                                 ui.label(theme::text(format!("· {text}"), 12.0, text_secondary()));
                             }
                         }
                     });
+                    index += 1;
                 }
             });
     }
@@ -2796,7 +2869,20 @@ impl ApatraApp {
                         .and_then(|n| n.to_str())
                         .unwrap_or(path)
                         .to_string();
-                    if ui.small_button(format!("{name} ✕")).clicked() {
+                    let shown: String = if name.chars().count() > 24 {
+                        format!("{}…", name.chars().take(23).collect::<String>())
+                    } else {
+                        name
+                    };
+                    let size = std::fs::metadata(path).ok().map(|meta| meta.len());
+                    let label = match size {
+                        Some(bytes) if bytes >= 1024 => {
+                            format!("{shown} · {:.1} KB ✕", bytes as f64 / 1024.0)
+                        }
+                        Some(bytes) => format!("{shown} · {bytes} B ✕"),
+                        None => format!("{shown} ✕"),
+                    };
+                    if ui.small_button(label).on_hover_text(path.clone()).clicked() {
                         remove = Some(index);
                     }
                 }
@@ -2827,7 +2913,10 @@ impl ApatraApp {
                             && let Some(paths) = rfd::FileDialog::new().pick_files()
                         {
                             for path in paths {
-                                self.attached.push(path.display().to_string());
+                                let path = path.display().to_string();
+                                if !self.attached.contains(&path) {
+                                    self.attached.push(path);
+                                }
                             }
                         }
                         if self.running {

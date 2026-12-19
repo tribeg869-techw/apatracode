@@ -1505,3 +1505,54 @@ fn backup_state_exports_previews_restores_and_validates_password() {
             .contains("Paste")
     );
 }
+
+#[test]
+fn tool_runs_group_only_consecutive_tool_cards() {
+    let mut timeline = TimelineState::default();
+    timeline.push_user("go");
+    for call in ["a", "b", "c"] {
+        timeline.apply_event(
+            &TurnEvent::ToolCall {
+                call_id: call.into(),
+                tool: "read_file".into(),
+                arguments: json!({"path": "a.txt"}),
+            },
+            10,
+        );
+        timeline.apply_event(
+            &TurnEvent::ToolResult {
+                call_id: call.into(),
+                ok: true,
+                content: "ok".into(),
+            },
+            20,
+        );
+    }
+    timeline.apply_event(
+        &TurnEvent::TextDelta {
+            text: "answer".into(),
+        },
+        30,
+    );
+    timeline.apply_event(
+        &TurnEvent::ToolCall {
+            call_id: "d".into(),
+            tool: "grep".into(),
+            arguments: json!({"query": "x"}),
+        },
+        40,
+    );
+    let runs = tool_runs(&timeline.cards);
+    assert_eq!(runs, vec![(1, 4), (5, 6)]);
+    assert!(tool_runs(&[]).is_empty());
+}
+
+#[test]
+fn changes_layout_toggles_between_inline_and_side_by_side() {
+    let mut changes = ChangesState::default();
+    assert!(!changes.side_by_side);
+    changes.toggle_layout();
+    assert!(changes.side_by_side);
+    changes.toggle_layout();
+    assert!(!changes.side_by_side);
+}
