@@ -648,6 +648,26 @@ impl Config {
                 return Err("plugins.paths entries must not be empty".into());
             }
         }
+        for proxy in std::iter::once(self.proxy.as_deref())
+            .chain(
+                self.providers
+                    .values()
+                    .map(|provider| provider.proxy.as_deref()),
+            )
+            .flatten()
+        {
+            let trimmed = proxy.trim();
+            let valid_scheme = ["http://", "https://", "socks5://", "socks5h://"]
+                .iter()
+                .any(|prefix| trimmed.starts_with(prefix));
+            let host = trimmed
+                .split_once("://")
+                .map(|(_, rest)| !rest.is_empty())
+                .unwrap_or(false);
+            if !valid_scheme || !host || trimmed.contains(char::is_whitespace) {
+                return Err(format!("invalid proxy URL `{proxy}`"));
+            }
+        }
         for (index, server) in self.lsp.servers.iter().enumerate() {
             if server.name.trim().is_empty() {
                 return Err(format!("lsp server #{} needs a name", index + 1));

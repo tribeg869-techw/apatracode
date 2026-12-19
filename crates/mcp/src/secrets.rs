@@ -82,14 +82,23 @@ impl SecretContext {
                     McpError::Config("secret file path needs a workspace or data directory".into())
                 })?;
                 let target = base.join(relative);
-                let metadata = std::fs::metadata(&target)
+                let base_canon = std::fs::canonicalize(base)
+                    .map_err(|_| McpError::Config("secret file base is missing".into()))?;
+                let target_canon = std::fs::canonicalize(&target)
+                    .map_err(|_| McpError::Config(format!("missing secret file `{path}`")))?;
+                if !target_canon.starts_with(&base_canon) {
+                    return Err(McpError::Config(format!(
+                        "secret file `{path}` is outside the workspace"
+                    )));
+                }
+                let metadata = std::fs::metadata(&target_canon)
                     .map_err(|_| McpError::Config(format!("missing secret file `{path}`")))?;
                 if metadata.len() > 1024 * 1024 {
                     return Err(McpError::Config(format!(
                         "secret file `{path}` is too large"
                     )));
                 }
-                std::fs::read_to_string(&target)
+                std::fs::read_to_string(&target_canon)
                     .map_err(|error| {
                         McpError::Config(format!("cannot read secret file `{path}`: {error}"))
                     })?

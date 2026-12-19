@@ -30,11 +30,18 @@ impl StdioTransport {
         };
         let mut cmd = Command::new(program);
         cmd.args(args)
-            .envs(environment)
+            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        for (key, value) in std::env::vars() {
+            if !apatracode_tools::file_util::is_sensitive_env_name(&key) {
+                cmd.env(key, value);
+            }
+        }
+        // Explicit server environment wins over inherited variables.
+        cmd.envs(environment);
         let mut child = cmd
             .spawn()
             .map_err(|error| McpError::Spawn(error.to_string()))?;

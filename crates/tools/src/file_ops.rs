@@ -11,7 +11,14 @@ pub struct MoveFile;
 pub struct DeleteFile;
 
 fn safe_relative(path: &str) -> Result<(), ToolError> {
-    if path.trim().is_empty() || path.trim() == "." {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(ToolError("workspace root cannot be changed".into()));
+    }
+    let has_normal = Path::new(trimmed)
+        .components()
+        .any(|part| matches!(part, std::path::Component::Normal(_)));
+    if !has_normal {
         return Err(ToolError("workspace root cannot be changed".into()));
     }
     Ok(())

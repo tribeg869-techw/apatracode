@@ -1557,3 +1557,29 @@ async fn mutate_tools_refuse_paths_through_directory_symlinks() {
         "original"
     );
 }
+
+#[tokio::test]
+async fn delete_and_move_refuse_workspace_root_variants() {
+    use apatracode_tools::{DeleteFile, MoveFile, Tool};
+    use serde_json::json;
+
+    let dir = temp_dir("root-guard");
+    std::fs::write(dir.join("keep.txt"), "keep").unwrap();
+    for path in [".", "./", "./.", ".//"] {
+        assert!(
+            DeleteFile
+                .execute(json!({"path": path, "recursive": true}), &dir)
+                .await
+                .is_err(),
+            "delete `{path}` must fail"
+        );
+        assert!(
+            MoveFile
+                .execute(json!({"path": path, "destination": "moved"}), &dir)
+                .await
+                .is_err(),
+            "move `{path}` must fail"
+        );
+    }
+    assert!(dir.join("keep.txt").exists());
+}

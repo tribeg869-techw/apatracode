@@ -44,12 +44,15 @@ fn base64url(bytes: &[u8]) -> String {
 }
 
 fn random_hex() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let seed = format!("{}-{nanos}-{}", std::process::id(), nanos.rotate_left(17));
-    apatracode_tools::file_util::sha256_hex(seed.as_bytes())
+    use ring::rand::SecureRandom;
+    let rng = ring::rand::SystemRandom::new();
+    let mut bytes = [0u8; 32];
+    if rng.fill(&mut bytes).is_err() {
+        // Never fall back to predictable randomness; derive from a fresh UUID instead.
+        let uuid = uuid::Uuid::new_v4();
+        return uuid.simple().to_string();
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn decode_hex(hex: &str) -> Vec<u8> {
@@ -340,4 +343,18 @@ pub async fn refresh_token(
         new_token.refresh_token = token.refresh_token.clone();
     }
     Ok(new_token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::random_hex;
+
+    #[test]
+    fn random_hex_uses_fresh_random_values() {
+        let first = random_hex();
+        let second = random_hex();
+        assert_eq!(first.len(), 64);
+        assert!(first.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert_ne!(first, second);
+    }
 }

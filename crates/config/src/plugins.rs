@@ -606,6 +606,7 @@ pub fn install_folder(data_dir: &Path, source: &Path) -> Result<PluginBundle, St
 
 /// Re-copies an installed plugin from its recorded source folder.
 pub fn update_plugin(data_dir: &Path, name: &str) -> Result<PluginBundle, String> {
+    ensure_plugin_name(name)?;
     let registry = read_registry(data_dir);
     let entry = registry
         .installed
@@ -680,6 +681,7 @@ pub fn update_plugin(data_dir: &Path, name: &str) -> Result<PluginBundle, String
 
 /// Removes an installed plugin folder and its registry entry.
 pub fn uninstall_plugin(data_dir: &Path, name: &str) -> Result<bool, String> {
+    ensure_plugin_name(name)?;
     let mut registry = read_registry(data_dir);
     let before = registry.installed.len();
     registry.installed.retain(|item| item.name != name);
@@ -703,6 +705,7 @@ pub fn set_installed_enabled(
     name: &str,
     enabled: bool,
 ) -> Result<PluginBundle, String> {
+    ensure_plugin_name(name)?;
     let manifest_path = installed_manifest_path(data_dir, name);
     let text = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("plugin `{name}` is not installed: {error}"))?;
@@ -717,6 +720,22 @@ pub fn set_installed_enabled(
     fs::write(&manifest_path, format!("{pretty}\n")).map_err(|error| error.to_string())?;
     load_manifest(&plugins_dir(data_dir).join(name), PluginScope::Global)
         .map_err(|error| error.to_string())
+}
+
+fn valid_plugin_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 60
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_'))
+}
+
+fn ensure_plugin_name(name: &str) -> Result<(), String> {
+    if valid_plugin_name(name) {
+        Ok(())
+    } else {
+        Err(format!("invalid plugin name `{name}`"))
+    }
 }
 
 /// Registry view for `plugins/list`.

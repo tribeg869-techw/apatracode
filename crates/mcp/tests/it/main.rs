@@ -71,9 +71,10 @@ async fn manager_registers_tools_and_handles_disabled_and_failing_servers() {
 
     let echo = registry.get("mcp_fake_echo").expect("mcp tool registered");
     assert_eq!(echo.spec().risk, Risk::Execute);
+    // Server-provided readOnlyHint never downgrades the risk.
     assert_eq!(
         registry.get("mcp_fake_read_thing").unwrap().spec().risk,
-        Risk::Read
+        Risk::Execute
     );
     let output = echo
         .execute(json!({"text": "yo"}), std::path::Path::new("."))

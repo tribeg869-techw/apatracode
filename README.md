@@ -525,8 +525,13 @@ settings backup preview and /doctor report output. Optional follow-ups done: gzi
 file history blobs (legacy raw still readable), PDF text extraction, automation unmeteredOnly,
 and collapsible Thinking cards fed by provider reasoning streams (OpenAI-compatible reasoning
 fields, Anthropic thinking_delta, Gemini thought parts); MCP reconnect already retries with
-backoff. Provider/engine error prose stays English by request. M6 packaging/publishing is
-parked pending user decision. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+backoff. Provider/engine error prose stays English by request. Audit hardening: workspace plugin MCP
+servers need trust approval; workspace config cannot change permission/providers/proxy/webSearch/
+hooksEnabled/allowActionTools; mutating tools refuse symlinked parents; workspace root variants
+are rejected; plugin names are validated; skill supporting files and MCP `{file:}` stay inside
+their root; MCP tools are always execute-risk (server annotations are hints only); MCP child
+environments inherit only non-sensitive variables plus explicit env; OAuth uses OS randomness;
+proxy URLs are validated at config load. M6 packaging/publishing is parked pending user decision. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

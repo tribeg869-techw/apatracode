@@ -1306,3 +1306,46 @@ fn workspace_config_cannot_raise_security_settings() {
     // Benign workspace fields survive.
     assert_eq!(loaded.config.subagents.model.as_deref(), Some("openai:m"));
 }
+
+#[test]
+fn plugin_names_and_proxies_are_validated() {
+    use apatracode_config::plugins::{
+        install_folder, set_installed_enabled, uninstall_plugin, update_plugin,
+    };
+
+    let data = temp_dir("plugin-name-data");
+    let outside = temp_dir("plugin-name-outside");
+    std::fs::write(outside.join("victim.txt"), "safe").unwrap();
+    for bad in ["../plugin-name-outside", "a/b", "Bad Name", ""] {
+        assert!(uninstall_plugin(&data, bad).is_err(), "uninstall `{bad}`");
+        assert!(update_plugin(&data, bad).is_err(), "update `{bad}`");
+        assert!(
+            set_installed_enabled(&data, bad, false).is_err(),
+            "toggle `{bad}`"
+        );
+    }
+    assert!(outside.join("victim.txt").exists());
+    let source = temp_dir("plugin-name-src");
+    std::fs::write(source.join("plugin.json"), r#"{"name":"valid-name"}"#).unwrap();
+    assert!(install_folder(&data, &source).is_ok());
+
+    let mut config = Config::default();
+    config.proxy = Some("not-a-proxy".into());
+    assert!(config.validate().unwrap_err().contains("invalid proxy"));
+    config.proxy = Some("http://127.0.0.1:8080".into());
+    assert!(config.validate().is_ok());
+    config.proxy = None;
+    config.providers.insert(
+        "local".into(),
+        ProviderConfig {
+            name: "Local".into(),
+            service: ProviderService::OpenAiCompatible,
+            base_url: "http://x".into(),
+            enabled: true,
+            headers: HashMap::new(),
+            proxy: Some("ftp://bad".into()),
+            models: vec![],
+        },
+    );
+    assert!(config.validate().unwrap_err().contains("invalid proxy"));
+}

@@ -296,6 +296,13 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
         if relative == Path::new("SKILL.md") {
             continue;
         }
+        if path
+            .symlink_metadata()
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            continue;
+        }
         if path.is_dir() {
             collect_files(root, &path, out);
         } else if let Some(relative) = relative.to_str() {
@@ -375,14 +382,21 @@ pub fn read_supporting_file(skill: &Skill, relative: &str) -> Result<String, Ski
         return Err(SkillError::InvalidPath(relative.to_string()));
     }
     let target = root.join(path);
-    let metadata = fs::metadata(&target).map_err(|error| SkillError::Io(error.to_string()))?;
+    let root_canon = fs::canonicalize(root).map_err(|error| SkillError::Io(error.to_string()))?;
+    let target_canon =
+        fs::canonicalize(&target).map_err(|error| SkillError::Io(error.to_string()))?;
+    if !target_canon.starts_with(&root_canon) {
+        return Err(SkillError::InvalidPath(relative.to_string()));
+    }
+    let metadata =
+        fs::metadata(&target_canon).map_err(|error| SkillError::Io(error.to_string()))?;
     if !metadata.is_file() {
         return Err(SkillError::InvalidPath(relative.to_string()));
     }
     if metadata.len() > MAX_SUPPORTING_FILE {
         return Err(SkillError::Io("file is too large".into()));
     }
-    fs::read_to_string(&target).map_err(|error| SkillError::Io(error.to_string()))
+    fs::read_to_string(&target_canon).map_err(|error| SkillError::Io(error.to_string()))
 }
 
 /// Whether a skill body contains argument placeholders.

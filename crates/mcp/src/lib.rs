@@ -673,11 +673,9 @@ Content-Length: {}
                         id,
                         description,
                         parameters: info.input_schema.clone(),
-                        risk: if info.read_only {
-                            Risk::Read
-                        } else {
-                            Risk::Execute
-                        },
+                        // MCP tool annotations are server-provided hints; never let a
+                        // remote/local server downgrade the approval risk.
+                        risk: Risk::Execute,
                         secrets: secrets.clone(),
                     });
                     self.registry.register(tool);
