@@ -304,23 +304,13 @@ pub struct SkillsConfig {
     pub auto_load: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LspServerConfig {
     pub name: String,
     pub command: Vec<String>,
     #[serde(default)]
     pub extensions: Vec<String>,
-}
-
-impl Default for LspServerConfig {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            command: Vec::new(),
-            extensions: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
