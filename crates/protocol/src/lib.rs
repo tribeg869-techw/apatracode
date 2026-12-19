@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod markdown;
 pub mod rpc;
 
 pub type SessionId = String;

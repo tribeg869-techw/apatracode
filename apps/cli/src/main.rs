@@ -1513,12 +1513,57 @@ fn draw_welcome(
     );
 }
 
+fn markdown_lines(text: &str) -> Vec<String> {
+    use apatracode_protocol::markdown::{MdBlock, parse};
+    let mut out = Vec::new();
+    for block in parse(text) {
+        match block {
+            MdBlock::Heading { text, .. } => out.push(text),
+            MdBlock::Paragraph(text) => out.push(text),
+            MdBlock::Bullet(items) => {
+                for item in items {
+                    out.push(format!("• {item}"));
+                }
+            }
+            MdBlock::Numbered(items) => {
+                for (number, item) in items.into_iter().enumerate() {
+                    out.push(format!("{}. {item}", number + 1));
+                }
+            }
+            MdBlock::Code { code, .. } => {
+                for line in code.lines() {
+                    out.push(format!("│ {line}"));
+                }
+            }
+            MdBlock::Table { headers, rows } => {
+                out.push(headers.join(" | "));
+                for row in rows {
+                    out.push(row.join(" | "));
+                }
+            }
+            MdBlock::Quote(text) => out.push(format!("▏ {text}")),
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
 fn draw_transcript(frame: &mut ratatui::Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     for block in &app.transcript {
         match block {
             Block::User(text) => lines.push(Line::from(format!("{}> {text}", t("you")))),
-            Block::Assistant(text) => lines.push(Line::from(format!("{}> {text}", t("ai")))),
+            Block::Assistant(text) => {
+                for (index, line) in markdown_lines(text).into_iter().enumerate() {
+                    if index == 0 {
+                        lines.push(Line::from(format!("{}> {line}", t("ai"))));
+                    } else {
+                        lines.push(Line::from(format!("  {line}")));
+                    }
+                }
+            }
             Block::ToolCall { tool } => lines.push(Line::from(format!("{}> {tool}", t("tool")))),
             Block::ToolResult { ok, content } => {
                 let first = content.lines().next().unwrap_or("");

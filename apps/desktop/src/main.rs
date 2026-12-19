@@ -22,6 +22,91 @@ use theme::{
 
 const WINDOW_TOKENS: f32 = 128_000.0;
 
+fn markdown_ui(ui: &mut egui::Ui, text: &str) {
+    use apatracode_protocol::markdown::MdBlock;
+    for (index, block) in apatracode_protocol::markdown::parse(text)
+        .into_iter()
+        .enumerate()
+    {
+        match block {
+            MdBlock::Heading { level, text } => {
+                let size = match level {
+                    1 => 16.0,
+                    2 => 14.5,
+                    3 => 13.5,
+                    _ => 12.5,
+                };
+                ui.label(theme::bold(text, size, text_primary()));
+            }
+            MdBlock::Paragraph(text) => {
+                let mut job = theme::text(text, 13.0, text_primary());
+                job.wrap.max_width = ui.available_width();
+                ui.label(job);
+            }
+            MdBlock::Bullet(items) => {
+                for item in items {
+                    ui.horizontal(|ui| {
+                        ui.label(theme::text("•", 13.0, text_secondary()));
+                        let mut job = theme::text(item, 13.0, text_primary());
+                        job.wrap.max_width = (ui.available_width() - 14.0).max(80.0);
+                        ui.label(job);
+                    });
+                }
+            }
+            MdBlock::Numbered(items) => {
+                for (number, item) in items.into_iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(theme::mono(
+                            (number + 1).to_string(),
+                            12.5,
+                            text_secondary(),
+                        ));
+                        let mut job = theme::text(item, 13.0, text_primary());
+                        job.wrap.max_width = (ui.available_width() - 22.0).max(80.0);
+                        ui.label(job);
+                    });
+                }
+            }
+            MdBlock::Code { lang, code } => {
+                Frame::new()
+                    .fill(bg_raised())
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        if !lang.is_empty() {
+                            ui.label(theme::mono(lang, 10.5, text_secondary()));
+                        }
+                        let mut job = theme::mono(code, 12.0, text_primary());
+                        job.wrap.max_width = ui.available_width();
+                        ui.label(job);
+                    });
+            }
+            MdBlock::Table { headers, rows } => {
+                egui::Grid::new(("md_table", index))
+                    .striped(true)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        for header in headers {
+                            ui.label(theme::bold(header, 12.0, text_primary()));
+                        }
+                        ui.end_row();
+                        for row in rows {
+                            for cell in row {
+                                ui.label(theme::text(cell, 12.0, text_secondary()));
+                            }
+                            ui.end_row();
+                        }
+                    });
+            }
+            MdBlock::Quote(text) => {
+                let mut job = theme::text(format!("▏ {text}"), 12.5, text_secondary());
+                job.wrap.max_width = ui.available_width();
+                ui.label(job);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RightTab {
     Changes,
@@ -2195,10 +2280,7 @@ impl ApatraApp {
                                             }
                                         };
                                         ui.label(theme::text(header, 11.5, text_secondary()));
-                                        let mut job =
-                                            theme::text(text.clone(), 13.0, text_primary());
-                                        job.wrap.max_width = ui.available_width();
-                                        ui.label(job);
+                                        markdown_ui(ui, text);
                                         ui.horizontal(|ui| {
                                             if ui.small_button(tr("Copy")).clicked() {
                                                 ui.ctx().copy_text(text.clone());
@@ -2222,12 +2304,17 @@ impl ApatraApp {
                                 ui.add_space(8.0);
                             }
                             Card::Tool {
+                                call_id,
                                 tool,
                                 preview,
+                                input,
                                 ok,
                                 output,
-                                ..
+                                full_output,
+                                duration_ms,
                             } => {
+                                let expanded = self.timeline.tool_expanded(call_id);
+                                let shows_output = self.timeline.tool_shows_output(call_id);
                                 Frame::new()
                                     .fill(bg_surface())
                                     .corner_radius(CornerRadius::same(8))
@@ -2250,8 +2337,56 @@ impl ApatraApp {
                                                 12.0,
                                                 text_secondary(),
                                             ));
+                                            if let Some(ms) = duration_ms {
+                                                ui.label(theme::mono(
+                                                    format!("{ms} ms"),
+                                                    10.5,
+                                                    text_secondary(),
+                                                ));
+                                            }
+                                            ui.with_layout(
+                                                Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .small_button(if expanded {
+                                                            "▾"
+                                                        } else {
+                                                            "▸"
+                                                        })
+                                                        .clicked()
+                                                    {
+                                                        self.timeline.toggle_tool(call_id);
+                                                    }
+                                                },
+                                            );
                                         });
-                                        if let Some(line) = output
+                                        if expanded {
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .selectable_label(shows_output, tr("Output"))
+                                                    .clicked()
+                                                {
+                                                    self.timeline.set_tool_view(call_id, true);
+                                                }
+                                                if ui
+                                                    .selectable_label(!shows_output, tr("Input"))
+                                                    .clicked()
+                                                {
+                                                    self.timeline.set_tool_view(call_id, false);
+                                                }
+                                            });
+                                            let body = if shows_output {
+                                                full_output
+                                                    .clone()
+                                                    .or_else(|| output.clone())
+                                                    .unwrap_or_default()
+                                            } else {
+                                                input.clone()
+                                            };
+                                            let mut job = theme::mono(body, 11.5, text_secondary());
+                                            job.wrap.max_width = ui.available_width();
+                                            ui.label(job);
+                                        } else if let Some(line) = output
                                             && !line.is_empty()
                                         {
                                             ui.label(theme::mono(

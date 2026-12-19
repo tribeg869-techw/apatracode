@@ -126,7 +126,9 @@ Three columns, all animated:
   logo, New task (`Ctrl+N`), search (`Ctrl+K`), project filter, then sessions grouped into
   **Active** (selected) and **Finished**. Clicking a session resumes it.
 - **Centre**: welcome logo with a breathing glow, or the timeline (user bubbles right, assistant
-  cards with step count/elapsed time and a `N changed files` link, tool cards, notices). Below it
+  cards whose text renders Markdown headings, lists, code blocks, tables and links, plus step
+  count/elapsed time and a `N changed files` link; collapsible tool cards with duration that
+  show Input/Output tabs when expanded, and notices). Below it
   the composer: rounded card with placeholder `Ask for follow-up changes…`, paperclip attach
   (native file picker; files are sent as `<file>` context blocks), send `↑` / stop `■`, and a
   bottom toolbar with the model, an approval indicator, a Spark/Inferno button, a permission chip
@@ -424,8 +426,9 @@ Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills 
 (subagents, automations, goals, auto-continue) are complete. Phase 7 (UI polish) is in progress:
 provider settings forms (fallback chain, thinking levels, named key pools, proxy fields and
 redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
-picker, automations panel, goal status bar, `oauth.redirectPort` and session
-rename/pin/archive/content search are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+picker, automations panel, goal status bar, `oauth.redirectPort`, session
+rename/pin/archive/content search and Markdown rendering with collapsible tool cards (TUI uses
+the shared Markdown fallback rendering) are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

@@ -1315,3 +1315,55 @@ fn settings_subagents_patch_keeps_other_fields() {
     assert!(settings.subagents_enabled);
     assert_eq!(settings.subagents_patch()["subagents"]["enabled"], true);
 }
+
+#[test]
+fn timeline_tool_cards_track_duration_input_output_and_collapse() {
+    let mut timeline = TimelineState::default();
+    timeline.apply_event(
+        &TurnEvent::ToolCall {
+            call_id: "c1".into(),
+            tool: "run_command".into(),
+            arguments: json!({"command": "echo hi"}),
+        },
+        1_000,
+    );
+    assert!(!timeline.tool_expanded("c1"));
+    assert!(timeline.tool_shows_output("c1"));
+    timeline.toggle_tool("c1");
+    assert!(timeline.tool_expanded("c1"));
+    timeline.set_tool_view("c1", false);
+    assert!(!timeline.tool_shows_output("c1"));
+    timeline.set_tool_view("c1", true);
+    assert!(timeline.tool_shows_output("c1"));
+    timeline.apply_event(
+        &TurnEvent::ToolResult {
+            call_id: "c1".into(),
+            ok: true,
+            content: "exit code: 0\nfull output line".into(),
+        },
+        1_450,
+    );
+    match &timeline.cards[0] {
+        Card::Tool {
+            input,
+            output,
+            full_output,
+            duration_ms,
+            ..
+        } => {
+            assert_eq!(
+                input,
+                &serde_json::to_string_pretty(&json!({"command": "echo hi"})).unwrap()
+            );
+            assert_eq!(output.as_deref(), Some("exit code: 0"));
+            assert_eq!(
+                full_output.as_deref(),
+                Some("exit code: 0\nfull output line")
+            );
+            assert_eq!(*duration_ms, Some(450));
+        }
+        other => panic!("{other:?}"),
+    }
+    timeline.toggle_tool("c1");
+    assert!(!timeline.tool_expanded("c1"));
+}

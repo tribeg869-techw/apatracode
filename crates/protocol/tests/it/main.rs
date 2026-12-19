@@ -14,7 +14,9 @@ fn turn_event_round_trips_with_kind_tag() {
             ok: true,
             content: "fn main() {}".into(),
         },
-        TurnEvent::TurnFinished { reason: TurnEnd::Cancelled },
+        TurnEvent::TurnFinished {
+            reason: TurnEnd::Cancelled,
+        },
     ];
     for event in events {
         let json = serde_json::to_value(&event).unwrap();
@@ -39,4 +41,72 @@ fn rpc_line_parsing_distinguishes_requests_notifications_and_bad_ids() {
 
     let garbage = parse_line("not json").unwrap_err();
     assert_eq!(garbage.code, -32700);
+}
+
+#[test]
+fn markdown_parses_blocks_inline_links_lists_tables_and_code() {
+    use apatracode_protocol::markdown::{MdBlock, inline, parse};
+
+    assert_eq!(
+        inline("see [docs](https://example.com) for **bold** and `code`"),
+        "see docs (https://example.com) for bold and code"
+    );
+    let text = "\
+# Title
+
+Intro with [link](https://x.test) text.
+
+- one
+- two
+
+1. first
+2. second
+
+```rust
+let x = 1;
+```
+
+| Name | Value |
+| --- | --- |
+| alpha | 1 |
+| beta | 2 |
+
+> quoted line
+";
+    let blocks = parse(text);
+    assert_eq!(
+        blocks[0],
+        MdBlock::Heading {
+            level: 1,
+            text: "Title".into()
+        }
+    );
+    assert_eq!(
+        blocks[1],
+        MdBlock::Paragraph("Intro with link (https://x.test) text.".into())
+    );
+    assert_eq!(blocks[2], MdBlock::Bullet(vec!["one".into(), "two".into()]));
+    assert_eq!(
+        blocks[3],
+        MdBlock::Numbered(vec!["first".into(), "second".into()])
+    );
+    assert_eq!(
+        blocks[4],
+        MdBlock::Code {
+            lang: "rust".into(),
+            code: "let x = 1;".into()
+        }
+    );
+    assert_eq!(
+        blocks[5],
+        MdBlock::Table {
+            headers: vec!["Name".into(), "Value".into()],
+            rows: vec![
+                vec!["alpha".into(), "1".into()],
+                vec!["beta".into(), "2".into()],
+            ],
+        }
+    );
+    assert_eq!(blocks[6], MdBlock::Quote("quoted line".into()));
+    assert!(parse("plain").eq(&[MdBlock::Paragraph("plain".into())]));
 }

@@ -194,8 +194,11 @@ pub enum Card {
         call_id: String,
         tool: String,
         preview: String,
+        input: String,
         ok: Option<bool>,
         output: Option<String>,
+        full_output: Option<String>,
+        duration_ms: Option<u64>,
     },
     Notice {
         text: String,
@@ -206,6 +209,9 @@ pub enum Card {
 pub struct TimelineState {
     pub cards: Vec<Card>,
     pub running_since_ms: Option<u64>,
+    pub tool_expanded: std::collections::BTreeSet<String>,
+    tool_input_view: std::collections::BTreeSet<String>,
+    tool_started: std::collections::HashMap<String, u64>,
 }
 
 fn first_line(text: &str, max: usize) -> String {
@@ -238,6 +244,30 @@ impl TimelineState {
             .map(|start| now_ms.saturating_sub(start))
     }
 
+    /// Whether a tool card shows its details (default: collapsed summary row).
+    pub fn tool_expanded(&self, call_id: &str) -> bool {
+        self.tool_expanded.contains(call_id)
+    }
+
+    pub fn toggle_tool(&mut self, call_id: &str) {
+        if !self.tool_expanded.remove(call_id) {
+            self.tool_expanded.insert(call_id.to_string());
+        }
+    }
+
+    /// Expanded tool cards default to the Output tab; the Input tab is opt-in.
+    pub fn tool_shows_output(&self, call_id: &str) -> bool {
+        !self.tool_input_view.contains(call_id)
+    }
+
+    pub fn set_tool_view(&mut self, call_id: &str, show_output: bool) {
+        if show_output {
+            self.tool_input_view.remove(call_id);
+        } else {
+            self.tool_input_view.insert(call_id.to_string());
+        }
+    }
+
     pub fn apply_event(&mut self, event: &TurnEvent, now_ms: u64) {
         match event {
             TurnEvent::TextDelta { text } => {
@@ -264,12 +294,19 @@ impl TimelineState {
                 {
                     *steps += 1;
                 }
+                self.tool_started.insert(call_id.clone(), now_ms);
+                let input = serde_json::to_string_pretty(arguments)
+                    .unwrap_or_else(|_| arguments.to_string());
+                let input: String = input.chars().take(4000).collect();
                 self.cards.push(Card::Tool {
                     call_id: call_id.clone(),
                     tool: tool.clone(),
                     preview: tool_preview(tool, arguments),
+                    input,
                     ok: None,
                     output: None,
+                    full_output: None,
+                    duration_ms: None,
                 });
             }
             TurnEvent::ToolResult {
@@ -280,12 +317,19 @@ impl TimelineState {
                 if let Some(Card::Tool {
                     ok: slot,
                     output,
+                    full_output,
+                    duration_ms,
                     ..
                 }) = self.cards.iter_mut().rev().find(|card| {
                     matches!(card, Card::Tool { call_id: id, ok: None, .. } if id == call_id)
                 }) {
                     *slot = Some(*ok);
                     *output = Some(first_line(content, 160));
+                    *full_output = Some(content.clone());
+                    *duration_ms = self
+                        .tool_started
+                        .remove(call_id)
+                        .map(|started| now_ms.saturating_sub(started));
                 }
             }
             TurnEvent::FileChanged { .. } => {}
