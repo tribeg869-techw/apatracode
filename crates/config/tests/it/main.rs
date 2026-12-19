@@ -1329,12 +1329,17 @@ fn plugin_names_and_proxies_are_validated() {
     std::fs::write(source.join("plugin.json"), r#"{"name":"valid-name"}"#).unwrap();
     assert!(install_folder(&data, &source).is_ok());
 
-    let mut config = Config::default();
-    config.proxy = Some("not-a-proxy".into());
+    let config = Config {
+        proxy: Some("not-a-proxy".into()),
+        ..Config::default()
+    };
     assert!(config.validate().unwrap_err().contains("invalid proxy"));
-    config.proxy = Some("http://127.0.0.1:8080".into());
+    let config = Config {
+        proxy: Some("http://127.0.0.1:8080".into()),
+        ..Config::default()
+    };
     assert!(config.validate().is_ok());
-    config.proxy = None;
+    let mut config = Config::default();
     config.providers.insert(
         "local".into(),
         ProviderConfig {
