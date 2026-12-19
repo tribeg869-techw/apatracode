@@ -443,16 +443,13 @@ pub fn restore_settings(
         if file.name == "credentials.json" {
             use std::os::unix::fs::PermissionsExt;
             let path = data_dir.join(&file.name);
-            if path.exists() && mode_response_wrote(&report, &file.name) {
+            let wrote_original = report.files.iter().any(|entry| entry == &file.name);
+            if wrote_original && path.exists() {
                 let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
             }
         }
     }
     Ok(report)
-}
-
-fn mode_response_wrote(report: &RestoreReport, name: &str) -> bool {
-    report.files.iter().any(|file| file == name)
 }
 
 /// True when the encrypted backup looks like settings (config.jsonc inside), for previews.
