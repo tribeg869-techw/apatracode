@@ -2495,8 +2495,8 @@ impl ApatraApp {
                                             11.0,
                                             text_secondary(),
                                         ));
-                                        for tool_index in index..end {
-                                            self.tool_card_ui(ui, &cards[tool_index]);
+                                        for tool_card in cards.iter().take(end).skip(index) {
+                                            self.tool_card_ui(ui, tool_card);
                                         }
                                     });
                                 ui.add_space(4.0);
