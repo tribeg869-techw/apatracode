@@ -1,5 +1,7 @@
 use std::fs;
 
+use apatracode_protocol::TurnEvent;
+
 use apatracode_core::backup::{
     RestoreMode, decode_chat, decrypt_backup, encode_chat, encrypt_backup, export_chat,
     export_settings, restore_chat, restore_settings,
@@ -173,4 +175,128 @@ fn encrypted_settings_backup_round_trip_and_password_checks() {
             .unwrap_err()
             .contains("unexpected file")
     );
+}
+
+#[tokio::test]
+async fn plugin_hooks_require_enable_flag_and_approval() {
+    use apatracode_config::PermissionPreset;
+    use apatracode_protocol::ApprovalDecision;
+
+    let workspace = temp_dir("hooks-ws");
+    let plugin = workspace.join(".apatracode/plugins/hooked");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.json"),
+        r#"{"name":"hooked","hooks":[
+            {"event":"before_turn","command":"echo before-ok"},
+            {"event":"after_turn","command":"echo after > marker.txt"}
+        ]}"#,
+    )
+    .unwrap();
+
+    // Disabled by default: no hook runs and no marker file appears.
+    let provider = Scripted::new(vec![text_reply("hi")]);
+    let approver = RecordingApprover::new(vec![
+        ApprovalDecision::AllowOnce,
+        ApprovalDecision::AllowOnce,
+    ]);
+    let (engine, _store) = make_engine_approver(provider, "hooks-disabled", approver.clone());
+    let mut engine = engine;
+    let session_id = engine.new_session(&workspace).unwrap();
+    let events = run_turn_text(&mut engine, &session_id, "go").await;
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, TurnEvent::Hook { .. }))
+    );
+    assert!(!workspace.join("marker.txt").exists());
+    assert!(approver.requests().is_empty());
+
+    // Enabled under Forge: both hooks ask for approval and then run in order.
+    let provider = Scripted::new(vec![text_reply("hi")]);
+    let approver = RecordingApprover::new(vec![
+        ApprovalDecision::AllowOnce,
+        ApprovalDecision::AllowOnce,
+    ]);
+    let (engine, _store) = make_engine_approver(provider, "hooks-enabled", approver.clone());
+    let mut engine = engine;
+    engine.config_state_mut().config.permission = PermissionPreset::Forge;
+    engine.config_state_mut().config.plugins.hooks_enabled = true;
+    let session_id = engine.new_session(&workspace).unwrap();
+    let events = run_turn_text(&mut engine, &session_id, "go").await;
+    let hooks: Vec<&TurnEvent> = events
+        .iter()
+        .filter(|event| matches!(event, TurnEvent::Hook { .. }))
+        .collect();
+    assert_eq!(hooks.len(), 2, "{events:?}");
+    match hooks[0] {
+        TurnEvent::Hook {
+            plugin,
+            event,
+            ok,
+            output,
+        } => {
+            assert_eq!(plugin, "hooked");
+            assert_eq!(event, "before_turn");
+            assert!(*ok, "{output}");
+            assert!(output.contains("before-ok"), "{output}");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+    match hooks[1] {
+        TurnEvent::Hook { event, ok, .. } => {
+            assert_eq!(event, "after_turn");
+            assert!(*ok);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+    assert!(workspace.join("marker.txt").exists());
+    assert_eq!(approver.requests().len(), 2);
+    assert!(
+        approver.requests()[0].summary.contains("hooked")
+            && approver.requests()[0].risk == "execute"
+    );
+
+    // Denied hooks do not execute the command.
+    let denied_marker = workspace.join("denied.txt");
+    let plugin = workspace.join(".apatracode/plugins/denied");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.json"),
+        r#"{"name":"denied","hooks":[
+            {"event":"before_turn","command":"echo nope > denied.txt"}
+        ]}"#,
+    )
+    .unwrap();
+    let provider = Scripted::new(vec![text_reply("hi")]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::Deny]);
+    let (engine, _store) = make_engine_approver(provider, "hooks-denied", approver.clone());
+    let mut engine = engine;
+    engine.config_state_mut().config.plugins.hooks_enabled = true;
+    let session_id = engine.new_session(&workspace).unwrap();
+    let events = run_turn_text(&mut engine, &session_id, "go").await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            TurnEvent::Hook { plugin, ok: false, output, .. }
+                if plugin == "denied" && output.contains("denied")
+        )),
+        "{events:?}"
+    );
+    assert!(!denied_marker.exists());
+
+    // Blaze runs enabled hooks without prompting.
+    let provider = Scripted::new(vec![text_reply("hi")]);
+    let approver = RecordingApprover::new(vec![]);
+    let (engine, _store) = make_engine_approver(provider, "hooks-blaze", approver.clone());
+    let mut engine = engine;
+    engine.config_state_mut().config.permission = PermissionPreset::Blaze;
+    engine.config_state_mut().config.plugins.hooks_enabled = true;
+    let session_id = engine.new_session(&workspace).unwrap();
+    let events = run_turn_text(&mut engine, &session_id, "go").await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        TurnEvent::Hook { plugin, event, ok: true, .. } if plugin == "hooked" && event == "before_turn"
+    )), "{events:?}");
+    assert!(approver.requests().is_empty());
 }

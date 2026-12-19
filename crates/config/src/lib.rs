@@ -304,11 +304,40 @@ pub struct SkillsConfig {
     pub auto_load: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LspServerConfig {
+    pub name: String,
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+}
+
+impl Default for LspServerConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            command: Vec::new(),
+            extensions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LspConfig {
+    #[serde(default)]
+    pub servers: Vec<LspServerConfig>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PluginsConfig {
     #[serde(default)]
     pub paths: Vec<String>,
+    /// Hooks only run when explicitly enabled here (they execute plugin commands).
+    #[serde(default)]
+    pub hooks_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,6 +476,7 @@ pub struct Config {
     pub mcp: McpConfig,
     pub skills: SkillsConfig,
     pub plugins: PluginsConfig,
+    pub lsp: LspConfig,
     pub web_search: WebSearchConfig,
 }
 
@@ -532,6 +562,7 @@ impl Default for Config {
             mcp: McpConfig::default(),
             skills: SkillsConfig::default(),
             plugins: PluginsConfig::default(),
+            lsp: LspConfig::default(),
             web_search: WebSearchConfig::default(),
         }
     }
@@ -625,6 +656,30 @@ impl Config {
         for path in &self.plugins.paths {
             if path.trim().is_empty() {
                 return Err("plugins.paths entries must not be empty".into());
+            }
+        }
+        for (index, server) in self.lsp.servers.iter().enumerate() {
+            if server.name.trim().is_empty() {
+                return Err(format!("lsp server #{} needs a name", index + 1));
+            }
+            if self
+                .lsp
+                .servers
+                .iter()
+                .filter(|other| other.name == server.name)
+                .count()
+                > 1
+            {
+                return Err(format!("duplicate lsp server name `{}`", server.name));
+            }
+            if server.command.is_empty() || server.command[0].trim().is_empty() {
+                return Err(format!("lsp server `{}` needs a command", server.name));
+            }
+            if server.extensions.is_empty() {
+                return Err(format!(
+                    "lsp server `{}` needs at least one file extension",
+                    server.name
+                ));
             }
         }
         for provider in &self.web_search.providers {

@@ -28,6 +28,39 @@ pub struct PluginCommand {
     pub prompt: String,
 }
 
+/// Lifecycle event a plugin hook attaches to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookEvent {
+    BeforeTurn,
+    AfterTurn,
+}
+
+impl HookEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BeforeTurn => "before_turn",
+            Self::AfterTurn => "after_turn",
+        }
+    }
+}
+
+/// Declared hook command from a plugin manifest; executes only when hooks are enabled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginHook {
+    pub event: HookEvent,
+    pub command: String,
+    #[serde(default = "default_hook_timeout")]
+    pub timeout_seconds: u64,
+    #[serde(skip)]
+    pub plugin: String,
+}
+
+fn default_hook_timeout() -> u64 {
+    15
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvailablePluginCommand {
     pub name: String,
@@ -52,6 +85,7 @@ pub struct PluginBundle {
     pub mcp: McpConfig,
     pub agents: HashMap<String, AgentConfig>,
     pub commands: Vec<PluginCommand>,
+    pub hooks: Vec<PluginHook>,
 }
 
 fn relative_inside(directory: &Path, relative: &str, label: &str) -> Result<PathBuf, ConfigError> {
@@ -244,6 +278,35 @@ pub fn load_manifest(directory: &Path, scope: PluginScope) -> Result<PluginBundl
             });
         }
     }
+    let mut hooks: Vec<PluginHook> = Vec::new();
+    if let Some(items) = value.get("hooks").filter(|value| !value.is_null()) {
+        let Some(array) = items.as_array() else {
+            return Err(ConfigError::Parse(format!(
+                "plugin `{name}`: hooks must be a list"
+            )));
+        };
+        for (index, item) in array.iter().enumerate() {
+            let mut hook: PluginHook = serde_json::from_value(item.clone()).map_err(|error| {
+                ConfigError::Parse(format!("plugin `{name}` hook #{}: {error}", index + 1))
+            })?;
+            let command = hook.command.trim().to_string();
+            if command.is_empty() || command.chars().count() > 2000 {
+                return Err(ConfigError::Parse(format!(
+                    "plugin `{name}` hook #{}: command must be 1-2000 characters",
+                    index + 1
+                )));
+            }
+            if hook.timeout_seconds == 0 || hook.timeout_seconds > 120 {
+                return Err(ConfigError::Parse(format!(
+                    "plugin `{name}` hook #{}: timeoutSeconds must be 1-120",
+                    index + 1
+                )));
+            }
+            hook.command = command;
+            hook.plugin = name.clone();
+            hooks.push(hook);
+        }
+    }
     Ok(PluginBundle {
         name,
         scope,
@@ -256,6 +319,7 @@ pub fn load_manifest(directory: &Path, scope: PluginScope) -> Result<PluginBundl
         mcp,
         agents,
         commands,
+        hooks,
     })
 }
 
@@ -377,6 +441,23 @@ pub fn plugin_commands(
         }
     }
     Ok(commands.into_values().collect())
+}
+
+/// Hook commands from enabled bundles; returns empty unless `plugins.hooksEnabled` is true.
+pub fn plugin_hooks(
+    config: &Config,
+    data_dir: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Result<Vec<PluginHook>, ConfigError> {
+    if !config.plugins.hooks_enabled {
+        return Ok(Vec::new());
+    }
+    let bundles = load_bundles(config, data_dir, cwd)?;
+    Ok(bundles
+        .into_iter()
+        .filter(|bundle| bundle.enabled)
+        .flat_map(|bundle| bundle.hooks)
+        .collect())
 }
 
 /// Replaces `$ARGUMENTS` in a plugin command prompt; never runs shell code.

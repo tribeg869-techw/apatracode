@@ -1052,3 +1052,113 @@ fn plugin_agents_and_prompt_commands_validate_merge_and_expand() {
         "no args placeholder"
     );
 }
+
+#[test]
+fn plugin_hooks_validate_and_require_enable_flag() {
+    use apatracode_config::plugins::{PluginScope, load_manifest, plugin_hooks};
+
+    let data = temp_dir("plugin-hooks-data");
+    let workspace = temp_dir("plugin-hooks-ws");
+    let dir = workspace.join(".apatracode/plugins/hooked");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plugin.json"),
+        r#"{"name":"hooked","hooks":[
+            {"event":"before_turn","command":"echo hi"},
+            {"event":"after_turn","command":"echo bye","timeoutSeconds":5}
+        ]}"#,
+    )
+    .unwrap();
+    let bundle = load_manifest(&dir, PluginScope::Workspace).unwrap();
+    assert_eq!(bundle.hooks.len(), 2);
+    assert_eq!(bundle.hooks[0].timeout_seconds, 15);
+    assert_eq!(bundle.hooks[1].event.as_str(), "after_turn");
+
+    let disabled = Config::default();
+    assert!(
+        plugin_hooks(&disabled, Some(&data), Some(&workspace))
+            .unwrap()
+            .is_empty()
+    );
+    let mut enabled = Config::default();
+    enabled.plugins.hooks_enabled = true;
+    let hooks = plugin_hooks(&enabled, Some(&data), Some(&workspace)).unwrap();
+    assert_eq!(hooks.len(), 2);
+    assert_eq!(hooks[0].plugin, "hooked");
+    assert_eq!(hooks[0].event.as_str(), "before_turn");
+
+    let root = workspace.join(".apatracode/plugins");
+    let bad_event = write_plugin(
+        &root,
+        "bad-event",
+        r#"{"name":"bad-event","hooks":[{"event":"never","command":"echo"}]}"#,
+    );
+    assert!(load_manifest(&bad_event, PluginScope::Workspace).is_err());
+    let bad_timeout = write_plugin(
+        &root,
+        "bad-timeout",
+        r#"{"name":"bad-timeout","hooks":[{"event":"before_turn","command":"echo","timeoutSeconds":0}]}"#,
+    );
+    assert!(load_manifest(&bad_timeout, PluginScope::Workspace).is_err());
+    let empty_command = write_plugin(
+        &root,
+        "empty-command",
+        r#"{"name":"empty-command","hooks":[{"event":"before_turn","command":"  "}]}"#,
+    );
+    assert!(load_manifest(&empty_command, PluginScope::Workspace).is_err());
+}
+
+#[test]
+fn lsp_config_validates_servers_and_round_trips() {
+    use apatracode_config::LspServerConfig;
+
+    let dir = temp_dir("lsp-config");
+    std::fs::write(
+        dir.join("config.jsonc"),
+        r#"{"lsp": {"servers": [{
+            "name": "rust",
+            "command": ["rust-analyzer"],
+            "extensions": ["rs", ".rsx"]
+        }]}}"#,
+    )
+    .unwrap();
+    let loaded = load(&dir).unwrap();
+    assert_eq!(loaded.config.lsp.servers.len(), 1);
+    assert_eq!(loaded.config.lsp.servers[0].name, "rust");
+    assert_eq!(loaded.config.lsp.servers[0].command, vec!["rust-analyzer"]);
+    assert_eq!(loaded.config.lsp.servers[0].extensions, vec!["rs", ".rsx"]);
+
+    let mut config = Config::default();
+    config.lsp.servers.push(LspServerConfig {
+        name: String::new(),
+        command: vec!["x".into()],
+        extensions: vec!["rs".into()],
+    });
+    assert!(config.validate().unwrap_err().contains("needs a name"));
+
+    let mut config = Config::default();
+    config.lsp.servers.push(LspServerConfig {
+        name: "a".into(),
+        command: Vec::new(),
+        extensions: vec!["rs".into()],
+    });
+    assert!(config.validate().unwrap_err().contains("needs a command"));
+
+    let mut config = Config::default();
+    config.lsp.servers.push(LspServerConfig {
+        name: "a".into(),
+        command: vec!["x".into()],
+        extensions: Vec::new(),
+    });
+    assert!(config.validate().unwrap_err().contains("extension"));
+
+    let mut config = Config::default();
+    for _ in 0..2 {
+        config.lsp.servers.push(LspServerConfig {
+            name: "dup".into(),
+            command: vec!["x".into()],
+            extensions: vec!["rs".into()],
+        });
+    }
+    assert!(config.validate().unwrap_err().contains("duplicate"));
+}

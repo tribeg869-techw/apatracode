@@ -1753,6 +1753,144 @@ impl Engine {
         Ok(Some((outcome.0, outcome.1, change)))
     }
 
+    /// Runs enabled plugin hooks for `event`. Hooks are denied unless explicitly
+    /// enabled in config, then approved (Blaze auto-runs) with a timeout and no secrets in env.
+    async fn run_plugin_hooks(
+        &mut self,
+        session_id: &str,
+        cwd: &Path,
+        event: &str,
+        cancel: &CancellationToken,
+        events: &UnboundedSender<TurnEvent>,
+    ) -> Result<(), EngineError> {
+        let data_dir = self.config.data_dir();
+        let hooks = apatracode_config::plugins::plugin_hooks(
+            &self.config.config,
+            data_dir.as_deref(),
+            Some(cwd),
+        )
+        .map_err(|error| EngineError::Config(error.to_string()))?;
+        for hook in hooks
+            .into_iter()
+            .filter(|hook| hook.event.as_str() == event)
+        {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let allow_key = format!("hook:{}:{}", hook.plugin, hook.event.as_str());
+            let auto = matches!(self.permission(session_id), PermissionPreset::Blaze);
+            if !auto && !self.is_allowed(session_id, &allow_key) {
+                let request = ApprovalRequest {
+                    approval_id: uuid::Uuid::new_v4().to_string(),
+                    session_id: session_id.to_string(),
+                    tool: allow_key.clone(),
+                    risk: "execute".to_string(),
+                    summary: format!(
+                        "run plugin hook {} ({}) — {}",
+                        hook.plugin,
+                        hook.event.as_str(),
+                        hook.command
+                    ),
+                    diff: None,
+                };
+                let approver = self.approver.clone();
+                let decision = tokio::select! {
+                    decision = approver.approve(request) => decision,
+                    _ = cancel.cancelled() => return Ok(()),
+                };
+                match decision {
+                    ApprovalDecision::Deny => {
+                        let _ = events.send(TurnEvent::Hook {
+                            plugin: hook.plugin.clone(),
+                            event: hook.event.as_str().to_string(),
+                            ok: false,
+                            output: "denied by the user".to_string(),
+                        });
+                        continue;
+                    }
+                    ApprovalDecision::AllowSession => {
+                        self.allowlists
+                            .entry(session_id.to_string())
+                            .or_default()
+                            .insert(allow_key);
+                    }
+                    ApprovalDecision::AllowOnce => {}
+                }
+            }
+            let (ok, output) = self.run_hook_command(&hook, cwd, cancel).await;
+            let _ = events.send(TurnEvent::Hook {
+                plugin: hook.plugin.clone(),
+                event: hook.event.as_str().to_string(),
+                ok,
+                output,
+            });
+        }
+        Ok(())
+    }
+
+    async fn run_hook_command(
+        &self,
+        hook: &apatracode_config::plugins::PluginHook,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> (bool, String) {
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = tokio::process::Command::new("cmd");
+            command.arg("/C").arg(&hook.command);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = tokio::process::Command::new("sh");
+            command.arg("-c").arg(&hook.command);
+            command
+        };
+        command
+            .current_dir(cwd)
+            .env_clear()
+            .env("APATRA_HOOK_EVENT", hook.event.as_str())
+            .env("APATRA_HOOK_PLUGIN", &hook.plugin)
+            .env("APATRA_WORKSPACE", cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        for (key, value) in std::env::vars() {
+            if !apatracode_tools::file_util::is_sensitive_env_name(&key) {
+                command.env(key, value);
+            }
+        }
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => return (false, format!("could not start hook: {error}")),
+        };
+        let wait = child.wait_with_output();
+        let deadline = tokio::time::sleep(std::time::Duration::from_secs(
+            hook.timeout_seconds.clamp(1, 120),
+        ));
+        tokio::pin!(wait);
+        tokio::select! {
+            _ = cancel.cancelled() => (false, "hook cancelled".to_string()),
+            _ = deadline => (false, format!("hook timed out after {}s", hook.timeout_seconds)),
+            result = &mut wait => match result {
+                Ok(output) => {
+                    let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if !stderr.trim().is_empty() {
+                        if !text.trim().is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(&stderr);
+                    }
+                    let text: String = text.chars().take(4000).collect();
+                    (output.status.success(), text.trim().to_string())
+                }
+                Err(error) => (false, format!("hook failed: {error}")),
+            },
+        }
+    }
+
     async fn run_on(
         &mut self,
         session: &mut Session,
@@ -1774,6 +1912,9 @@ impl Engine {
         if cancel.is_cancelled() {
             return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
         }
+        let hook_cwd = session.cwd.clone();
+        self.run_plugin_hooks(&session_id, &hook_cwd, "before_turn", cancel, events)
+            .await?;
 
         let system_prompt = crate::context::build_system_prompt_for(
             &session.cwd,
@@ -2122,6 +2263,9 @@ impl Engine {
                         commands: verification.clone(),
                     });
                 }
+                let hook_cwd = session.cwd.clone();
+                self.run_plugin_hooks(&session_id, &hook_cwd, "after_turn", cancel, events)
+                    .await?;
                 return self.end_turn(&session_id, &turn_id, TurnEnd::Completed, events);
             }
 

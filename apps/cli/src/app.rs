@@ -101,6 +101,23 @@ impl App {
             }
             TurnEvent::FileChanged { .. } => {}
             TurnEvent::Subagent { .. } => {}
+            TurnEvent::Hook {
+                plugin,
+                event,
+                ok,
+                output,
+            } => {
+                let detail = if output.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {output}")
+                };
+                self.transcript.push(Block::Notice(format!(
+                    "{}/{event} ({}){detail}",
+                    plugin,
+                    if *ok { "ok" } else { "failed" }
+                )));
+            }
             TurnEvent::Usage { .. } => {}
             TurnEvent::GoalStatus {
                 message,

@@ -233,6 +233,9 @@ fn build_registry(
             config: config.memory.clone(),
         }));
     }
+    if !config.lsp.servers.is_empty() {
+        registry.register(Arc::new(apatracode_tools::LspTool::new(config.lsp.clone())));
+    }
     let shell = BackgroundShell::new();
     registry.register(Arc::new(BackgroundStartTool {
         shell: shell.clone(),

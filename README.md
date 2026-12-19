@@ -40,6 +40,8 @@ Environment variables still win over both: `APATRACODE_MODEL` (`provider:model` 
   "proxy": null,                      // optional global proxy URL, per-provider override below
   "requestLog": { "enabled": false, "includeBodies": false, "includeHeaders": false, "keepOnDevice": true, "paused": false, "maxEntries": 200 },
   "oauth": { "redirectPort": 1455 },  // optional fixed MCP OAuth callback port
+  "plugins": { "paths": [], "hooksEnabled": false }, // plugin bundles; hooks require hooksEnabled
+  "lsp": { "servers": [{ "name": "rust", "command": ["rust-analyzer"], "extensions": ["rs"] }] },
   "providers": {
     "openrouter": {
       "name": "OpenRouter",
@@ -454,9 +456,25 @@ named agent profiles (same shape as the `agents` config block, parsed and valida
 config profiles taking precedence) and `commands` declares prompt templates
 `{name, description, prompt}` where `$ARGUMENTS` is replaced by the text after the command.
 `plugins/commands` lists enabled commands (workspace overrides global by name) and the desktop
-composer expands `/name args` into the prompt. Executable hooks (`!cmd`), an LSP/CodeGraph tool
-and plugin-provided shell commands are intentionally not implemented pending a security review
-and sandbox design.
+composer expands `/name args` into the prompt.
+
+Plugins may declare `hooks`: `[{event: "before_turn" | "after_turn", command, timeoutSeconds?}]`.
+Hooks run only when top-level `plugins.hooksEnabled` is true. Without an OS sandbox, isolation is
+policy-based: every hook asks for approval (Allow once / Allow session / Deny) unless the session
+preset is Blaze, `timeoutSeconds` is 1–120 (default 15), hook output is capped at 4000 chars and
+child environments drop variables whose names contain KEY, SECRET, TOKEN, PASS, AUTH, CREDENTIAL
+or API plus `APATRACODE_*`. Results appear as `Hook` turn events/notices. Only enable hooks for
+plugins you trust.
+
+## LSP tool
+
+Configure language servers under `lsp.servers` (`name`, `command` and `extensions`). When any
+server is configured the `lsp` tool becomes available with actions `diagnostics`, `hover`,
+`definition` and `references` for a workspace `path` and 1-based `line`/`column` (optional
+`server` override). It speaks Content-Length framed JSON-RPC to the server over stdio, applies
+the same scrubbed environment, uses 10s initialize/request timeouts and waits up to 2s for
+diagnostics, and runs with execute risk so Guard/Forge ask before starting a server. A
+CodeGraph-style whole-repository index is not implemented.
 
 ## Status
 

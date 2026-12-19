@@ -1202,3 +1202,98 @@ fn memory_remove_exact_and_list_keep_other_entries() {
     assert_eq!(list_entries(&dir, None).len(), 2);
     assert!(remove_exact(&dir, "core", " ").is_err());
 }
+
+#[tokio::test]
+async fn lsp_tool_reports_diagnostics_hover_definition_and_references() {
+    use apatracode_config::{LspConfig, LspServerConfig};
+    use apatracode_tools::{LspTool, Tool};
+    use serde_json::json;
+
+    let dir = temp_dir("lsp");
+    std::fs::write(dir.join("a.rs"), "fn main() {}\nlet x = 1;\nlet y = x;\n").unwrap();
+    let config = LspConfig {
+        servers: vec![LspServerConfig {
+            name: "fake".into(),
+            command: vec![env!("CARGO_BIN_EXE_lsp_helper").to_string()],
+            extensions: vec!["rs".into()],
+        }],
+    };
+    let tool = LspTool::new(config);
+    assert_eq!(tool.spec().id, "lsp");
+    let output = tool
+        .execute(json!({"action": "diagnostics", "path": "a.rs"}), &dir)
+        .await
+        .unwrap();
+    assert!(
+        output.content.contains("1:1 error [E1]: fake diagnostic"),
+        "{}",
+        output.content
+    );
+    let output = tool
+        .execute(
+            json!({"action": "hover", "path": "a.rs", "line": 1, "column": 1}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.content, "hover text");
+    let output = tool
+        .execute(
+            json!({"action": "definition", "path": "a.rs", "line": 1, "column": 1}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert!(output.content.contains("a.rs:2:3"), "{}", output.content);
+    let output = tool
+        .execute(
+            json!({"action": "references", "path": "a.rs", "line": 1, "column": 1}),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.content.lines().count(), 2, "{}", output.content);
+    let error = tool
+        .execute(json!({"action": "hover", "path": "other.txt"}), &dir)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("no LSP server"));
+    let error = tool
+        .execute(
+            json!({"action": "hover", "path": "a.rs", "server": "nope"}),
+            &dir,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("unknown LSP server"));
+    assert!(
+        tool.execute(json!({"action": "hover", "path": "../x.rs"}), &dir)
+            .await
+            .is_err()
+    );
+    let error = tool
+        .execute(json!({"action": "rename", "path": "a.rs"}), &dir)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("action"));
+}
+
+#[test]
+fn sensitive_env_names_are_scrubbed_for_child_processes() {
+    use apatracode_tools::file_util::is_sensitive_env_name;
+    for secret in [
+        "OPENAI_API_KEY",
+        "APATRACODE_DATA_DIR",
+        "GITHUB_TOKEN",
+        "DB_PASS",
+        "MY_SECRET",
+        "SSH_AUTH_SOCK",
+        "AWS_CREDENTIAL_FILE",
+        "ANTHROPIC_API_KEY",
+    ] {
+        assert!(is_sensitive_env_name(secret), "{secret}");
+    }
+    for safe in ["PATH", "HOME", "LD_PRELOAD", "SystemRoot", "LANG", "TERM"] {
+        assert!(!is_sensitive_env_name(safe), "{safe}");
+    }
+}

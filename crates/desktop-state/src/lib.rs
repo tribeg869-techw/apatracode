@@ -378,6 +378,24 @@ impl TimelineState {
                 });
             }
             TurnEvent::Subagent { .. } => {}
+            TurnEvent::Hook {
+                plugin,
+                event,
+                ok,
+                output,
+            } => {
+                let detail = if output.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {output}")
+                };
+                self.cards.push(Card::Notice {
+                    text: format!(
+                        "hook {plugin}/{event} ({}){detail}",
+                        if *ok { "ok" } else { "failed" }
+                    ),
+                });
+            }
             TurnEvent::TurnFinished { reason } => {
                 let label = match reason {
                     TurnEnd::Completed => "Turn finished: Completed",

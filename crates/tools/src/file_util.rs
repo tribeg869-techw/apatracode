@@ -139,3 +139,23 @@ pub fn sha256_hex(data: &[u8]) -> String {
     }
     out
 }
+
+/// Environment variables removed from spawned hooks/LSP servers: anything that
+/// looks like a credential carrier and Apatracode's own settings/env overrides.
+pub fn is_sensitive_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if upper.starts_with("APATRACODE_") {
+        return true;
+    }
+    [
+        "KEY",
+        "SECRET",
+        "TOKEN",
+        "PASS",
+        "AUTH",
+        "CREDENTIAL",
+        "API",
+    ]
+    .iter()
+    .any(|part| upper.contains(part))
+}

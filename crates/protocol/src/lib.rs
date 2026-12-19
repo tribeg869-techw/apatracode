@@ -74,6 +74,12 @@ pub enum TurnEvent {
         status: String,
         detail: String,
     },
+    Hook {
+        plugin: String,
+        event: String,
+        ok: bool,
+        output: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

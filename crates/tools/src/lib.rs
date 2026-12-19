@@ -15,6 +15,7 @@ pub mod file_util;
 pub mod git;
 pub mod grep;
 pub mod list_files;
+pub mod lsp;
 pub mod memory;
 pub mod net;
 pub mod patch;
@@ -38,6 +39,7 @@ pub use git::{
 };
 pub use grep::Grep;
 pub use list_files::ListFiles;
+pub use lsp::LspTool;
 pub use memory::{ForgetTool, RecallTool, RememberTool};
 pub use patch::ApplyPatch;
 pub use read_file::ReadFile;
