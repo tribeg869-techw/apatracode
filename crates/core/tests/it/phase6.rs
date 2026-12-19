@@ -166,7 +166,7 @@ async fn auto_continue_retries_errors_and_stops_at_limit() {
 
 fn file_check_command() -> &'static str {
     if cfg!(windows) {
-        "if (Test-Path done.txt) { exit 0 } else { exit 1 }"
+        "if exist done.txt (exit /b 0) else (exit /b 1)"
     } else {
         "test -f done.txt"
     }
