@@ -1556,3 +1556,50 @@ fn changes_layout_toggles_between_inline_and_side_by_side() {
     changes.toggle_layout();
     assert!(!changes.side_by_side);
 }
+
+#[test]
+fn plugins_state_lists_and_builds_manager_params() {
+    let mut plugins = PluginsState::default();
+    plugins.apply_list(&json!({"plugins": [{
+        "name": "demo", "description": "Demo bundle", "version": "1.2",
+        "scope": "global", "enabled": true, "skills": true, "instructions": 2,
+        "source": "/src/demo"
+    }]}));
+    assert_eq!(plugins.items.len(), 1);
+    let row = &plugins.items[0];
+    assert_eq!(row.name, "demo");
+    assert_eq!(row.version.as_deref(), Some("1.2"));
+    assert!(row.skills);
+    assert_eq!(row.instructions, 2);
+    assert_eq!(row.source.as_deref(), Some("/src/demo"));
+
+    assert!(plugins.install_params().is_none());
+    assert!(
+        plugins
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("required")
+    );
+    plugins.install_source = " /src/other ".into();
+    assert_eq!(
+        plugins.install_params().unwrap(),
+        json!({"source": "/src/other"})
+    );
+
+    let toggle = plugins.toggle_params("demo", false);
+    assert_eq!(toggle, json!({"name": "demo", "enabled": false}));
+    assert!(!plugins.items[0].enabled);
+    assert_eq!(plugins.update_params("demo"), json!({"name": "demo"}));
+    assert_eq!(plugins.uninstall_params("demo"), json!({"name": "demo"}));
+    plugins.apply_report("Installed demo");
+    assert!(
+        plugins
+            .report
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Installed")
+    );
+    plugins.apply_list(&json!({"plugins": []}));
+    assert!(plugins.items.is_empty());
+}

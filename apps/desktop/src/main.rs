@@ -191,6 +191,8 @@ enum RespKind {
     BackupRestore,
     BackupSettingsExport,
     BackupSettingsRestore,
+    PluginList,
+    PluginChanged,
 }
 
 enum Msg {
@@ -307,6 +309,7 @@ struct ApatraApp {
     subagents: SubagentState,
     editor: EditorState,
     backup: BackupState,
+    plugins: PluginsState,
     goal_active: bool,
     goal_turns: u32,
     goal_max_turns: u32,
@@ -401,6 +404,7 @@ impl ApatraApp {
             subagents: SubagentState::default(),
             editor: EditorState::default(),
             backup: BackupState::default(),
+            plugins: PluginsState::default(),
             goal_active: false,
             goal_turns: 0,
             goal_max_turns: 0,
@@ -1361,6 +1365,24 @@ impl ApatraApp {
                             self.find
                                 .set_preview(&path, value["content"].as_str().unwrap_or_default());
                         }
+                    }
+                    (RespKind::PluginList, Ok(value)) => self.plugins.apply_list(&value),
+                    (RespKind::PluginChanged, Ok(value)) => {
+                        let name = value["name"]
+                            .as_str()
+                            .or_else(|| value["plugin"]["name"].as_str())
+                            .unwrap_or_default();
+                        let message = format!("{}: {name}", tr("ok"));
+                        self.plugins.apply_report(message);
+                        self.request(
+                            RespKind::PluginList,
+                            rpc::PLUGINS_LIST,
+                            json!({"cwd": self.cwd}),
+                        );
+                        self.request(RespKind::Config, rpc::CONFIG_GET, json!({}));
+                    }
+                    (RespKind::PluginList, Err(err)) | (RespKind::PluginChanged, Err(err)) => {
+                        self.plugins.set_error(err);
                     }
                     (_, Err(err)) => {
                         self.timeline.cards.push(Card::Notice {
@@ -3324,6 +3346,7 @@ impl ApatraApp {
         let mut cancel_memory_edit = false;
         let mut memory_remove: Option<(String, String)> = None;
         let mut toggle_subagents = false;
+        let mut load_plugins = false;
         let mut load_automations = false;
         let mut add_automation = false;
         let mut toggle_automation: Option<(String, bool)> = None;
@@ -3354,6 +3377,7 @@ impl ApatraApp {
                         SettingsTab::Memory,
                         SettingsTab::Automations,
                         SettingsTab::Backup,
+                        SettingsTab::Plugins,
                         SettingsTab::Logs,
                     ]
                 };
@@ -3374,6 +3398,7 @@ impl ApatraApp {
                             SettingsTab::Memory => tr("Memory"),
                             SettingsTab::Automations => tr("Automations"),
                             SettingsTab::Backup => tr("Backup"),
+                            SettingsTab::Plugins => tr("Plugins"),
                             SettingsTab::Logs => tr("Provider logs"),
                         };
                         if ui
@@ -3386,6 +3411,9 @@ impl ApatraApp {
                             }
                             if tab == SettingsTab::Automations {
                                 load_automations = true;
+                            }
+                            if tab == SettingsTab::Plugins {
+                                load_plugins = true;
                             }
                         }
                     }
@@ -4296,6 +4324,90 @@ impl ApatraApp {
                             ui.label(theme::text(err.clone(), 11.5, error()));
                         }
                     }
+                    SettingsTab::Plugins => {
+                        ui.label(theme::bold(tr("Plugins"), 13.0, text_primary()));
+                        if self.plugins.items.is_empty() {
+                            ui.label(theme::text(
+                                tr("No plugins installed."),
+                                11.5,
+                                text_secondary(),
+                            ));
+                        }
+                        let rows = self.plugins.items.clone();
+                        let mut toggle_plugin: Option<(String, bool)> = None;
+                        let mut update_plugin: Option<String> = None;
+                        let mut uninstall_plugin: Option<String> = None;
+                        for row in rows {
+                            ui.horizontal_wrapped(|ui| {
+                                let mut enabled = row.enabled;
+                                if ui.checkbox(&mut enabled, "").changed() {
+                                    toggle_plugin = Some((row.name.clone(), enabled));
+                                }
+                                ui.label(theme::bold(row.name.clone(), 12.0, text_primary()));
+                                if let Some(version) = &row.version {
+                                    ui.label(theme::mono(
+                                        format!("v{version}"),
+                                        11.0,
+                                        text_secondary(),
+                                    ));
+                                }
+                                ui.label(theme::text(row.scope.clone(), 11.0, text_secondary()));
+                                if row.skills {
+                                    ui.label(theme::text(tr("Skills"), 10.5, text_secondary()));
+                                }
+                                if row.instructions > 0 {
+                                    ui.label(theme::text(
+                                        format!("{} {}", row.instructions, tr("Instructions")),
+                                        10.5,
+                                        text_secondary(),
+                                    ));
+                                }
+                                if ui.small_button(tr("Update")).clicked() {
+                                    update_plugin = Some(row.name.clone());
+                                }
+                                if ui.small_button(tr("Uninstall")).clicked() {
+                                    uninstall_plugin = Some(row.name.clone());
+                                }
+                            });
+                            if !row.description.is_empty() {
+                                let mut job =
+                                    theme::text(row.description.clone(), 11.5, text_secondary());
+                                job.wrap.max_width = ui.available_width();
+                                ui.label(job);
+                            }
+                        }
+                        if let Some((name, enabled)) = toggle_plugin {
+                            let params = self.plugins.toggle_params(&name, enabled);
+                            self.request(RespKind::PluginChanged, rpc::PLUGINS_SET_ENABLED, params);
+                        }
+                        if let Some(name) = update_plugin {
+                            let params = self.plugins.update_params(&name);
+                            self.request(RespKind::PluginChanged, rpc::PLUGINS_UPDATE, params);
+                        }
+                        if let Some(name) = uninstall_plugin {
+                            let params = self.plugins.uninstall_params(&name);
+                            self.request(RespKind::PluginChanged, rpc::PLUGINS_UNINSTALL, params);
+                        }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.plugins.install_source)
+                                    .hint_text(tr("Plugin source folder"))
+                                    .desired_width(240.0),
+                            );
+                            if ui.button(tr("Install")).clicked()
+                                && let Some(params) = self.plugins.install_params()
+                            {
+                                self.request(RespKind::PluginChanged, rpc::PLUGINS_INSTALL, params);
+                            }
+                        });
+                        if let Some(report) = &self.plugins.report {
+                            ui.label(theme::text(report.clone(), 11.5, success()));
+                        }
+                        if let Some(err) = &self.plugins.error {
+                            ui.label(theme::text(err.clone(), 11.5, error()));
+                        }
+                    }
                     SettingsTab::Logs => {
                         ui.label(theme::bold(tr("Provider logs"), 13.0, text_primary()));
                         ui.checkbox(
@@ -4810,6 +4922,13 @@ impl ApatraApp {
         if let Some((folder, content)) = memory_remove {
             let params = self.memory.remove_params(&self.cwd, &folder, &content);
             self.request(RespKind::MemoryRemoved, rpc::MEMORY_REMOVE, params);
+        }
+        if load_plugins {
+            self.request(
+                RespKind::PluginList,
+                rpc::PLUGINS_LIST,
+                json!({"cwd": self.cwd}),
+            );
         }
         if toggle_subagents {
             self.request(

@@ -872,6 +872,7 @@ pub enum SettingsTab {
     Memory,
     Automations,
     Backup,
+    Plugins,
     Logs,
 }
 
@@ -1747,6 +1748,10 @@ impl SettingsState {
                 SettingsTab::Backup,
                 "backup restore export archive password sessions memory settings",
             ),
+            (
+                SettingsTab::Plugins,
+                "plugins plugin bundle install update uninstall enable skills instructions mcp",
+            ),
         ];
         haystacks
             .iter()
@@ -2017,6 +2022,91 @@ impl SubagentState {
 
     pub fn clear_finished(&mut self) {
         self.cards.retain(SubagentCard::running);
+    }
+}
+
+// ---------- Plugins ----------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginRow {
+    pub name: String,
+    pub description: String,
+    pub version: Option<String>,
+    pub scope: String,
+    pub enabled: bool,
+    pub source: Option<String>,
+    pub skills: bool,
+    pub instructions: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct PluginsState {
+    pub items: Vec<PluginRow>,
+    pub install_source: String,
+    pub report: Option<String>,
+    pub error: Option<String>,
+}
+
+impl PluginsState {
+    pub fn apply_list(&mut self, value: &Value) {
+        self.items = value["plugins"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item["name"].as_str()?;
+                        Some(PluginRow {
+                            name: name.to_string(),
+                            description: item["description"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                            version: item["version"].as_str().map(str::to_string),
+                            scope: item["scope"].as_str().unwrap_or("global").to_string(),
+                            enabled: item["enabled"].as_bool().unwrap_or(true),
+                            source: item["source"].as_str().map(str::to_string),
+                            skills: item["skills"].as_bool().unwrap_or(false),
+                            instructions: item["instructions"].as_u64().unwrap_or(0) as usize,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.error = None;
+    }
+
+    pub fn install_params(&mut self) -> Option<Value> {
+        let source = self.install_source.trim().to_string();
+        if source.is_empty() {
+            self.error = Some("Plugin source folder is required".to_string());
+            return None;
+        }
+        Some(json!({ "source": source }))
+    }
+
+    pub fn toggle_params(&mut self, name: &str, enabled: bool) -> Value {
+        if let Some(row) = self.items.iter_mut().find(|row| row.name == name) {
+            row.enabled = enabled;
+        }
+        json!({ "name": name, "enabled": enabled })
+    }
+
+    pub fn update_params(&self, name: &str) -> Value {
+        json!({ "name": name })
+    }
+
+    pub fn uninstall_params(&self, name: &str) -> Value {
+        json!({ "name": name })
+    }
+
+    pub fn apply_report(&mut self, message: impl Into<String>) {
+        self.report = Some(message.into());
+        self.error = None;
+    }
+
+    pub fn set_error(&mut self, error: String) {
+        self.error = Some(error);
     }
 }
 

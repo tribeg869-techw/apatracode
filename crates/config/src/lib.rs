@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod jsonc;
 pub mod merge;
+pub mod plugins;
 
 pub const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
 
@@ -305,6 +306,13 @@ pub struct SkillsConfig {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct PluginsConfig {
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PermissionSettings {
     #[serde(default)]
     pub read: Option<PermissionEffect>,
@@ -438,6 +446,7 @@ pub struct Config {
     pub providers: HashMap<String, ProviderConfig>,
     pub mcp: McpConfig,
     pub skills: SkillsConfig,
+    pub plugins: PluginsConfig,
     pub web_search: WebSearchConfig,
 }
 
@@ -522,6 +531,7 @@ impl Default for Config {
             providers,
             mcp: McpConfig::default(),
             skills: SkillsConfig::default(),
+            plugins: PluginsConfig::default(),
             web_search: WebSearchConfig::default(),
         }
     }
@@ -611,6 +621,11 @@ impl Config {
         }
         if self.oauth.redirect_port == Some(0) {
             return Err("oauth.redirectPort must be between 1 and 65535".into());
+        }
+        for path in &self.plugins.paths {
+            if path.trim().is_empty() {
+                return Err("plugins.paths entries must not be empty".into());
+            }
         }
         for provider in &self.web_search.providers {
             if provider.name.trim().is_empty() || provider.url.trim().is_empty() {
@@ -755,8 +770,9 @@ pub fn load_layered_with_env(
 ) -> Result<Loaded, ConfigError> {
     let layers = merge::layer_values(data_dir, workspace, &env)?;
     let merged = merge::merge_layers(&layers);
-    let config: Config =
+    let mut config: Config =
         serde_json::from_value(merged).map_err(|error| ConfigError::Parse(error.to_string()))?;
+    plugins::apply_plugins(&mut config, Some(data_dir), workspace)?;
     config.validate().map_err(ConfigError::Parse)?;
     let credentials_file = credentials_path(data_dir);
     let credentials = if credentials_file.exists() {

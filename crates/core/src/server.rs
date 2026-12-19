@@ -469,6 +469,11 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::BACKUP_RESTORE
         | rpc::BACKUP_EXPORT_SETTINGS
         | rpc::BACKUP_RESTORE_SETTINGS
+        | rpc::PLUGINS_LIST
+        | rpc::PLUGINS_INSTALL
+        | rpc::PLUGINS_UPDATE
+        | rpc::PLUGINS_UNINSTALL
+        | rpc::PLUGINS_SET_ENABLED
         | rpc::AUTOMATION_LIST
         | rpc::AUTOMATION_ADD
         | rpc::AUTOMATION_REMOVE
@@ -2348,6 +2353,213 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                     let mut payload = report.to_json();
                     payload["reloaded"] = Value::Bool(reloaded_ok);
                     write_line(writer, &Response::ok(id, payload)).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::PLUGINS_LIST => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let (config, data_dir) = {
+                let guard = engine.lock().await;
+                (
+                    guard.config_state().config.clone(),
+                    guard.config_state().data_dir(),
+                )
+            };
+            match apatracode_config::plugins::load_bundles(
+                &config,
+                data_dir.as_deref(),
+                cwd.as_deref().map(Path::new),
+            ) {
+                Ok(bundles) => {
+                    let installed = data_dir
+                        .as_deref()
+                        .map(apatracode_config::plugins::installed_plugins)
+                        .unwrap_or_default();
+                    let plugins: Vec<Value> = bundles
+                        .iter()
+                        .map(|bundle| {
+                            let source = installed
+                                .iter()
+                                .find(|item| item.name == bundle.name)
+                                .and_then(|item| item.source.clone());
+                            json!({
+                                "name": bundle.name,
+                                "scope": match bundle.scope {
+                                    apatracode_config::plugins::PluginScope::Global => "global",
+                                    apatracode_config::plugins::PluginScope::Workspace => "workspace",
+                                },
+                                "enabled": bundle.enabled,
+                                "description": bundle.description,
+                                "version": bundle.version,
+                                "directory": bundle.directory,
+                                "skills": bundle.skills.is_some(),
+                                "instructions": bundle.instructions.len(),
+                                "mcp_servers": bundle
+                                    .mcp
+                                    .servers
+                                    .keys()
+                                    .cloned()
+                                    .collect::<Vec<_>>(),
+                                "source": source,
+                            })
+                        })
+                        .collect();
+                    write_line(writer, &Response::ok(id, json!({ "plugins": plugins }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::PLUGINS_INSTALL => {
+            let Some(source) = request.params["source"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `source`"),
+                )
+                .await;
+            };
+            let data_dir = {
+                let guard = engine.lock().await;
+                guard.config_state().data_dir()
+            };
+            let Some(data_dir) = data_dir else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "no data directory configured"),
+                )
+                .await;
+            };
+            match apatracode_config::plugins::install_folder(&data_dir, Path::new(&source)) {
+                Ok(bundle) => {
+                    if let Ok(loaded) = crate::config_state::ConfigState::load(&data_dir) {
+                        *engine.lock().await.config_state_mut() = loaded;
+                    }
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            id,
+                            json!({
+                                "name": bundle.name,
+                                "directory": bundle.directory,
+                            }),
+                        ),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::PLUGINS_UPDATE => {
+            let Some(name) = request.params["name"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `name`"))
+                    .await;
+            };
+            let data_dir = {
+                let guard = engine.lock().await;
+                guard.config_state().data_dir()
+            };
+            let Some(data_dir) = data_dir else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "no data directory configured"),
+                )
+                .await;
+            };
+            match apatracode_config::plugins::update_plugin(&data_dir, &name) {
+                Ok(bundle) => {
+                    if let Ok(loaded) = crate::config_state::ConfigState::load(&data_dir) {
+                        *engine.lock().await.config_state_mut() = loaded;
+                    }
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            id,
+                            json!({
+                                "name": bundle.name,
+                                "version": bundle.version,
+                            }),
+                        ),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::PLUGINS_UNINSTALL => {
+            let Some(name) = request.params["name"].as_str().map(str::to_string) else {
+                return write_line(writer, &Response::error(Some(id), -32602, "missing `name`"))
+                    .await;
+            };
+            let data_dir = {
+                let guard = engine.lock().await;
+                guard.config_state().data_dir()
+            };
+            let Some(data_dir) = data_dir else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "no data directory configured"),
+                )
+                .await;
+            };
+            match apatracode_config::plugins::uninstall_plugin(&data_dir, &name) {
+                Ok(removed) => {
+                    if let Ok(loaded) = crate::config_state::ConfigState::load(&data_dir) {
+                        *engine.lock().await.config_state_mut() = loaded;
+                    }
+                    write_line(writer, &Response::ok(id, json!({ "removed": removed }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
+        rpc::PLUGINS_SET_ENABLED => {
+            let name = request.params["name"].as_str().map(str::to_string);
+            let enabled = request.params["enabled"].as_bool();
+            let (Some(name), Some(enabled)) = (name, enabled) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `name` or `enabled`"),
+                )
+                .await;
+            };
+            let data_dir = {
+                let guard = engine.lock().await;
+                guard.config_state().data_dir()
+            };
+            let Some(data_dir) = data_dir else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "no data directory configured"),
+                )
+                .await;
+            };
+            match apatracode_config::plugins::set_installed_enabled(&data_dir, &name, enabled) {
+                Ok(bundle) => {
+                    if let Ok(loaded) = crate::config_state::ConfigState::load(&data_dir) {
+                        *engine.lock().await.config_state_mut() = loaded;
+                    }
+                    write_line(
+                        writer,
+                        &Response::ok(
+                            id,
+                            json!({
+                                "plugin": {
+                                    "name": bundle.name,
+                                    "enabled": bundle.enabled,
+                                }
+                            }),
+                        ),
+                    )
+                    .await?;
                 }
                 Err(err) => {
                     write_line(writer, &Response::error(Some(id), -32000, err)).await?;

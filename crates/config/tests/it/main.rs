@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apatracode_config::{
     Config, Credentials, FallbackTarget, Language, McpServerConfig, ModelConfig, PermissionPreset,
-    ProviderConfig, ProviderService, load, mask_key, resolve_model_with_env, save_config,
-    save_credentials,
+    ProviderConfig, ProviderService, load, load_layered_with_env, mask_key, resolve_model_with_env,
+    save_config, save_credentials,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -536,4 +536,245 @@ fn oauth_redirect_port_config_validates_and_round_trips() {
     assert!(config.validate().is_err());
     config.oauth.redirect_port = None;
     assert!(config.validate().is_ok());
+}
+
+fn write_plugin(root: &Path, dir: &str, manifest: &str) -> std::path::PathBuf {
+    let plugin = root.join(dir);
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(plugin.join("plugin.json"), manifest).unwrap();
+    plugin
+}
+
+#[test]
+fn plugin_manifest_validation_rejects_bad_bundles() {
+    use apatracode_config::plugins::{PluginScope, load_manifest};
+
+    let root = temp_dir("plugin-invalid");
+    let missing_name = write_plugin(&root, "a", r#"{"description": "no name"}"#);
+    assert!(load_manifest(&missing_name, PluginScope::Global).is_err());
+    let bad_name = write_plugin(&root, "b", r#"{"name": "Bad Name!"}"#);
+    assert!(load_manifest(&bad_name, PluginScope::Global).is_err());
+    let traversal = write_plugin(&root, "c", r#"{"name": "escape", "skills": "../outside"}"#);
+    assert!(
+        load_manifest(&traversal, PluginScope::Global)
+            .unwrap_err()
+            .to_string()
+            .contains("inside the plugin")
+    );
+    let missing_skills = write_plugin(&root, "d", r#"{"name": "empty", "skills": "skills"}"#);
+    assert!(
+        load_manifest(&missing_skills, PluginScope::Global)
+            .unwrap_err()
+            .to_string()
+            .contains("not found")
+    );
+    let missing_instruction = write_plugin(
+        &root,
+        "e",
+        r#"{"name": "noinst", "instructions": ["missing.md"]}"#,
+    );
+    assert!(load_manifest(&missing_instruction, PluginScope::Global).is_err());
+    let bad_enabled = write_plugin(&root, "f", r#"{"name": "flag", "enabled": "yes"}"#);
+    assert!(load_manifest(&bad_enabled, PluginScope::Global).is_err());
+    let not_json = root.join("bad");
+    std::fs::create_dir_all(&not_json).unwrap();
+    std::fs::write(not_json.join("plugin.json"), "{ nope").unwrap();
+    assert!(load_manifest(&not_json, PluginScope::Global).is_err());
+}
+
+#[test]
+fn plugin_scope_merge_precedence_and_disable() {
+    use apatracode_config::plugins::{PluginScope, load_bundles};
+
+    let data = temp_dir("plugin-data");
+    let workspace = temp_dir("plugin-workspace");
+    let global_root = data.join("plugins");
+    write_plugin(
+        &global_root,
+        "shared",
+        r#"{"name": "shared", "description": "global copy"}"#,
+    );
+    write_plugin(&global_root, "onlyglobal", r#"{"name": "only_global"}"#);
+    let workspace_root = workspace.join(".apatracode").join("plugins");
+    write_plugin(
+        &workspace_root,
+        "shared",
+        r#"{"name": "shared", "description": "workspace copy"}"#,
+    );
+    write_plugin(
+        &workspace_root,
+        "off",
+        r#"{"name": "off", "enabled": false}"#,
+    );
+    let config = Config::default();
+    let bundles = load_bundles(&config, Some(&data), Some(&workspace)).unwrap();
+    let shared = bundles
+        .iter()
+        .find(|bundle| bundle.name == "shared")
+        .unwrap();
+    assert_eq!(shared.description, "workspace copy");
+    assert_eq!(shared.scope, PluginScope::Workspace);
+    assert!(bundles.iter().any(|bundle| bundle.name == "only_global"));
+    let off = bundles.iter().find(|bundle| bundle.name == "off").unwrap();
+    assert!(!off.enabled);
+    assert_eq!(bundles.len(), 3);
+}
+
+#[test]
+fn plugins_apply_skills_instructions_and_mcp_without_overriding_config() {
+    use apatracode_config::plugins::{PluginScope, apply_plugins, load_manifest};
+
+    let data = temp_dir("plugin-apply-data");
+    let workspace = temp_dir("plugin-apply-workspace");
+    let root = workspace.join(".apatracode").join("plugins");
+    let plugin = root.join("helper");
+    std::fs::create_dir_all(plugin.join("skills")).unwrap();
+    std::fs::write(plugin.join("instructions.md"), "Plugin rule").unwrap();
+    std::fs::write(
+        plugin.join("plugin.json"),
+        r#"{
+            "name": "helper",
+            "version": "1.0.0",
+            "description": "Helper bundle",
+            "skills": "skills",
+            "instructions": ["instructions.md"],
+            "mcp": {"servers": {
+                "docs": {"type": "remote", "url": "https://example.test/mcp"},
+                "mine": {"type": "remote", "url": "https://plugin.test/mcp"}
+            }}
+        }"#,
+    )
+    .unwrap();
+    let bundle = load_manifest(&plugin, PluginScope::Workspace).unwrap();
+    assert_eq!(bundle.name, "helper");
+    assert_eq!(bundle.version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        bundle.skills.as_deref(),
+        Some(plugin.join("skills").as_path())
+    );
+    assert_eq!(bundle.instructions.len(), 1);
+    assert_eq!(bundle.mcp.servers.len(), 2);
+
+    let mut config = Config::default();
+    config.mcp.servers.insert(
+        "mine".into(),
+        McpServerConfig::Remote {
+            url: "https://mine.test/mcp".into(),
+            headers: HashMap::new(),
+            disabled: false,
+            transport: None,
+            oauth: None,
+        },
+    );
+    apply_plugins(&mut config, Some(&data), Some(&workspace)).unwrap();
+    let skills = plugin.join("skills").to_string_lossy().to_string();
+    assert!(config.skills.paths.contains(&skills));
+    let instructions = plugin.join("instructions.md").to_string_lossy().to_string();
+    assert!(config.instructions.contains(&instructions));
+    assert!(config.mcp.servers.contains_key("docs"));
+    match &config.mcp.servers["mine"] {
+        McpServerConfig::Remote { url, .. } => assert_eq!(url, "https://mine.test/mcp"),
+        other => panic!("unexpected server: {other:?}"),
+    }
+
+    // A disabled bundle contributes nothing.
+    let disabled = root.join("disabled");
+    std::fs::create_dir_all(&disabled).unwrap();
+    std::fs::write(
+        disabled.join("plugin.json"),
+        r#"{"name": "disabled", "enabled": false, "mcp": {"servers": {
+            "docs": {"type": "remote", "url": "https://disabled.test/mcp"},
+            "extra": {"type": "remote", "url": "https://extra.test/mcp"}
+        }}}"#,
+    )
+    .unwrap();
+    let mut fresh = Config::default();
+    apply_plugins(&mut fresh, Some(&data), Some(&workspace)).unwrap();
+    assert!(!fresh.mcp.servers.contains_key("extra"));
+
+    // End-to-end layered load picks up workspace plugins.
+    std::fs::write(
+        workspace.join(".apatracode").join("config.jsonc"),
+        r#"{"plugins": {"paths": []}}"#,
+    )
+    .unwrap();
+    let loaded = load_layered_with_env(&data, Some(&workspace), |_| None).unwrap();
+    assert!(loaded.config.skills.paths.contains(&skills));
+    assert!(loaded.config.instructions.contains(&instructions));
+    assert!(loaded.config.mcp.servers.contains_key("docs"));
+}
+
+#[test]
+fn plugin_manager_installs_updates_toggles_and_uninstalls_folders() {
+    use apatracode_config::plugins::{
+        install_folder, installed_plugins, set_installed_enabled, uninstall_plugin, update_plugin,
+    };
+
+    let data = temp_dir("plugin-manager-data");
+    let source = temp_dir("plugin-manager-src");
+    std::fs::create_dir_all(source.join("skills")).unwrap();
+    std::fs::write(source.join("skills/SKILL.md"), "skill body").unwrap();
+    std::fs::write(
+        source.join("plugin.json"),
+        r#"{"name":"demo","version":"1","description":"v1","skills":"skills"}"#,
+    )
+    .unwrap();
+    let bundle = install_folder(&data, &source).unwrap();
+    assert_eq!(bundle.name, "demo");
+    assert!(data.join("plugins/demo/plugin.json").exists());
+    assert!(data.join("plugins/demo/skills/SKILL.md").exists());
+    let installed = installed_plugins(&data);
+    assert_eq!(installed.len(), 1);
+    assert!(
+        installed[0]
+            .source
+            .as_deref()
+            .unwrap()
+            .contains("plugin-manager-src")
+    );
+    assert!(
+        install_folder(&data, &source)
+            .unwrap_err()
+            .contains("already installed")
+    );
+
+    std::fs::write(
+        source.join("plugin.json"),
+        r#"{"name":"demo","version":"2","description":"v2","skills":"skills"}"#,
+    )
+    .unwrap();
+    let updated = update_plugin(&data, "demo").unwrap();
+    assert_eq!(updated.version.as_deref(), Some("2"));
+    assert!(!set_installed_enabled(&data, "demo", false).unwrap().enabled);
+    assert!(set_installed_enabled(&data, "demo", true).unwrap().enabled);
+
+    assert!(uninstall_plugin(&data, "demo").unwrap());
+    assert!(!data.join("plugins/demo").exists());
+    assert!(installed_plugins(&data).is_empty());
+    assert!(!uninstall_plugin(&data, "demo").unwrap());
+    assert!(
+        update_plugin(&data, "missing")
+            .unwrap_err()
+            .contains("not installed")
+    );
+
+    let other = temp_dir("plugin-manager-rename");
+    std::fs::write(other.join("plugin.json"), r#"{"name":"zed"}"#).unwrap();
+    assert!(install_folder(&data, &other).is_ok());
+    std::fs::write(other.join("plugin.json"), r#"{"name":"other"}"#).unwrap();
+    assert!(
+        update_plugin(&data, "zed")
+            .unwrap_err()
+            .contains("does not match")
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let bad = temp_dir("plugin-manager-symlink");
+        std::fs::write(bad.join("plugin.json"), r#"{"name":"bad"}"#).unwrap();
+        symlink("/etc/hosts", bad.join("link")).unwrap();
+        assert!(install_folder(&data, &bad).unwrap_err().contains("symlink"));
+        assert!(!data.join("plugins/bad").exists());
+    }
 }

@@ -2493,3 +2493,122 @@ async fn backup_rpcs_export_preview_restore_and_settings() {
     assert_eq!(response["result"]["skipped"], 1, "{response}");
     assert_eq!(response["result"]["reloaded"], true, "{response}");
 }
+
+#[tokio::test]
+async fn plugin_rpcs_list_install_update_toggle_and_uninstall() {
+    let dir = temp_dir("rpc-plugins");
+    let store = SessionStore::new(dir.join("sessions"));
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:m".into());
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let source = temp_dir("rpc-plugins-src");
+    std::fs::create_dir_all(source.join("skills")).unwrap();
+    std::fs::write(
+        source.join("plugin.json"),
+        r#"{"name":"demo","version":"1","description":"first","skills":"skills"}"#,
+    )
+    .unwrap();
+    let source_text = source.to_string_lossy().to_string();
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "plugins/list", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["result"]["plugins"].as_array().unwrap().is_empty(),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "plugins/install", "params": {"source": source_text}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["name"], "demo", "{response}");
+    assert!(dir.join("plugins/demo/plugin.json").exists());
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "plugins/list", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let plugin = &response["result"]["plugins"][0];
+    assert_eq!(plugin["name"], "demo", "{response}");
+    assert_eq!(plugin["scope"], "global");
+    assert_eq!(plugin["enabled"], true);
+    assert_eq!(plugin["skills"], true);
+    assert!(
+        plugin["source"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("rpc-plugins-src")
+    );
+
+    std::fs::write(
+        source.join("plugin.json"),
+        r#"{"name":"demo","version":"2","description":"second","skills":"skills"}"#,
+    )
+    .unwrap();
+    send(
+        &mut w,
+        json!({"id": 5, "method": "plugins/update", "params": {"name": "demo"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["version"], "2", "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "plugins/set_enabled", "params": {"name": "demo", "enabled": false}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["plugin"]["enabled"], false, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 7, "method": "plugins/list", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["plugins"][0]["enabled"], false);
+
+    send(
+        &mut w,
+        json!({"id": 8, "method": "plugins/uninstall", "params": {"name": "demo"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["removed"], true, "{response}");
+    assert!(!dir.join("plugins/demo").exists());
+
+    send(
+        &mut w,
+        json!({"id": 9, "method": "plugins/list", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["result"]["plugins"].as_array().unwrap().is_empty());
+
+    send(
+        &mut w,
+        json!({"id": 10, "method": "plugins/install", "params": {"source": "missing-dir-xyz"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(!response["error"].is_null(), "{response}");
+}

@@ -104,6 +104,17 @@ fn normalize_layer_paths(
             }
         }
     }
+    if let Some(paths) = object
+        .get_mut("plugins")
+        .and_then(|plugins| plugins.get_mut("paths"))
+        .and_then(Value::as_array_mut)
+    {
+        for path in paths {
+            if let Some(text) = path.as_str() {
+                *path = Value::String(normalize(text, "plugins")?);
+            }
+        }
+    }
     if let Some(instructions) = object.get_mut("instructions").and_then(Value::as_array_mut) {
         for entry in instructions {
             if let Some(text) = entry.as_str() {

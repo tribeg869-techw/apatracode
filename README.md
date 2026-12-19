@@ -431,6 +431,22 @@ and MCP trust when Include secrets is on) with AES-256-GCM using a PBKDF2-SHA256
 the engine reloads config after a restore. Desktop Settings → **Backup** has the export,
 preview, paste and restore controls for both.
 
+## Plugins
+
+A plugin bundle is a directory with `plugin.json`: `name` (a-z, 0-9, `-`, `_`), optional
+`version`, `description`, `enabled` (default true), optional `skills` directory, optional
+`instructions` list of relative files and optional `mcp.servers` (same shape as the `mcp`
+config block). Bundles are discovered under `<data_dir>/plugins/`, workspace
+`.apatracode/plugins/` and `plugins.paths` config entries; workspace bundles override global
+bundles with the same name, and plugin MCP servers never override servers already in config.
+Enabled bundles contribute their skills directories, instruction files and MCP servers when
+config loads; disabled bundles contribute nothing and path escapes/symlinks are rejected.
+Manager RPCs `plugins/list`, `plugins/install`, `plugins/update`, `plugins/uninstall` and
+`plugins/set_enabled` install local folders into `<data_dir>/plugins/<name>`, keep a source
+registry (`plugin-registry.json`) for updates, refuse symlinks and rewrite the manifest's
+`enabled` flag. Desktop Settings → **Plugins** lists bundles with enable, Update, Uninstall and
+a source-folder Install form.
+
 ## Status
 
 Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills v2), Phase 2
@@ -442,7 +458,7 @@ provider settings forms (fallback chain, thinking levels, named key pools, proxy
 redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
 picker, automations panel, goal status bar, `oauth.redirectPort`, session
 rename/pin/archive/content search and Markdown rendering with collapsible tool cards (TUI uses
-the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) the file editor (SHA-256 stale-safe save), encrypted backup/restore, roll-up grouping of consecutive tool calls (desktop), side-by-side diff toggle, attachment chips with size/dedupe and a localized CLI help text are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) the file editor (SHA-256 stale-safe save), encrypted backup/restore, roll-up grouping of consecutive tool calls (desktop), side-by-side diff toggle, attachment chips with size/dedupe a localized CLI help text, plugin bundles (skills/instructions/MCP) and a local-folder plugin manager are in. Phase 8 PL3 hooks/LSP and M6 packaging remain. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 
