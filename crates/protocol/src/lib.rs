@@ -65,6 +65,14 @@ pub enum TurnEvent {
         max_turns: u32,
         message: String,
     },
+    Subagent {
+        call_id: String,
+        index: u32,
+        total: u32,
+        model: String,
+        status: String,
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

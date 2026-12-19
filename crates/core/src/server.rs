@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::config_state::test_provider;
-use crate::engine::{Approver, Asker, Engine, Mode};
+use crate::engine::{Approver, Asker, Engine, Mode, cancel_subagent_token};
 use apatracode_config::PermissionPreset;
 
 #[derive(Debug, thiserror::Error)]
@@ -28,6 +28,7 @@ type SharedWriter<W> = Arc<Mutex<W>>;
 type CancelMap = Arc<Mutex<HashMap<String, CancellationToken>>>;
 type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>;
 type QuestionMap = Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>;
+type SubagentCancelMap = Arc<Mutex<HashMap<String, CancellationToken>>>;
 
 async fn write_line<W: AsyncWrite + Unpin>(
     writer: &SharedWriter<W>,
@@ -106,6 +107,7 @@ where
         pending: questions.clone(),
     });
     let engine = Arc::new(Mutex::new(engine.with_approver(approver).with_asker(asker)));
+    let subagent_cancels: SubagentCancelMap = engine.lock().await.subagent_cancel_handle();
     let cancels: CancelMap = Arc::new(Mutex::new(HashMap::new()));
     let mut line = String::new();
     let mut ticker = tokio::time::interval_at(
@@ -135,7 +137,16 @@ where
         }
         match rpc::parse_line(line.trim()) {
             Ok(ClientMessage::Request(request)) => {
-                dispatch(request, &engine, &writer, &cancels, &approvals, &questions).await?;
+                dispatch(
+                    request,
+                    &engine,
+                    &writer,
+                    &cancels,
+                    &approvals,
+                    &questions,
+                    &subagent_cancels,
+                )
+                .await?;
             }
             Ok(ClientMessage::Notification(_)) => {}
             Err(error) => {
@@ -155,6 +166,7 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
     cancels: &CancelMap,
     approvals: &ApprovalMap,
     questions: &QuestionMap,
+    subagent_cancels: &SubagentCancelMap,
 ) -> Result<(), ServeError> {
     match request.method.as_str() {
         rpc::TURN_CANCEL => {
@@ -164,6 +176,26 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
                 token.cancel();
             }
             write_line(writer, &Response::ok(request.id, json!({}))).await?;
+        }
+        rpc::SUBAGENT_CANCEL => {
+            let call_id = request.params["call_id"]
+                .as_str()
+                .or_else(|| request.params["callId"].as_str())
+                .map(str::to_string);
+            let index = request.params["index"].as_u64().map(|value| value as u32);
+            let (Some(call_id), Some(index)) = (call_id, index) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(request.id), -32602, "missing `call_id` or `index`"),
+                )
+                .await;
+            };
+            let cancelled = cancel_subagent_token(subagent_cancels, &call_id, index).await;
+            write_line(
+                writer,
+                &Response::ok(request.id, json!({ "cancelled": cancelled })),
+            )
+            .await?;
         }
         rpc::APPROVAL_RESPOND => {
             let approval_id = request.params["approval_id"].as_str().map(str::to_string);

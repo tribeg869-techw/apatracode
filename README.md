@@ -159,7 +159,11 @@ true = read-only subagents; opt in to action tools), `model` (`provider:model` d
 and `maxSteps` (1–30). The `task` tool runs 1–8 subagents in parallel with args `prompt` or
 `tasks[{prompt, model?}]`; results merge as `Task 1: ...`. Subagents run with the workspace
 system prompt, filtered tools (read-only by default), optional per-task model override, and
-cancel with the parent turn; action subagents are refused in Spark mode.
+cancel with the parent turn; action subagents are refused in Spark mode. The engine emits
+`Subagent` turn events (running / done / cancelled / error / max-steps with model and detail)
+and `subagent/cancel` cancels one task by `call_id` and `index` while the turn keeps running.
+The desktop shows a Subagents strip above the composer with status, result preview, Cancel and
+dismiss/Clear finished controls; Settings → General has the Allow subagents master switch.
 
 Automations (`automation/list|add|remove|set_enabled|run_due`) store prompt, schedule
 (`once` atMinute, `hourly` minute, `daily` hour+minute), optional workspace/model, enabled flag

@@ -187,6 +187,7 @@ pub struct Engine {
     asker: Arc<dyn Asker>,
     automations: AutomationStore,
     goals: HashMap<String, GoalState>,
+    subagent_cancels: Arc<tokio::sync::Mutex<HashMap<String, CancellationToken>>>,
 }
 
 struct CallContext<'a> {
@@ -196,6 +197,22 @@ struct CallContext<'a> {
     cancel: &'a CancellationToken,
     turn_id: &'a str,
     agent: Option<&'a str>,
+}
+
+/// Cancels one subagent token stored under `call_id:index`.
+pub async fn cancel_subagent_token(
+    cancellers: &tokio::sync::Mutex<HashMap<String, CancellationToken>>,
+    call_id: &str,
+    index: u32,
+) -> bool {
+    let key = format!("{call_id}:{index}");
+    let guard = cancellers.lock().await;
+    if let Some(token) = guard.get(&key) {
+        token.cancel();
+        true
+    } else {
+        false
+    }
 }
 
 impl Engine {
@@ -223,6 +240,7 @@ impl Engine {
             asker: Arc::new(AutoAsker),
             automations: AutomationStore::default(),
             goals: HashMap::new(),
+            subagent_cancels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -234,6 +252,18 @@ impl Engine {
     pub fn with_asker(mut self, asker: Arc<dyn Asker>) -> Self {
         self.asker = asker;
         self
+    }
+
+    /// Cancels one running subagent by its tool call id and task index.
+    pub async fn cancel_subagent(&self, call_id: &str, index: u32) -> bool {
+        cancel_subagent_token(&self.subagent_cancels, call_id, index).await
+    }
+
+    /// Shared cancel map so a client can cancel a subagent while a turn holds the engine lock.
+    pub fn subagent_cancel_handle(
+        &self,
+    ) -> Arc<tokio::sync::Mutex<HashMap<String, CancellationToken>>> {
+        self.subagent_cancels.clone()
     }
 
     pub fn set_pinned(&mut self, session_id: &str, pinned: bool) -> Result<(), EngineError> {
@@ -1420,20 +1450,78 @@ impl Engine {
                 )));
             }
             let cwd = ctx.cwd.to_path_buf();
-            let cancel = ctx.cancel.clone();
+            let total = tasks.len() as u32;
+            let call_id = call.id.clone();
+            let mut tokens: Vec<(String, CancellationToken)> = Vec::new();
+            for index in 0..tasks.len() {
+                let token = ctx.cancel.child_token();
+                let key = format!("{call_id}:{index}");
+                self.subagent_cancels
+                    .lock()
+                    .await
+                    .insert(key.clone(), token.clone());
+                tokens.push((key, token));
+            }
+            let this: &Engine = &*self;
             let futures: Vec<_> = tasks
                 .into_iter()
-                .map(|(prompt, model)| {
-                    self.run_subagent(prompt, model, allow_actions, &cwd, &cancel)
+                .enumerate()
+                .map(|(index, (prompt, model))| {
+                    let events = events.clone();
+                    let call_id = call_id.clone();
+                    let token = tokens[index].1.clone();
+                    let subagent_cwd = cwd.clone();
+                    let model_label = model
+                        .clone()
+                        .or_else(|| this.config.config.subagents.model.clone())
+                        .unwrap_or_else(|| this.model.clone());
+                    async move {
+                        let _ = events.send(TurnEvent::Subagent {
+                            call_id: call_id.clone(),
+                            index: index as u32,
+                            total,
+                            model: model_label.clone(),
+                            status: "running".to_string(),
+                            detail: String::new(),
+                        });
+                        let result = this
+                            .run_subagent(prompt, model, allow_actions, &subagent_cwd, &token)
+                            .await;
+                        let status = if token.is_cancelled() {
+                            "cancelled"
+                        } else if result.starts_with("subagent error:") {
+                            "error"
+                        } else if result == "(max subagent steps reached)" {
+                            "max-steps"
+                        } else {
+                            "done"
+                        };
+                        let _ = events.send(TurnEvent::Subagent {
+                            call_id,
+                            index: index as u32,
+                            total,
+                            model: model_label,
+                            status: status.to_string(),
+                            detail: result.clone(),
+                        });
+                        result
+                    }
                 })
                 .collect();
             let results = tokio::select! {
                 _ = ctx.cancel.cancelled() => {
+                    for (key, token) in &tokens {
+                        token.cancel();
+                        self.subagent_cancels.lock().await.remove(key);
+                    }
                     self.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)?;
                     return Ok(None);
                 }
                 results = futures_util::future::join_all(futures) => results,
             };
+            for (key, _) in &tokens {
+                self.subagent_cancels.lock().await.remove(key);
+            }
             let combined = results
                 .into_iter()
                 .enumerate()

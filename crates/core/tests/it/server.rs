@@ -2221,3 +2221,29 @@ async fn session_rename_archive_and_search_round_trip() {
     assert!(response["result"]["title"].is_null(), "{response}");
     assert_eq!(response["result"]["archived"], false);
 }
+
+#[tokio::test]
+async fn subagent_cancel_rpc_reports_unknown_and_validates_params() {
+    let (engine, _store, _dir) = setup(Scripted::new(vec![]), "rpc-subagent-cancel");
+    let (mut w, mut r) = start(engine).await;
+    send(
+        &mut w,
+        json!({"id": 2, "method": "subagent/cancel", "params": {"call_id": "c1", "index": 0}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["cancelled"], false, "{response}");
+    send(
+        &mut w,
+        json!({"id": 3, "method": "subagent/cancel", "params": {"call_id": "c1"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("missing"),
+        "{response}"
+    );
+}

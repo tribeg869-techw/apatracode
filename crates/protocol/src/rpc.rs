@@ -60,6 +60,7 @@ pub const QUEUE_SEND_NOW: &str = "queue/send_now";
 pub const MEMORY_LIST: &str = "memory/list";
 pub const MEMORY_SAVE: &str = "memory/save";
 pub const MEMORY_REMOVE: &str = "memory/remove";
+pub const SUBAGENT_CANCEL: &str = "subagent/cancel";
 pub const AUTOMATION_LIST: &str = "automation/list";
 pub const AUTOMATION_ADD: &str = "automation/add";
 pub const AUTOMATION_REMOVE: &str = "automation/remove";

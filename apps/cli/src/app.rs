@@ -100,6 +100,7 @@ impl App {
                 });
             }
             TurnEvent::FileChanged { .. } => {}
+            TurnEvent::Subagent { .. } => {}
             TurnEvent::Usage { .. } => {}
             TurnEvent::GoalStatus {
                 message,

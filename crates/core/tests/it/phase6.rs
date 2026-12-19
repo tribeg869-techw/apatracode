@@ -323,3 +323,142 @@ fn automation_store_fake_clock_pause_and_restart() {
     assert!(store.remove(&hourly.id));
     assert!(!store.remove(&hourly.id));
 }
+
+#[tokio::test]
+async fn subagent_events_report_running_and_done() {
+    let provider = Scripted::new(vec![
+        tool_reply(
+            "c1",
+            "task",
+            json!({"tasks": [{"prompt": "one"}, {"prompt": "two"}]}),
+        ),
+        text_reply("sub one"),
+        text_reply("sub two"),
+        text_reply("done"),
+    ]);
+    let (mut engine, _store) = make_engine(provider, "subagent-events");
+    let cwd = temp_dir("subagent-events-cwd");
+    let session_id = engine.new_session(&cwd).unwrap();
+    let events = filter_usage(run_turn_text(&mut engine, &session_id, "go").await);
+    let running: Vec<&TurnEvent> = events
+        .iter()
+        .filter(|event| matches!(event, TurnEvent::Subagent { status, .. } if status == "running"))
+        .collect();
+    let done: Vec<&TurnEvent> = events
+        .iter()
+        .filter(|event| matches!(event, TurnEvent::Subagent { status, .. } if status == "done"))
+        .collect();
+    assert_eq!(running.len(), 2, "{events:?}");
+    assert_eq!(done.len(), 2, "{events:?}");
+    let details: Vec<&str> = done
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Subagent { detail, .. } => Some(detail.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(details.iter().any(|detail| detail.contains("sub one")));
+    assert!(details.iter().any(|detail| detail.contains("sub two")));
+    assert!(done.iter().all(|event| matches!(
+        event,
+        TurnEvent::Subagent {
+            call_id,
+            total: 2,
+            ..
+        } if call_id == "c1"
+    )));
+    assert!(!engine.cancel_subagent("c1", 0).await);
+}
+
+#[tokio::test]
+async fn cancelling_one_subagent_emits_cancelled_and_lets_turn_finish() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use apatracode_core::engine::cancel_subagent_token;
+    use apatracode_providers::{Provider, ProviderRequest, ProviderStream};
+    use futures_util::stream;
+
+    struct HangingProvider {
+        calls: AtomicUsize,
+    }
+
+    impl Provider for HangingProvider {
+        fn stream(&self, _request: ProviderRequest) -> ProviderStream {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            match call {
+                0 => Box::pin(stream::iter(vec![
+                    Ok(ProviderEvent::ToolCall {
+                        id: "c1".into(),
+                        name: "task".into(),
+                        arguments: json!({"prompt": "slow"}),
+                    }),
+                    Ok(ProviderEvent::Finished {
+                        stop: StopReason::ToolCalls,
+                    }),
+                ])),
+                1 => Box::pin(stream::pending()),
+                _ => Box::pin(stream::iter(vec![
+                    Ok(ProviderEvent::TextDelta("done".into())),
+                    Ok(ProviderEvent::Finished {
+                        stop: StopReason::EndTurn,
+                    }),
+                ])),
+            }
+        }
+    }
+
+    let provider = Arc::new(HangingProvider {
+        calls: AtomicUsize::new(0),
+    });
+    let store = SessionStore::new(temp_dir("subagent-cancel-store").join("sessions"));
+    let engine = Engine::new(provider, registry(), store, "test-model".into())
+        .with_config(ConfigState::default());
+    let mut engine = engine;
+    let cwd = temp_dir("subagent-cancel-cwd");
+    let session_id = engine.new_session(&cwd).unwrap();
+    let cancels = engine.subagent_cancel_handle();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let session_for_task = session_id.clone();
+    let task = tokio::spawn(async move {
+        let result = engine
+            .run_turn(&session_for_task, "go".into(), tx, cancel)
+            .await;
+        (engine, result)
+    });
+
+    let mut saw_running = false;
+    let mut saw_cancelled = false;
+    let mut finished = false;
+    while let Some(event) = rx.recv().await {
+        match event {
+            TurnEvent::Subagent {
+                call_id,
+                index,
+                status,
+                ..
+            } if status == "running" => {
+                saw_running = true;
+                let cancels = cancels.clone();
+                tokio::spawn(async move {
+                    assert!(cancel_subagent_token(&cancels, &call_id, index).await);
+                });
+            }
+            TurnEvent::Subagent { status, detail, .. } if status == "cancelled" => {
+                saw_cancelled = true;
+                assert_eq!(detail, "(cancelled)");
+            }
+            TurnEvent::TurnFinished { .. } => {
+                finished = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (_engine, result) = task.await.unwrap();
+    result.unwrap();
+    assert!(saw_running, "no running event");
+    assert!(saw_cancelled, "no cancelled event");
+    assert!(finished, "turn did not finish");
+}

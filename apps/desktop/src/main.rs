@@ -209,6 +209,7 @@ struct ApatraApp {
     queue: QueueState,
     agents: AgentState,
     automations: AutomationState,
+    subagents: SubagentState,
     goal_active: bool,
     goal_turns: u32,
     goal_max_turns: u32,
@@ -300,6 +301,7 @@ impl ApatraApp {
             queue: QueueState::default(),
             agents: AgentState::default(),
             automations: AutomationState::default(),
+            subagents: SubagentState::default(),
             goal_active: false,
             goal_turns: 0,
             goal_max_turns: 0,
@@ -818,6 +820,7 @@ impl ApatraApp {
             });
         }
         self.timeline.apply_event(&event, now);
+        self.subagents.apply_event(&event);
         self.terminal.apply_event(&event);
         self.changes.apply_event(&event);
         if refresh_todos && !self.session_id.is_empty() {
@@ -2370,6 +2373,67 @@ impl ApatraApp {
     }
 
     fn composer_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if !self.subagents.cards.is_empty() {
+            let cards = self.subagents.cards.clone();
+            let mut clear_finished = false;
+            let mut cancel_subagent: Option<(String, u32)> = None;
+            let mut dismiss_subagent: Option<(String, u32)> = None;
+            Frame::new()
+                .fill(bg_surface())
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(theme::text(tr("Subagents"), 11.0, text_secondary()));
+                        if cards.iter().any(|card| !card.running())
+                            && ui.small_button(tr("Clear finished")).clicked()
+                        {
+                            clear_finished = true;
+                        }
+                    });
+                    for card in &cards {
+                        ui.horizontal_wrapped(|ui| {
+                            let status_color = if card.running() {
+                                accent()
+                            } else if card.status == "error" || card.status == "cancelled" {
+                                warning()
+                            } else {
+                                success()
+                            };
+                            ui.label(theme::mono(card.label(), 11.5, text_secondary()));
+                            ui.label(theme::mono(card.model.clone(), 11.5, text_secondary()));
+                            ui.label(theme::text(tr(&card.status), 11.5, status_color));
+                            if card.running() {
+                                if ui.small_button(tr("Cancel")).clicked() {
+                                    cancel_subagent = Some((card.call_id.clone(), card.index));
+                                }
+                            } else {
+                                if !card.detail.is_empty() {
+                                    let preview: String = card.detail.chars().take(80).collect();
+                                    ui.label(theme::text(preview, 11.0, text_primary()));
+                                }
+                                if ui.small_button("✕").clicked() {
+                                    dismiss_subagent = Some((card.call_id.clone(), card.index));
+                                }
+                            }
+                        });
+                    }
+                    if clear_finished {
+                        self.subagents.clear_finished();
+                    }
+                    if let Some((call_id, index)) = dismiss_subagent {
+                        self.subagents.dismiss(&call_id, index);
+                    }
+                    if let Some((call_id, index)) = cancel_subagent {
+                        self.request(
+                            RespKind::Plain,
+                            rpc::SUBAGENT_CANCEL,
+                            json!({"call_id": call_id, "index": index}),
+                        );
+                    }
+                });
+            ui.add_space(4.0);
+        }
         if self.goal_active && !self.goal_message.is_empty() {
             Frame::new()
                 .fill(theme::accent_soft())
@@ -2927,6 +2991,7 @@ impl ApatraApp {
         let mut save_memory = false;
         let mut cancel_memory_edit = false;
         let mut memory_remove: Option<(String, String)> = None;
+        let mut toggle_subagents = false;
         let mut load_automations = false;
         let mut add_automation = false;
         let mut toggle_automation: Option<(String, bool)> = None;
@@ -3893,6 +3958,13 @@ impl ApatraApp {
                             }
                         });
                         ui.separator();
+                        ui.label(theme::bold(tr("Subagents"), 13.0, text_primary()));
+                        if ui
+                            .checkbox(&mut self.settings.subagents_enabled, tr("Allow subagents"))
+                            .changed()
+                        {
+                            toggle_subagents = true;
+                        }
                         ui.label(theme::bold(tr("Proxy"), 13.0, text_primary()));
                         ui.horizontal(|ui| {
                             ui.add(
@@ -4284,6 +4356,13 @@ impl ApatraApp {
         if let Some((folder, content)) = memory_remove {
             let params = self.memory.remove_params(&self.cwd, &folder, &content);
             self.request(RespKind::MemoryRemoved, rpc::MEMORY_REMOVE, params);
+        }
+        if toggle_subagents {
+            self.request(
+                RespKind::ConfigSet,
+                rpc::CONFIG_SET,
+                self.settings.subagents_patch(),
+            );
         }
         if load_automations {
             self.request(RespKind::AutomationList, rpc::AUTOMATION_LIST, json!({}));

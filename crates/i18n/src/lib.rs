@@ -471,6 +471,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Restored", "Dipulihkan"),
     ("Use: /pin on|off", "Pakai: /pin on|off"),
     ("Use: /archive on|off", "Pakai: /archive on|off"),
+    ("Subagents", "Subagen"),
+    ("Subagent", "Subagen"),
+    ("Allow subagents", "Izinkan subagen"),
+    ("Clear finished", "Hapus yang selesai"),
+    ("done", "selesai"),
+    ("cancelled", "dibatalkan"),
+    ("max-steps", "batas langkah"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

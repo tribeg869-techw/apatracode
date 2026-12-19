@@ -315,6 +315,7 @@ impl TimelineState {
                     text: format!("verification: {passed}/{} passed", commands.len()),
                 });
             }
+            TurnEvent::Subagent { .. } => {}
             TurnEvent::TurnFinished { reason } => {
                 let label = match reason {
                     TurnEnd::Completed => "Turn finished: Completed",
@@ -954,6 +955,8 @@ pub struct SettingsState {
     pub key_pool_name: String,
     pub key_pool_key: String,
     pub proxy: String,
+    pub subagents_enabled: bool,
+    pub subagents_raw: Value,
     pub permission: String,
     pub language: String,
     pub theme: String,
@@ -997,6 +1000,8 @@ impl SettingsState {
             .as_str()
             .filter(|level| is_thinking_level(level))
             .map(str::to_string);
+        self.subagents_raw = config["subagents"].clone();
+        self.subagents_enabled = config["subagents"]["enabled"].as_bool().unwrap_or(true);
         self.proxy = config["proxy"].as_str().unwrap_or_default().to_string();
         self.fallback = config["fallback"]
             .as_array()
@@ -1639,6 +1644,13 @@ impl SettingsState {
         Some(Value::Object(patch))
     }
 
+    /// `config/set` patch for subagents settings, keeping the other fields intact.
+    pub fn subagents_patch(&self) -> Value {
+        let mut subagents = self.subagents_raw.as_object().cloned().unwrap_or_default();
+        subagents.insert("enabled".to_string(), Value::Bool(self.subagents_enabled));
+        json!({ "subagents": Value::Object(subagents) })
+    }
+
     /// `config/set` patch for the global proxy; an empty field clears it.
     pub fn proxy_patch(&self) -> Value {
         let proxy = self.proxy.trim();
@@ -1815,6 +1827,85 @@ impl SettingsState {
             ok,
             message: message.into(),
         });
+    }
+}
+
+// ---------- Subagents ----------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentCard {
+    pub call_id: String,
+    pub index: u32,
+    pub total: u32,
+    pub model: String,
+    pub status: String,
+    pub detail: String,
+}
+
+impl SubagentCard {
+    pub fn running(&self) -> bool {
+        self.status == "running"
+    }
+
+    pub fn label(&self) -> String {
+        format!("{}/{}", self.index + 1, self.total)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct SubagentState {
+    pub cards: Vec<SubagentCard>,
+}
+
+impl SubagentState {
+    /// Updates the card list from a `Subagent` event; returns true when handled.
+    pub fn apply_event(&mut self, event: &TurnEvent) -> bool {
+        let TurnEvent::Subagent {
+            call_id,
+            index,
+            total,
+            model,
+            status,
+            detail,
+        } = event
+        else {
+            return false;
+        };
+        if let Some(card) = self
+            .cards
+            .iter_mut()
+            .find(|card| card.call_id == *call_id && card.index == *index)
+        {
+            card.total = *total;
+            card.model = model.clone();
+            card.status = status.clone();
+            if !detail.is_empty() {
+                card.detail = detail.clone();
+            }
+        } else {
+            self.cards.push(SubagentCard {
+                call_id: call_id.clone(),
+                index: *index,
+                total: *total,
+                model: model.clone(),
+                status: status.clone(),
+                detail: detail.clone(),
+            });
+        }
+        true
+    }
+
+    pub fn cancel_params(card: &SubagentCard) -> Value {
+        json!({"call_id": card.call_id, "index": card.index})
+    }
+
+    pub fn dismiss(&mut self, call_id: &str, index: u32) {
+        self.cards
+            .retain(|card| !(card.call_id == call_id && card.index == index));
+    }
+
+    pub fn clear_finished(&mut self) {
+        self.cards.retain(SubagentCard::running);
     }
 }
 

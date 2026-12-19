@@ -1247,3 +1247,71 @@ fn sidebar_titles_pins_archives_and_content_search() {
     );
     assert_eq!(sidebar.visible().len(), 1);
 }
+
+#[test]
+fn subagent_state_tracks_running_done_cancel_and_dismiss() {
+    let mut state = SubagentState::default();
+    let running = TurnEvent::Subagent {
+        call_id: "c1".into(),
+        index: 0,
+        total: 2,
+        model: "openai:m".into(),
+        status: "running".into(),
+        detail: String::new(),
+    };
+    assert!(state.apply_event(&running));
+    assert_eq!(state.cards.len(), 1);
+    assert!(state.cards[0].running());
+    assert_eq!(state.cards[0].label(), "1/2");
+    assert_eq!(
+        SubagentState::cancel_params(&state.cards[0]),
+        json!({"call_id": "c1", "index": 0})
+    );
+    let done = TurnEvent::Subagent {
+        call_id: "c1".into(),
+        index: 0,
+        total: 2,
+        model: "openai:m".into(),
+        status: "done".into(),
+        detail: "result text".into(),
+    };
+    state.apply_event(&done);
+    assert_eq!(state.cards.len(), 1);
+    assert!(!state.cards[0].running());
+    assert_eq!(state.cards[0].detail, "result text");
+    state.apply_event(&TurnEvent::Subagent {
+        call_id: "c1".into(),
+        index: 1,
+        total: 2,
+        model: "openai:m".into(),
+        status: "running".into(),
+        detail: String::new(),
+    });
+    assert_eq!(state.cards.len(), 2);
+    state.clear_finished();
+    assert_eq!(state.cards.len(), 1);
+    assert_eq!(state.cards[0].index, 1);
+    state.dismiss("c1", 1);
+    assert!(state.cards.is_empty());
+    assert!(!state.apply_event(&TurnEvent::TurnFinished {
+        reason: TurnEnd::Completed
+    }));
+}
+
+#[test]
+fn settings_subagents_patch_keeps_other_fields() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({
+        "subagents": {"enabled": true, "allowActionTools": false, "model": "openai:m", "maxSteps": 5}
+    }));
+    assert!(settings.subagents_enabled);
+    settings.subagents_enabled = false;
+    let patch = settings.subagents_patch();
+    assert_eq!(patch["subagents"]["enabled"], false);
+    assert_eq!(patch["subagents"]["allowActionTools"], false);
+    assert_eq!(patch["subagents"]["model"], "openai:m");
+    assert_eq!(patch["subagents"]["maxSteps"], 5);
+    settings.apply_config(&json!({}));
+    assert!(settings.subagents_enabled);
+    assert_eq!(settings.subagents_patch()["subagents"]["enabled"], true);
+}
