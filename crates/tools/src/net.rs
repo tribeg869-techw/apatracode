@@ -218,7 +218,7 @@ fn collect_pdf_tokens(bytes: &[u8], tokens: &mut Vec<String>) {
                             index += 1;
                             count += 1;
                         }
-                        if value > 0 && value < 256 {
+                        if (1..256).contains(&value) {
                             text.push(value as u8 as char);
                         }
                         continue;
@@ -285,9 +285,10 @@ pub fn extract_pdf_text(bytes: &[u8]) -> Result<String, String> {
         if compressed {
             use std::io::Read;
             let mut decoded = Vec::new();
-            if let Ok(_) = flate2::read::ZlibDecoder::new(data)
+            if flate2::read::ZlibDecoder::new(data)
                 .take(5 * 1024 * 1024)
                 .read_to_end(&mut decoded)
+                .is_ok()
             {
                 collect_pdf_tokens(&decoded, &mut tokens);
             }
