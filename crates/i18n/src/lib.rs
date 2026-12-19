@@ -478,6 +478,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("done", "selesai"),
     ("cancelled", "dibatalkan"),
     ("max-steps", "batas langkah"),
+    ("Search settings", "Cari pengaturan"),
+    ("proxy, memory, thinking…", "proxy, memori, thinking…"),
+    ("No matching settings", "Tidak ada pengaturan yang cocok"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

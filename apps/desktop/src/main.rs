@@ -3138,15 +3138,45 @@ impl ApatraApp {
             .default_width(420.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for (tab, label) in [
-                        (SettingsTab::Models, tr("Models")),
-                        (SettingsTab::Mcp, "MCP".to_string()),
-                        (SettingsTab::Skills, tr("Skills")),
-                        (SettingsTab::General, tr("General")),
-                        (SettingsTab::Memory, tr("Memory")),
-                        (SettingsTab::Automations, tr("Automations")),
-                        (SettingsTab::Logs, tr("Provider logs")),
-                    ] {
+                    ui.label(tr("Search settings"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.search)
+                            .hint_text(tr("proxy, memory, thinking…"))
+                            .desired_width(200.0),
+                    );
+                });
+                let searching = !self.settings.search.trim().is_empty();
+                let tabs: Vec<SettingsTab> = if searching {
+                    self.settings.matching_tabs()
+                } else {
+                    vec![
+                        SettingsTab::Models,
+                        SettingsTab::Mcp,
+                        SettingsTab::Skills,
+                        SettingsTab::General,
+                        SettingsTab::Memory,
+                        SettingsTab::Automations,
+                        SettingsTab::Logs,
+                    ]
+                };
+                if searching && tabs.is_empty() {
+                    ui.label(theme::text(
+                        tr("No matching settings"),
+                        11.5,
+                        text_secondary(),
+                    ));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for tab in tabs {
+                        let label = match tab {
+                            SettingsTab::Models => tr("Models"),
+                            SettingsTab::Mcp => "MCP".to_string(),
+                            SettingsTab::Skills => tr("Skills"),
+                            SettingsTab::General => tr("General"),
+                            SettingsTab::Memory => tr("Memory"),
+                            SettingsTab::Automations => tr("Automations"),
+                            SettingsTab::Logs => tr("Provider logs"),
+                        };
                         if ui
                             .selectable_label(self.settings.tab == tab, label)
                             .clicked()

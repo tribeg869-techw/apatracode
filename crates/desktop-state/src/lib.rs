@@ -1001,6 +1001,7 @@ pub struct SettingsState {
     pub proxy: String,
     pub subagents_enabled: bool,
     pub subagents_raw: Value,
+    pub search: String,
     pub permission: String,
     pub language: String,
     pub theme: String,
@@ -1686,6 +1687,44 @@ impl SettingsState {
         let mut patch = serde_json::Map::new();
         patch.insert("providers".into(), Value::Object(providers));
         Some(Value::Object(patch))
+    }
+
+    /// Tabs whose labels or setting keywords match every word of the search.
+    pub fn matching_tabs(&self) -> Vec<SettingsTab> {
+        let query = self.search.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let haystacks = [
+            (
+                SettingsTab::Models,
+                "models model provider providers fallback thinking key keys pool api proxy default test",
+            ),
+            (
+                SettingsTab::Mcp,
+                "mcp server servers oauth import sign in token connect",
+            ),
+            (SettingsTab::Skills, "skills skill bundle tool tools"),
+            (
+                SettingsTab::General,
+                "general permission language theme appearance compaction subagents proxy",
+            ),
+            (SettingsTab::Memory, "memory remember recall entries"),
+            (
+                SettingsTab::Automations,
+                "automations automation schedule scheduled prompts daily hourly once",
+            ),
+            (
+                SettingsTab::Logs,
+                "logs log request headers bodies provider logs pause",
+            ),
+        ];
+        haystacks
+            .iter()
+            .filter(|(_, haystack)| words.iter().all(|word| haystack.contains(word)))
+            .map(|(tab, _)| *tab)
+            .collect()
     }
 
     /// `config/set` patch for subagents settings, keeping the other fields intact.

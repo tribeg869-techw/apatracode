@@ -1367,3 +1367,22 @@ fn timeline_tool_cards_track_duration_input_output_and_collapse() {
     timeline.toggle_tool("c1");
     assert!(!timeline.tool_expanded("c1"));
 }
+
+#[test]
+fn settings_search_matches_tabs_by_words() {
+    let mut settings = SettingsState::default();
+    assert!(settings.matching_tabs().is_empty());
+    settings.search = "proxy".into();
+    let tabs = settings.matching_tabs();
+    assert!(tabs.contains(&SettingsTab::Models));
+    assert!(tabs.contains(&SettingsTab::General));
+    assert!(!tabs.contains(&SettingsTab::Memory));
+    settings.search = "memory panel".into();
+    assert_eq!(settings.matching_tabs(), Vec::<SettingsTab>::new());
+    settings.search = "memory".into();
+    assert_eq!(settings.matching_tabs(), vec![SettingsTab::Memory]);
+    settings.search = "daftar harian".into();
+    assert!(settings.matching_tabs().is_empty());
+    settings.search = "  ".into();
+    assert!(settings.matching_tabs().is_empty());
+}

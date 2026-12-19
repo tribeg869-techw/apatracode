@@ -428,7 +428,7 @@ provider settings forms (fallback chain, thinking levels, named key pools, proxy
 redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
 picker, automations panel, goal status bar, `oauth.redirectPort`, session
 rename/pin/archive/content search and Markdown rendering with collapsible tool cards (TUI uses
-the shared Markdown fallback rendering) are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 
