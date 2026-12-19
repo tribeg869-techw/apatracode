@@ -463,6 +463,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Rename", "Ganti nama"),
     ("Archive", "Arsipkan"),
     ("Restore", "Pulihkan"),
+    ("Title cleared", "Judul dihapus"),
+    ("Renamed", "Nama diganti"),
+    ("Pinned", "Disematkan"),
+    ("Unpinned", "Sematan dilepas"),
+    ("Archived", "Diarsipkan"),
+    ("Restored", "Dipulihkan"),
+    ("Use: /pin on|off", "Pakai: /pin on|off"),
+    ("Use: /archive on|off", "Pakai: /archive on|off"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

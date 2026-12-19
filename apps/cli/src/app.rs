@@ -48,6 +48,10 @@ pub enum CliCommand {
     Doctor,
     Goal { rest: String },
     Agent { rest: String },
+    Rename { title: String },
+    Pin { pinned: bool },
+    Archive { archived: bool },
+    Usage(String),
     Turn(String),
 }
 
@@ -215,6 +219,28 @@ impl App {
         {
             CliCommand::Agent {
                 rest: rest.trim().to_string(),
+            }
+        } else if let Some(rest) = text.strip_prefix("/rename")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            CliCommand::Rename {
+                title: rest.trim().to_string(),
+            }
+        } else if let Some(rest) = text.strip_prefix("/pin")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            match rest.trim() {
+                "on" | "true" => CliCommand::Pin { pinned: true },
+                "off" | "false" => CliCommand::Pin { pinned: false },
+                _ => CliCommand::Usage("Use: /pin on|off".to_string()),
+            }
+        } else if let Some(rest) = text.strip_prefix("/archive")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            match rest.trim() {
+                "on" | "true" => CliCommand::Archive { archived: true },
+                "off" | "false" => CliCommand::Archive { archived: false },
+                _ => CliCommand::Usage("Use: /archive on|off".to_string()),
             }
         } else if let Some(rest) = text.strip_prefix("/skill")
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
@@ -435,6 +461,22 @@ mod command_tests {
                 rest: String::new()
             }
         );
+        assert_eq!(
+            parse("/rename My task"),
+            CliCommand::Rename {
+                title: "My task".into()
+            }
+        );
+        assert_eq!(
+            parse("/rename"),
+            CliCommand::Rename {
+                title: String::new()
+            }
+        );
+        assert_eq!(parse("/pin on"), CliCommand::Pin { pinned: true });
+        assert_eq!(parse("/pin off"), CliCommand::Pin { pinned: false });
+        assert_eq!(parse("/archive on"), CliCommand::Archive { archived: true });
+        assert_eq!(parse("/pin"), CliCommand::Usage("Use: /pin on|off".into()));
         assert_eq!(parse("/planning"), CliCommand::Turn("/planning".into()));
     }
 }

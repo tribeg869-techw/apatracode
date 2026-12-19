@@ -1058,6 +1058,97 @@ async fn tui_loop(
                                         }
                                     }
                                 }
+                                CliCommand::Rename { title } => {
+                                    if session_id.is_empty() {
+                                        app.transcript
+                                            .push(Block::Notice(t("Session is not ready")));
+                                    } else {
+                                        let title_value = if title.is_empty() {
+                                            Value::Null
+                                        } else {
+                                            Value::String(title.clone())
+                                        };
+                                        match engine
+                                            .request(
+                                                rpc::SESSION_RENAME,
+                                                json!({
+                                                    "session_id": session_id,
+                                                    "title": title_value
+                                                }),
+                                            )
+                                            .await
+                                        {
+                                            Ok(result) => {
+                                                let label = result["title"]
+                                                    .as_str()
+                                                    .unwrap_or_default()
+                                                    .to_string();
+                                                if label.is_empty() {
+                                                    app.transcript.push(Block::Notice(t("Title cleared")));
+                                                } else {
+                                                    app.transcript.push(Block::Notice(format!(
+                                                        "{}: {label}",
+                                                        t("Renamed")
+                                                    )));
+                                                }
+                                            }
+                                            Err(err) => app.transcript.push(Block::Notice(
+                                                format!("{}: {err}", t("error")),
+                                            )),
+                                        }
+                                    }
+                                }
+                                CliCommand::Pin { pinned } => {
+                                    if session_id.is_empty() {
+                                        app.transcript
+                                            .push(Block::Notice(t("Session is not ready")));
+                                    } else {
+                                        match engine
+                                            .request(
+                                                rpc::SESSION_PIN,
+                                                json!({
+                                                    "session_id": session_id,
+                                                    "pinned": pinned
+                                                }),
+                                            )
+                                            .await
+                                        {
+                                            Ok(_) => app.transcript.push(Block::Notice(
+                                                if pinned { t("Pinned") } else { t("Unpinned") },
+                                            )),
+                                            Err(err) => app.transcript.push(Block::Notice(
+                                                format!("{}: {err}", t("error")),
+                                            )),
+                                        }
+                                    }
+                                }
+                                CliCommand::Archive { archived } => {
+                                    if session_id.is_empty() {
+                                        app.transcript
+                                            .push(Block::Notice(t("Session is not ready")));
+                                    } else {
+                                        match engine
+                                            .request(
+                                                rpc::SESSION_ARCHIVE,
+                                                json!({
+                                                    "session_id": session_id,
+                                                    "archived": archived
+                                                }),
+                                            )
+                                            .await
+                                        {
+                                            Ok(_) => app.transcript.push(Block::Notice(
+                                                if archived { t("Archived") } else { t("Restored") },
+                                            )),
+                                            Err(err) => app.transcript.push(Block::Notice(
+                                                format!("{}: {err}", t("error")),
+                                            )),
+                                        }
+                                    }
+                                }
+                                CliCommand::Usage(text) => {
+                                    app.transcript.push(Block::Notice(t(&text)));
+                                }
                                 CliCommand::Turn(prompt) => {
                             match engine
                                 .request(

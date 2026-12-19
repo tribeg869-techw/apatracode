@@ -2117,6 +2117,9 @@ impl ApatraApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let cards = self.timeline.cards.clone();
+                let last_user_index = cards
+                    .iter()
+                    .rposition(|card| matches!(card, Card::User { .. }));
                 let (added, removed) = self.changes.totals();
                 let first_change = self.changes.files.first().map(|f| f.path.clone());
                 for (index, card) in cards.iter().enumerate() {
@@ -2150,6 +2153,19 @@ impl ApatraApp {
                                                 theme::text(text.clone(), 13.0, text_primary());
                                             job.wrap.max_width = 460.0;
                                             ui.label(job);
+                                            ui.horizontal(|ui| {
+                                                if ui.small_button(tr("Copy")).clicked() {
+                                                    ui.ctx().copy_text(text.clone());
+                                                }
+                                                if last_user_index == Some(index) && !self.running {
+                                                    if ui.small_button(tr("Retry")).clicked() {
+                                                        self.start_turn_text(text.clone());
+                                                    }
+                                                    if ui.small_button(tr("Edit")).clicked() {
+                                                        self.input = text.clone();
+                                                    }
+                                                }
+                                            });
                                         });
                                 });
                             }
@@ -2180,6 +2196,11 @@ impl ApatraApp {
                                             theme::text(text.clone(), 13.0, text_primary());
                                         job.wrap.max_width = ui.available_width();
                                         ui.label(job);
+                                        ui.horizontal(|ui| {
+                                            if ui.small_button(tr("Copy")).clicked() {
+                                                ui.ctx().copy_text(text.clone());
+                                            }
+                                        });
                                         if !self.changes.files.is_empty() {
                                             let label = format!(
                                                 "{} {}  +{added} -{removed}  ›",
