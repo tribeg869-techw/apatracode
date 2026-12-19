@@ -5,8 +5,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::file_util::{atomic_write, ensure_not_symlink, read_utf8};
-use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
+use crate::file_util::{atomic_write, read_utf8, resolve_in_workspace};
+use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
 
 pub struct ApplyPatch;
 
@@ -206,8 +206,7 @@ impl Tool for ApplyPatch {
         let files = parse_diff(patch)?;
         let mut prepared = Vec::new();
         for file in files {
-            let target = resolve_in_cwd(cwd, &file.path)?;
-            ensure_not_symlink(&target, &file.path)?;
+            let target = resolve_in_workspace(cwd, &file.path)?;
             let original = if target.exists() {
                 read_utf8(&target, &file.path)?
             } else {

@@ -400,6 +400,23 @@ pub fn load_bundles(
     Ok(bundles.into_values().collect())
 }
 
+/// MCP server names contributed by enabled workspace-scoped plugin bundles.
+/// They need the same workspace trust approval as `.apatracode/config.jsonc` servers.
+pub fn workspace_plugin_mcp_servers(
+    config: &Config,
+    data_dir: Option<&Path>,
+    workspace: &Path,
+) -> Vec<String> {
+    let Ok(bundles) = load_bundles(config, data_dir, Some(workspace)) else {
+        return Vec::new();
+    };
+    bundles
+        .iter()
+        .filter(|bundle| bundle.enabled && bundle.scope == PluginScope::Workspace)
+        .flat_map(|bundle| bundle.mcp.servers.keys().cloned())
+        .collect()
+}
+
 /// Adds enabled plugin capabilities to a merged config: skills directories,
 /// instruction files and MCP servers not already configured.
 pub fn apply_plugins(

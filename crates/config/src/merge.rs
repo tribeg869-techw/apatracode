@@ -72,6 +72,37 @@ fn normalize_relative(base_dir: &Path, value: &str, label: &str) -> Result<Strin
     Ok(base_dir.join(normalized).to_string_lossy().to_string())
 }
 
+/// Repositories are untrusted input: the workspace config layer cannot raise
+/// permission presets, enable executable plugin hooks or action subagents, or
+/// redefine providers, proxy and web search endpoints that carry credentials.
+fn restrict_workspace_security(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for key in [
+        "permission",
+        "permissionRules",
+        "permissions",
+        "providers",
+        "proxy",
+        "webSearch",
+    ] {
+        object.remove(key);
+    }
+    if let Some(plugins) = object.get_mut("plugins").and_then(Value::as_object_mut) {
+        plugins.remove("hooksEnabled");
+        if plugins.is_empty() {
+            object.remove("plugins");
+        }
+    }
+    if let Some(subagents) = object.get_mut("subagents").and_then(Value::as_object_mut) {
+        subagents.remove("allowActionTools");
+        if subagents.is_empty() {
+            object.remove("subagents");
+        }
+    }
+}
+
 fn normalize_layer_paths(
     value: &mut Value,
     base_dir: &Path,
@@ -157,6 +188,7 @@ pub fn layer_values(
         )?
     {
         normalize_layer_paths(&mut value, workspace, Some(workspace))?;
+        restrict_workspace_security(&mut value);
         layers.push(value);
     }
     if let Some(configured) = env("APATRACODE_CONFIG").filter(|value| !value.trim().is_empty()) {

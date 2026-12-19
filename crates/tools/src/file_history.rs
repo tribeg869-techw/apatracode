@@ -8,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::file_util::{MAX_HISTORY_FILE_BYTES, atomic_write, ensure_not_symlink, sha256_hex};
-use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
+use crate::file_util::{MAX_HISTORY_FILE_BYTES, atomic_write, resolve_in_workspace, sha256_hex};
+use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
@@ -154,8 +154,7 @@ pub fn restore(
     let bytes = fs::read(root.join(blob))
         .map_err(|error| ToolError(format!("cannot read history copy: {error}")))?;
     let bytes = decompress_blob(&bytes);
-    let target = resolve_in_cwd(cwd, &entry.path)?;
-    ensure_not_symlink(&target, &entry.path)?;
+    let target = resolve_in_workspace(cwd, &entry.path)?;
     if target.exists() {
         if let Some(expected) = expected_sha256 {
             let current = fs::read(&target)

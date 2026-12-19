@@ -4,8 +4,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::file_util::ensure_not_symlink;
-use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
+use crate::file_util::resolve_in_workspace;
+use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
 
 pub struct MoveFile;
 pub struct DeleteFile;
@@ -54,10 +54,8 @@ impl Tool for MoveFile {
         safe_relative(path)?;
         safe_relative(destination)?;
         let overwrite = args["overwrite"].as_bool().unwrap_or(false);
-        let source = resolve_in_cwd(cwd, path)?;
-        let target = resolve_in_cwd(cwd, destination)?;
-        ensure_not_symlink(&source, path)?;
-        ensure_not_symlink(&target, destination)?;
+        let source = resolve_in_workspace(cwd, path)?;
+        let target = resolve_in_workspace(cwd, destination)?;
         if !source.exists() {
             return Err(ToolError(format!("`{path}` does not exist")));
         }
@@ -110,8 +108,7 @@ impl Tool for DeleteFile {
             .ok_or_else(|| ToolError("delete_file needs `path`".into()))?;
         safe_relative(path)?;
         let recursive = args["recursive"].as_bool().unwrap_or(false);
-        let target = resolve_in_cwd(cwd, path)?;
-        ensure_not_symlink(&target, path)?;
+        let target = resolve_in_workspace(cwd, path)?;
         let meta = std::fs::symlink_metadata(&target)
             .map_err(|error| ToolError(format!("cannot inspect `{path}`: {error}")))?;
         if meta.is_dir() {

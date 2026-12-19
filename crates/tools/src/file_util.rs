@@ -26,6 +26,39 @@ pub fn ensure_not_symlink(path: &Path, label: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Resolves `path` under `cwd`, refuses a final symlink and verifies that the
+/// deepest existing ancestor (following directory symlinks) stays inside the
+/// canonical workspace. Use this in every mutating tool.
+pub fn resolve_in_workspace(
+    cwd: &Path,
+    path: &str,
+) -> Result<std::path::PathBuf, crate::ToolError> {
+    let target = crate::resolve_in_cwd(cwd, path)?;
+    ensure_not_symlink(&target, path)?;
+    let cwd_canon = fs::canonicalize(cwd)
+        .map_err(|error| crate::ToolError(format!("cannot resolve working directory: {error}")))?;
+    let mut ancestor = target.parent().map(Path::to_path_buf);
+    while let Some(dir) = ancestor {
+        if dir.as_os_str().is_empty() {
+            break;
+        }
+        match fs::canonicalize(&dir) {
+            Ok(canon) => {
+                if !canon.starts_with(&cwd_canon) {
+                    return Err(crate::ToolError(format!(
+                        "path `{path}` is outside the workspace"
+                    )));
+                }
+                return Ok(target);
+            }
+            Err(_) => {
+                ancestor = dir.parent().map(Path::to_path_buf);
+            }
+        }
+    }
+    Err(crate::ToolError(format!("cannot resolve `{path}`")))
+}
+
 /// Reads a file as UTF-8 text with a clear error for non-text files.
 pub fn read_utf8(path: &Path, label: &str) -> Result<String, ToolError> {
     let bytes =

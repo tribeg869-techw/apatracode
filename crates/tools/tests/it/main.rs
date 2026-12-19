@@ -1483,3 +1483,86 @@ fn pdf_text_extraction_reads_plain_and_flate_streams() {
             .contains("no extractable text")
     );
 }
+
+#[tokio::test]
+async fn mutate_tools_refuse_paths_through_directory_symlinks() {
+    use apatracode_tools::{ApplyPatch, DeleteFile, EditFile, MoveFile, Tool};
+    use serde_json::json;
+
+    #[cfg(not(unix))]
+    {
+        let _ = (ApplyPatch, DeleteFile, EditFile, MoveFile, json);
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use apatracode_tools::file_history::{history_root, record, restore};
+        use std::os::unix::fs::symlink;
+
+        let cwd = temp_dir("symlink-cwd");
+        let outside = temp_dir("symlink-outside");
+        std::fs::write(outside.join("secret.txt"), "original").unwrap();
+        symlink(&outside, cwd.join("link")).unwrap();
+
+        let edit = EditFile
+            .execute(
+                json!({"path": "link/secret.txt", "old_string": "original", "new_string": "hacked"}),
+                &cwd,
+            )
+            .await;
+        assert!(edit.is_err(), "{edit:?}");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "original"
+        );
+
+        let patch =
+            "--- a/link/secret.txt\n+++ b/link/secret.txt\n@@ -1 +1 @@\n-original\n+hacked\n";
+        assert!(
+            ApplyPatch
+                .execute(json!({"patch": patch}), &cwd)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "original"
+        );
+
+        assert!(
+            MoveFile
+                .execute(
+                    json!({"path": "link/secret.txt", "destination": "stolen.txt"}),
+                    &cwd
+                )
+                .await
+                .is_err()
+        );
+        assert!(outside.join("secret.txt").exists());
+
+        assert!(
+            DeleteFile
+                .execute(json!({"path": "link/secret.txt"}), &cwd)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "original"
+        );
+
+        let root = history_root(&temp_dir("symlink-history"));
+        let entry = record(
+            &root,
+            "link/secret.txt",
+            Some(b"original"),
+            Some(b"changed"),
+        )
+        .unwrap();
+        assert!(restore(&root, &cwd, &entry.id, "before", None, true).is_err());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+            "original"
+        );
+    }
+}

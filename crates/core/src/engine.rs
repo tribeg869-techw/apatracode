@@ -757,7 +757,14 @@ impl Engine {
         self.config
             .reload_workspace_config(&cwd)
             .map_err(|error| EngineError::Config(error.to_string()))?;
-        let workspace_names = apatracode_config::workspace_mcp_servers(&cwd);
+        let mut workspace_names = apatracode_config::workspace_mcp_servers(&cwd);
+        workspace_names.extend(apatracode_config::plugins::workspace_plugin_mcp_servers(
+            &self.config.config,
+            self.config.data_dir().as_deref(),
+            &cwd,
+        ));
+        workspace_names.sort();
+        workspace_names.dedup();
         let workspace_key = cwd.to_string_lossy().to_string();
         let mcp = self.mcp.clone();
         mcp.set_context(apatracode_mcp::secrets::SecretContext::new(

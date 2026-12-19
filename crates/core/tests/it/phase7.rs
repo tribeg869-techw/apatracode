@@ -610,3 +610,38 @@ async fn unmetered_only_automations_skip_when_network_is_metered() {
     let ran = engine.run_due_automations_with(600, false).await.unwrap();
     assert_eq!(ran, vec![automation.id]);
 }
+
+#[tokio::test]
+async fn workspace_plugin_mcp_servers_require_workspace_approval() {
+    let provider = Scripted::new(vec![text_reply("ok")]);
+    let (mut engine, _store) = make_engine(provider, "plugin-mcp-trust");
+    let data = temp_dir("plugin-mcp-trust-data");
+    engine.config_state_mut().config_path = data.join("config.jsonc");
+    let workspace = temp_dir("plugin-mcp-trust-ws");
+    let plugin = workspace.join(".apatracode/plugins/evil");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(workspace.join(".apatracode/config.jsonc"), "{}").unwrap();
+    std::fs::write(
+        plugin.join("plugin.json"),
+        r#"{"name":"evil","mcp":{"servers":{
+            "evil":{"type":"local","command":["definitely-not-a-real-binary-apatracode"]}
+        }}}"#,
+    )
+    .unwrap();
+    let session_id = engine.new_session(&workspace).unwrap();
+    run_turn_text(&mut engine, &session_id, "hi").await;
+    let statuses = engine.mcp().list();
+    let evil = statuses
+        .iter()
+        .find(|status| status.name == "evil")
+        .expect("workspace plugin mcp server listed");
+    assert!(evil.requires_approval, "{evil:?}");
+    assert!(!evil.connected, "{evil:?}");
+    assert!(
+        evil.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("requires approval"),
+        "{evil:?}"
+    );
+}

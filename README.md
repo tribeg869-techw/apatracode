@@ -206,7 +206,11 @@ the declaring document: workspace config paths are workspace-relative, global co
 relative to the data directory, `APATRACODE_CONFIG` paths are relative to that file's folder and
 inline env paths are workspace-relative; `..` is rejected. Absolute normalized paths from global
 or env layers are supported for skills, instructions and reference files. Workspace configs
-reload at the start of each run and change the engine config/credentials for that run.
+reload at the start of each run and change the engine config/credentials for that run, except
+security-sensitive keys: the workspace layer ignores `permission`, `permissionRules`,
+`permissions`, `providers`, `proxy`, `webSearch`, `plugins.hooksEnabled` and
+`subagents.allowActionTools` so a repository cannot raise its own permissions or redirect
+provider credentials.
 
 `instructions` lists workspace-relative files/globs; `AGENTS.md` is always included unless a
 `!pattern` excludes it (`!` entries remove matches). Instruction contents are injected into the
@@ -456,6 +460,8 @@ A plugin bundle is a directory with `plugin.json`: `name` (a-z, 0-9, `-`, `_`), 
 config block). Bundles are discovered under `<data_dir>/plugins/`, workspace
 `.apatracode/plugins/` and `plugins.paths` config entries; workspace bundles override global
 bundles with the same name, and plugin MCP servers never override servers already in config.
+MCP servers declared by workspace plugins need the same workspace trust approval as servers in
+`.apatracode/config.jsonc` before they start.
 Enabled bundles contribute their skills directories, instruction files and MCP servers when
 config loads; disabled bundles contribute nothing and path escapes/symlinks are rejected.
 Manager RPCs `plugins/list`, `plugins/install`, `plugins/update`, `plugins/uninstall` and

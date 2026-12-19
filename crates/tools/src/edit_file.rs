@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::diff::unified_diff;
-use crate::file_util::{atomic_write, ensure_not_symlink, read_utf8};
+use crate::file_util::{atomic_write, read_utf8, resolve_in_workspace};
 use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
 
 pub struct EditFile;
@@ -81,8 +81,7 @@ impl Tool for EditFile {
             .as_str()
             .ok_or_else(|| ToolError("edit_file needs a string `new_string`".into()))?;
         let replace_all = args["replace_all"].as_bool().unwrap_or(false);
-        let target = resolve_in_cwd(cwd, path)?;
-        ensure_not_symlink(&target, path)?;
+        let target = resolve_in_workspace(cwd, path)?;
 
         let old = read_utf8(&target, path)?;
         let new = apply_edit(&old, old_string, new_string, replace_all)?;
