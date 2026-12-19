@@ -221,13 +221,19 @@ RPCs `memory/list`, `memory/save` (optional `replace` with the old `folder` and 
 edit an entry in place) and `memory/remove` expose the same workspace memory; desktop
 Settings → **Memory** lists, filters, adds, edits and removes entries.
 
-Sessions can be pinned (`session/pin`, `session/list` returns `pinned`), forked with cloned
-messages up to a message count (`session/fork`, new session id) and queued while a turn runs
+Sessions can be pinned (`session/pin`, `session/list` returns `pinned`), renamed
+(`session/rename`, title persisted, max 120 chars, blank clears it), archived
+(`session/archive`; archived sessions are hidden from `session/list`, `session/latest` and
+`session/search` unless listed with `include_archived`), forked with cloned
+messages up to a message count (`session/fork`, new session id), searched by title, preview or
+message text (`session/search`), and queued while a turn runs
 (`queue/add`, `queue/list`, `queue/remove`, `queue/update`, `queue/reorder`, `queue/send_now`).
 Queue records persist in the session JSONL and are removed when dispatched. `steering: "steer"`
 injects the next queued message after the current step's tools; `"after-task"` waits until the
 final answer. TUI/desktop Enter while a turn runs queues the message; the desktop shows the
-queue above the composer with edit, reorder, remove and Send now controls.
+queue above the composer with edit, reorder, remove and Send now controls. The desktop sidebar
+shows session titles with a per-session menu (Pin/Unpin, Rename, Archive/Restore), a
+**Search contents** button over `session/search` and a Show archived toggle.
 
 ## Tools
 
@@ -414,7 +420,8 @@ Milestones M1–M5 are implemented. Post-M5 improvement phases: Phase 1 (Skills 
 (subagents, automations, goals, auto-continue) are complete. Phase 7 (UI polish) is in progress:
 provider settings forms (fallback chain, thinking levels, named key pools, proxy fields and
 redacted request header capture), memory panel, queue edit/reorder/send now, per-session agent
-picker, automations panel, goal status bar and `oauth.redirectPort` are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+picker, automations panel, goal status bar, `oauth.redirectPort` and session
+rename/pin/archive/content search are in. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 

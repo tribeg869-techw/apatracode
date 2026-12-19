@@ -59,6 +59,14 @@ pub enum Record {
         #[serde(default)]
         name: Option<String>,
     },
+    Title {
+        #[serde(default)]
+        title: Option<String>,
+    },
+    Archived {
+        #[serde(default)]
+        archived: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +83,8 @@ pub struct Session {
     pub pinned: bool,
     pub queue: Vec<QueuedMessage>,
     pub agent: Option<String>,
+    pub title: Option<String>,
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +95,8 @@ pub struct SessionSummary {
     pub preview: String,
     pub pinned: bool,
     pub agent: Option<String>,
+    pub title: Option<String>,
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +158,8 @@ impl SessionStore {
             pinned: false,
             queue: Vec::new(),
             agent: None,
+            title: None,
+            archived: false,
         })
     }
 
@@ -180,7 +194,7 @@ impl SessionStore {
             let Ok(session) = self.load(stem) else {
                 continue;
             };
-            if session.cwd != cwd {
+            if session.cwd != cwd || session.archived {
                 continue;
             }
             let modified = entry
@@ -233,6 +247,8 @@ impl SessionStore {
                 preview,
                 pinned: session.pinned,
                 agent: session.agent,
+                title: session.title,
+                archived: session.archived,
             });
         }
         out.sort_by(|a, b| {
@@ -263,6 +279,8 @@ impl SessionStore {
         let mut pinned = false;
         let mut queue: Vec<QueuedMessage> = Vec::new();
         let mut agent: Option<String> = None;
+        let mut title: Option<String> = None;
+        let mut archived = false;
 
         for (index, line) in lines.iter().enumerate() {
             if line.trim().is_empty() {
@@ -318,6 +336,8 @@ impl SessionStore {
                     queue = reordered;
                 }
                 Record::Agent { name } => agent = name,
+                Record::Title { title: value } => title = value,
+                Record::Archived { archived: value } => archived = value,
                 Record::TurnEnd { .. } => {}
             }
         }
@@ -331,6 +351,8 @@ impl SessionStore {
             pinned,
             queue,
             agent,
+            title,
+            archived,
         })
     }
 }

@@ -2067,3 +2067,157 @@ fn doctor_module_checks_storage_compactor_endpoints_and_redacts_report() {
             .ok
     );
 }
+
+#[tokio::test]
+async fn session_rename_archive_and_search_round_trip() {
+    let (engine, _store, _dir) = setup(
+        Scripted::new(vec![text_reply("alpha beta gamma"), text_reply("ok")]),
+        "rpc-session-mgmt",
+    );
+    let cwd = temp_dir("rpc-session-mgmt-cwd");
+    let mut engine = engine;
+    let session_id = engine.new_session(&cwd).unwrap();
+    run_turn_text(&mut engine, &session_id, "find the widget").await;
+    let (mut w, mut r) = start(engine).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "session/list", "params": {"cwd": cwd}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let session = &response["result"]["sessions"][0];
+    assert_eq!(session["session_id"], session_id.as_str());
+    assert!(session["title"].is_null(), "{response}");
+    assert_eq!(session["archived"], false);
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "session/rename", "params": {"session_id": session_id, "title": "  My task  "}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["title"], "My task", "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "session/search", "params": {"cwd": cwd, "query": "gamma"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(
+        response["result"]["sessions"][0]["session_id"],
+        session_id.as_str(),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "session/search", "params": {"cwd": cwd, "query": "My task"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["sessions"].as_array().unwrap().len(), 1);
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "session/search", "params": {"cwd": cwd, "query": "missing"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let long_title = "x".repeat(121);
+    send(
+        &mut w,
+        json!({"id": 7, "method": "session/rename", "params": {"session_id": session_id, "title": long_title}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("120"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 8, "method": "session/archive", "params": {"session_id": session_id, "archived": true}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["archived"], true, "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 9, "method": "session/list", "params": {"cwd": cwd}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    send(
+        &mut w,
+        json!({"id": 10, "method": "session/list", "params": {"cwd": cwd, "include_archived": true}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let session = &response["result"]["sessions"][0];
+    assert_eq!(session["archived"], true);
+    assert_eq!(session["title"], "My task");
+
+    send(
+        &mut w,
+        json!({"id": 11, "method": "session/search", "params": {"cwd": cwd, "query": "gamma"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    send(
+        &mut w,
+        json!({"id": 12, "method": "session/latest", "params": {"cwd": cwd}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["result"]["session"].is_null(), "{response}");
+
+    send(
+        &mut w,
+        json!({"id": 13, "method": "session/archive", "params": {"session_id": session_id, "archived": false}}),
+    )
+    .await;
+    let _ = read_value(&mut r).await;
+    send(
+        &mut w,
+        json!({"id": 14, "method": "session/rename", "params": {"session_id": session_id, "title": null}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["result"]["title"].is_null(), "{response}");
+    send(
+        &mut w,
+        json!({"id": 15, "method": "session/resume", "params": {"session_id": session_id}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(response["result"]["title"].is_null(), "{response}");
+    assert_eq!(response["result"]["archived"], false);
+}

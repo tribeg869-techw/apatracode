@@ -11,6 +11,20 @@ pub struct SessionEntry {
     pub cwd: String,
     pub updated_at: u64,
     pub preview: String,
+    pub title: Option<String>,
+    pub pinned: bool,
+    pub archived: bool,
+    pub agent: Option<String>,
+}
+
+impl SessionEntry {
+    /// Shown name: explicit title, else the first user message preview.
+    pub fn label(&self) -> String {
+        match &self.title {
+            Some(title) if !title.trim().is_empty() => title.clone(),
+            _ => self.preview.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -19,6 +33,10 @@ pub struct SidebarState {
     pub active_id: Option<String>,
     pub filter: String,
     pub project_filter: Option<String>,
+    pub show_archived: bool,
+    pub content_matches: Option<std::collections::BTreeSet<String>>,
+    pub rename_target: Option<String>,
+    pub rename_text: String,
 }
 
 impl SidebarState {
@@ -34,10 +52,74 @@ impl SidebarState {
                     cwd: item["cwd"].as_str().unwrap_or_default().to_string(),
                     updated_at: item["updated_at"].as_u64().unwrap_or(0),
                     preview: item["preview"].as_str().unwrap_or_default().to_string(),
+                    title: item["title"].as_str().map(str::to_string),
+                    pinned: item["pinned"].as_bool().unwrap_or(false),
+                    archived: item["archived"].as_bool().unwrap_or(false),
+                    agent: item["agent"].as_str().map(str::to_string),
                 });
             }
         }
         self.sessions = sessions;
+        self.content_matches = None;
+    }
+
+    /// Applies `session/search` hits as a temporary id filter.
+    pub fn apply_search(&mut self, result: &Value) {
+        let ids: std::collections::BTreeSet<String> = result["sessions"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item["session_id"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.content_matches = Some(ids);
+    }
+
+    pub fn clear_search(&mut self) {
+        self.content_matches = None;
+    }
+
+    pub fn begin_rename(&mut self, id: &str) -> bool {
+        let Some(session) = self.sessions.iter().find(|session| session.id == id) else {
+            return false;
+        };
+        self.rename_target = Some(id.to_string());
+        self.rename_text = session.title.clone().unwrap_or_default();
+        true
+    }
+
+    pub fn cancel_rename(&mut self) {
+        self.rename_target = None;
+        self.rename_text.clear();
+    }
+
+    /// Params for `session/rename`; updates the local row and clears any blank title.
+    pub fn commit_rename(&mut self) -> Option<Value> {
+        let id = self.rename_target.clone()?;
+        let trimmed = self.rename_text.trim().to_string();
+        let title = (!trimmed.is_empty()).then_some(trimmed);
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
+            session.title = title.clone();
+        }
+        self.rename_target = None;
+        self.rename_text.clear();
+        Some(json!({"session_id": id, "title": title}))
+    }
+
+    /// Flips the pinned flag locally and returns the `session/pin` params.
+    pub fn toggle_pin_patch(&mut self, id: &str) -> Option<Value> {
+        let session = self.sessions.iter_mut().find(|session| session.id == id)?;
+        session.pinned = !session.pinned;
+        Some(json!({"session_id": id, "pinned": session.pinned}))
+    }
+
+    /// Flips the archived flag locally and returns the `session/archive` params.
+    pub fn toggle_archive_patch(&mut self, id: &str) -> Option<Value> {
+        let session = self.sessions.iter_mut().find(|session| session.id == id)?;
+        session.archived = !session.archived;
+        Some(json!({"session_id": id, "archived": session.archived}))
     }
 
     pub fn set_active(&mut self, id: Option<String>) {
@@ -48,15 +130,24 @@ impl SidebarState {
         let needle = self.filter.trim().to_lowercase();
         self.sessions
             .iter()
+            .filter(|session| !session.archived || self.show_archived)
             .filter(|session| {
                 self.project_filter
                     .as_deref()
                     .is_none_or(|project| session.cwd == project)
             })
             .filter(|session| {
+                if let Some(ids) = &self.content_matches {
+                    return ids.contains(&session.id);
+                }
                 needle.is_empty()
+                    || session.label().to_lowercase().contains(&needle)
                     || session.preview.to_lowercase().contains(&needle)
                     || session.cwd.to_lowercase().contains(&needle)
+                    || session
+                        .agent
+                        .as_deref()
+                        .is_some_and(|agent| agent.to_lowercase().contains(&needle))
             })
             .collect()
     }

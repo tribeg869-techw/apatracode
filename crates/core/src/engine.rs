@@ -247,6 +247,85 @@ impl Engine {
         Ok(())
     }
 
+    /// Renames a session (trimmed, at most 120 chars); `None` or blank clears the title.
+    pub fn rename_session(
+        &mut self,
+        session_id: &str,
+        title: Option<String>,
+    ) -> Result<Option<String>, EngineError> {
+        let title = match title {
+            Some(text) => {
+                let trimmed = text.trim();
+                if trimmed.chars().count() > 120 {
+                    return Err(EngineError::Config(
+                        "session title must be at most 120 characters".into(),
+                    ));
+                }
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            None => None,
+        };
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        session.title = title.clone();
+        self.store.append(
+            session_id,
+            Record::Title {
+                title: title.clone(),
+            },
+        )?;
+        Ok(title)
+    }
+
+    /// Marks a session archived; archived sessions are hidden from lists and latest lookup.
+    pub fn archive_session(&mut self, session_id: &str, archived: bool) -> Result<(), EngineError> {
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+        session.archived = archived;
+        self.store
+            .append(session_id, Record::Archived { archived })?;
+        Ok(())
+    }
+
+    /// Searches session titles, previews and message contents; archived sessions are skipped.
+    pub fn search_sessions(&self, cwd: &Path, query: &str) -> Vec<SessionSummary> {
+        let needle = query.trim().to_lowercase();
+        let summaries = self.store.list_for_cwd(cwd);
+        summaries
+            .into_iter()
+            .filter(|summary| {
+                if summary.archived {
+                    return false;
+                }
+                if needle.is_empty() {
+                    return true;
+                }
+                if summary.preview.to_lowercase().contains(&needle)
+                    || summary
+                        .title
+                        .as_deref()
+                        .is_some_and(|title| title.to_lowercase().contains(&needle))
+                {
+                    return true;
+                }
+                self.store.load(&summary.session_id).is_ok_and(|session| {
+                    session
+                        .messages
+                        .iter()
+                        .any(|message| message.content.to_lowercase().contains(&needle))
+                })
+            })
+            .collect()
+    }
+
     /// Sets the agent profile for one session; `None` falls back to `defaultAgent`.
     pub fn set_agent(
         &mut self,

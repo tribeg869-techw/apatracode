@@ -94,6 +94,8 @@ enum RespKind {
     Goal,
     AutomationList,
     AutomationChanged,
+    SessionAction,
+    SessionsSearch,
 }
 
 enum Msg {
@@ -1184,6 +1186,16 @@ impl ApatraApp {
                         self.automations.error = Some(err.clone());
                         self.notice(format!("{}: {err}", tr("error")));
                     }
+                    (RespKind::SessionsSearch, Ok(value)) => self.sidebar.apply_search(&value),
+                    (RespKind::SessionAction, Ok(_)) => self.refresh_sessions(),
+                    (RespKind::SessionAction, Err(err)) => {
+                        self.notice(format!("{}: {err}", tr("error")));
+                        self.refresh_sessions();
+                    }
+                    (RespKind::SessionsSearch, Err(err)) => {
+                        self.notice(format!("{}: {err}", tr("error")));
+                        self.sidebar.clear_search();
+                    }
                     (RespKind::MemoryList, Err(err))
                     | (RespKind::MemoryRemoved, Err(err))
                     | (RespKind::QueueList, Err(err))
@@ -1410,6 +1422,12 @@ impl ApatraApp {
     }
 
     fn sidebar_ui(&mut self, root: &mut egui::Ui) {
+        let mut search_contents = false;
+        let mut pin_session: Option<String> = None;
+        let mut archive_session: Option<String> = None;
+        let mut begin_rename: Option<String> = None;
+        let mut rename_commit = false;
+        let mut rename_cancel = false;
         let collapsed = egui::Panel::left("sidebar_collapsed")
             .exact_size(0.0)
             .resizable(false)
@@ -1463,6 +1481,26 @@ impl ApatraApp {
                     search.request_focus();
                     self.search_focus = false;
                 }
+                if search.changed() {
+                    self.sidebar.clear_search();
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.sidebar.filter.trim().is_empty(),
+                            egui::Button::new(theme::text(
+                                tr("Search contents"),
+                                11.0,
+                                text_secondary(),
+                            )),
+                        )
+                        .clicked()
+                    {
+                        search_contents = true;
+                    }
+                    ui.checkbox(&mut self.sidebar.show_archived, tr("Show archived"));
+                });
                 ui.add_space(6.0);
                 let projects = self.sidebar.projects();
                 egui::ComboBox::from_id_salt("project_filter")
@@ -1509,16 +1547,68 @@ impl ApatraApp {
                                 text_secondary(),
                             ));
                             for entry in entries {
-                                let title = if entry.preview.is_empty() {
+                                let label_text = entry.label();
+                                let title = if label_text.is_empty() {
                                     entry.id.clone()
                                 } else {
-                                    entry.preview.chars().take(28).collect::<String>()
+                                    label_text.chars().take(28).collect::<String>()
                                 };
                                 let selected = active_id.as_deref() == Some(entry.id.as_str());
-                                let label = format!("{title}  ·  {}", age_label(entry.updated_at));
-                                if ui.selectable_label(selected, label).clicked() {
-                                    self.resume_session(entry.id.clone());
-                                }
+                                let renaming = self.sidebar.rename_target.as_deref()
+                                    == Some(entry.id.as_str());
+                                ui.horizontal(|ui| {
+                                    if renaming {
+                                        ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.sidebar.rename_text,
+                                            )
+                                            .desired_width(140.0),
+                                        );
+                                        if ui.small_button(tr("Save")).clicked() {
+                                            rename_commit = true;
+                                        }
+                                        if ui.small_button(tr("Cancel")).clicked() {
+                                            rename_cancel = true;
+                                        }
+                                    } else {
+                                        let pin_mark = if entry.pinned { "📌 " } else { "" };
+                                        let label = format!(
+                                            "{pin_mark}{title}  ·  {}",
+                                            age_label(entry.updated_at)
+                                        );
+                                        if ui.selectable_label(selected, label).clicked() {
+                                            self.resume_session(entry.id.clone());
+                                        }
+                                        ui.menu_button("⋯", |ui| {
+                                            if ui
+                                                .button(if entry.pinned {
+                                                    tr("Unpin")
+                                                } else {
+                                                    tr("Pin")
+                                                })
+                                                .clicked()
+                                            {
+                                                pin_session = Some(entry.id.clone());
+                                                ui.close();
+                                            }
+                                            if ui.button(tr("Rename")).clicked() {
+                                                begin_rename = Some(entry.id.clone());
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .button(if entry.archived {
+                                                    tr("Restore")
+                                                } else {
+                                                    tr("Archive")
+                                                })
+                                                .clicked()
+                                            {
+                                                archive_session = Some(entry.id.clone());
+                                                ui.close();
+                                            }
+                                        });
+                                    }
+                                });
                             }
                         }
                     });
@@ -1532,6 +1622,32 @@ impl ApatraApp {
             },
         );
         self.left_open = open;
+        if search_contents && !self.sidebar.filter.trim().is_empty() {
+            self.request(
+                RespKind::SessionsSearch,
+                rpc::SESSION_SEARCH,
+                json!({"cwd": self.cwd, "query": self.sidebar.filter.trim()}),
+            );
+        }
+        if let Some(id) = begin_rename {
+            self.sidebar.begin_rename(&id);
+        }
+        if rename_cancel {
+            self.sidebar.cancel_rename();
+        }
+        if rename_commit && let Some(params) = self.sidebar.commit_rename() {
+            self.request(RespKind::SessionAction, rpc::SESSION_RENAME, params);
+        }
+        if let Some(id) = pin_session
+            && let Some(params) = self.sidebar.toggle_pin_patch(&id)
+        {
+            self.request(RespKind::SessionAction, rpc::SESSION_PIN, params);
+        }
+        if let Some(id) = archive_session
+            && let Some(params) = self.sidebar.toggle_archive_patch(&id)
+        {
+            self.request(RespKind::SessionAction, rpc::SESSION_ARCHIVE, params);
+        }
     }
 
     fn right_panel_ui(&mut self, root: &mut egui::Ui) {

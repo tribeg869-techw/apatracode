@@ -456,6 +456,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Minute", "Menit"),
     ("Hour", "Jam"),
     ("Prompt", "Prompt"),
+    ("Search contents", "Cari isi"),
+    ("Show archived", "Tampilkan arsip"),
+    ("Pin", "Sematkan"),
+    ("Unpin", "Lepas sematan"),
+    ("Rename", "Ganti nama"),
+    ("Archive", "Arsipkan"),
+    ("Restore", "Pulihkan"),
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

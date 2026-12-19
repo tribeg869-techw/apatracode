@@ -1120,12 +1120,21 @@ fn automation_state_parses_adds_toggles_and_updates() {
     assert_eq!(state.items[1].model.as_deref(), Some("openai:m"));
 
     assert!(state.add_params().is_none());
-    assert!(state.error.as_deref().unwrap_or_default().contains("required"));
+    assert!(
+        state
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("required")
+    );
     state.draft.prompt = "Run lint".into();
     state.draft.workspace = "/w".into();
     let params = state.add_params().expect("params");
     assert_eq!(params["prompt"], "Run lint");
-    assert_eq!(params["schedule"], json!({"kind": "daily", "hour": 9, "minute": 0}));
+    assert_eq!(
+        params["schedule"],
+        json!({"kind": "daily", "hour": 9, "minute": 0})
+    );
     assert_eq!(params["workspace"], "/w");
     assert!(state.draft.prompt.is_empty());
     assert_eq!(state.draft.kind, "daily");
@@ -1151,7 +1160,14 @@ fn automation_state_parses_adds_toggles_and_updates() {
     state.apply_one(&json!({"automation": {
         "id": "a1", "prompt": "Nightly tests", "schedule": {"kind": "daily", "hour": 9, "minute": 5}, "enabled": false
     }}));
-    assert!(!state.items.iter().find(|row| row.id == "a1").unwrap().enabled);
+    assert!(
+        !state
+            .items
+            .iter()
+            .find(|row| row.id == "a1")
+            .unwrap()
+            .enabled
+    );
     state.apply_one(&json!({"automation": {
         "id": "a3", "prompt": "New", "schedule": {"kind": "once", "at_minute": 7}, "enabled": true
     }}));
@@ -1161,4 +1177,73 @@ fn automation_state_parses_adds_toggles_and_updates() {
         json!({"id": "a1", "enabled": true})
     );
     assert_eq!(state.remove_params("a1"), json!({"id": "a1"}));
+}
+
+#[test]
+fn sidebar_titles_pins_archives_and_content_search() {
+    let mut sidebar = SidebarState::default();
+    sidebar.apply_sessions(&json!({"sessions": [
+        {"session_id": "a", "cwd": "/one", "updated_at": 3, "preview": "old prompt", "title": "Release notes", "pinned": true, "agent": "reviewer"},
+        {"session_id": "b", "cwd": "/one", "updated_at": 2, "preview": "beta", "archived": true},
+        {"session_id": "c", "cwd": "/two", "updated_at": 1, "preview": "gamma"}
+    ]}));
+    let visible: Vec<&str> = sidebar.visible().iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(visible, vec!["a", "c"]);
+    assert_eq!(sidebar.sessions[0].label(), "Release notes");
+    assert_eq!(sidebar.sessions[2].label(), "gamma");
+    assert!(sidebar.sessions[0].pinned);
+    assert!(sidebar.sessions[1].archived);
+
+    sidebar.show_archived = true;
+    assert_eq!(sidebar.visible().len(), 3);
+    sidebar.show_archived = false;
+    sidebar.filter = "release".into();
+    assert_eq!(sidebar.visible().len(), 1);
+    sidebar.filter = "reviewer".into();
+    assert_eq!(sidebar.visible()[0].id, "a");
+    sidebar.filter = "gamma".into();
+    assert_eq!(sidebar.visible()[0].id, "c");
+    sidebar.filter.clear();
+
+    // Content search overrides the text filter until cleared or the list reloads.
+    sidebar.filter = "needle in body".into();
+    sidebar.apply_search(&json!({"sessions": [{"session_id": "c"}]}));
+    assert_eq!(sidebar.visible().len(), 1);
+    assert_eq!(sidebar.visible()[0].id, "c");
+    sidebar.clear_search();
+    assert!(sidebar.visible().is_empty());
+    sidebar.filter.clear();
+
+    let pin = sidebar.toggle_pin_patch("a").unwrap();
+    assert_eq!(pin, json!({"session_id": "a", "pinned": false}));
+    assert!(!sidebar.sessions[0].pinned);
+    let pin = sidebar.toggle_pin_patch("a").unwrap();
+    assert_eq!(pin["pinned"], true);
+
+    let archive = sidebar.toggle_archive_patch("c").unwrap();
+    assert_eq!(archive, json!({"session_id": "c", "archived": true}));
+    assert!(sidebar.visible().iter().all(|s| s.id != "c"));
+    let archive = sidebar.toggle_archive_patch("c").unwrap();
+    assert_eq!(archive["archived"], false);
+
+    assert!(sidebar.begin_rename("a"));
+    assert_eq!(sidebar.rename_text, "Release notes");
+    sidebar.rename_text = "  Ship 1.0  ".into();
+    let rename = sidebar.commit_rename().unwrap();
+    assert_eq!(rename, json!({"session_id": "a", "title": "Ship 1.0"}));
+    assert_eq!(sidebar.sessions[0].title.as_deref(), Some("Ship 1.0"));
+    assert!(sidebar.begin_rename("c"));
+    sidebar.rename_text = "   ".into();
+    let rename = sidebar.commit_rename().unwrap();
+    assert!(rename["title"].is_null());
+    assert!(sidebar.sessions[2].title.is_none());
+    assert!(sidebar.commit_rename().is_none());
+
+    // A normal list reload drops the temporary search filter.
+    sidebar.apply_search(&json!({"sessions": []}));
+    assert!(sidebar.visible().is_empty());
+    sidebar.apply_sessions(
+        &json!({"sessions": [{"session_id": "a", "cwd": "/one", "updated_at": 1, "preview": "p"}]}),
+    );
+    assert_eq!(sidebar.visible().len(), 1);
 }

@@ -255,6 +255,9 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::SESSION_SET_GOAL
         | rpc::SESSION_GOAL
         | rpc::SESSION_SET_AGENT
+        | rpc::SESSION_RENAME
+        | rpc::SESSION_ARCHIVE
+        | rpc::SESSION_SEARCH
         | rpc::MEMORY_LIST
         | rpc::MEMORY_SAVE
         | rpc::MEMORY_REMOVE
@@ -354,6 +357,8 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         "cwd": session.cwd,
                         "messages": session.messages,
                         "agent": session.agent,
+                        "title": session.title,
+                        "archived": session.archived,
                     });
                     write_line(writer, &Response::ok(id, payload)).await?;
                 }
@@ -375,6 +380,8 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                             "cwd": session.cwd,
                             "messages": session.messages,
                             "agent": session.agent,
+                            "title": session.title,
+                            "archived": session.archived,
                         }
                     });
                     write_line(writer, &Response::ok(id, payload)).await?;
@@ -1952,7 +1959,92 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 return write_line(writer, &Response::error(Some(id), -32602, "missing `cwd`"))
                     .await;
             };
+            let include_archived = request.params["include_archived"]
+                .as_bool()
+                .or_else(|| request.params["includeArchived"].as_bool())
+                .unwrap_or(false);
             let sessions = engine.lock().await.list_sessions(Path::new(&cwd));
+            let entries: Vec<Value> = sessions
+                .into_iter()
+                .filter(|session| include_archived || !session.archived)
+                .map(|session| {
+                    json!({
+                        "session_id": session.session_id,
+                        "cwd": session.cwd,
+                        "updated_at": session.updated_at,
+                        "preview": session.preview,
+                        "pinned": session.pinned,
+                        "agent": session.agent,
+                        "title": session.title,
+                        "archived": session.archived,
+                    })
+                })
+                .collect();
+            write_line(writer, &Response::ok(id, json!({ "sessions": entries }))).await?;
+        }
+        rpc::SESSION_RENAME => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let title = match request.params.get("title") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(title)) => Some(title.clone()),
+                Some(_) => {
+                    return write_line(
+                        writer,
+                        &Response::error(Some(id), -32602, "`title` must be a string or null"),
+                    )
+                    .await;
+                }
+            };
+            match engine.lock().await.rename_session(&session_id, title) {
+                Ok(title) => {
+                    write_line(writer, &Response::ok(id, json!({ "title": title }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_ARCHIVE => {
+            let Some(session_id) = request.params["session_id"].as_str().map(str::to_string) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `session_id`"),
+                )
+                .await;
+            };
+            let Some(archived) = request.params["archived"].as_bool() else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `archived`"),
+                )
+                .await;
+            };
+            match engine.lock().await.archive_session(&session_id, archived) {
+                Ok(()) => {
+                    write_line(writer, &Response::ok(id, json!({ "archived": archived }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::SESSION_SEARCH => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let query = request.params["query"].as_str().map(str::to_string);
+            let (Some(cwd), Some(query)) = (cwd, query) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `cwd` or `query`"),
+                )
+                .await;
+            };
+            let sessions = engine.lock().await.search_sessions(Path::new(&cwd), &query);
             let entries: Vec<Value> = sessions
                 .into_iter()
                 .map(|session| {
@@ -1963,6 +2055,8 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         "preview": session.preview,
                         "pinned": session.pinned,
                         "agent": session.agent,
+                        "title": session.title,
+                        "archived": session.archived,
                     })
                 })
                 .collect();
