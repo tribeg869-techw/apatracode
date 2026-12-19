@@ -1756,3 +1756,24 @@ fn thinking_deltas_form_one_collapsible_card() {
     assert!(matches!(&timeline.cards[1], Card::Assistant { text, .. } if text == "answer"));
     assert!(tool_runs(&timeline.cards).is_empty());
 }
+
+#[test]
+fn mcp_remote_edit_preserves_oauth_and_transport() {
+    let mut settings = SettingsState::default();
+    settings.apply_config(&json!({"mcp": {"servers": {"remote": {
+        "type": "remote",
+        "url": "https://example.test/mcp",
+        "headers": {"A": "b"},
+        "oauth": {"clientId": "cid", "scopes": ["one"]},
+        "transport": "sse",
+        "disabled": false
+    }}}}));
+    settings.edit_server("remote");
+    settings.server_form.as_mut().unwrap().headers = "A: c".into();
+    let (name, config) = settings.save_server_form().expect("saved");
+    assert_eq!(name, "remote");
+    assert_eq!(config["oauth"]["clientId"], "cid");
+    assert_eq!(config["oauth"]["scopes"][0], "one");
+    assert_eq!(config["transport"], "sse");
+    assert_eq!(config["headers"]["A"], "c");
+}

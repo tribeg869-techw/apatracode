@@ -582,7 +582,7 @@ impl ApatraApp {
         self.request(
             RespKind::Sessions,
             rpc::SESSION_LIST,
-            json!({"cwd": self.cwd}),
+            json!({"cwd": self.cwd, "include_archived": self.sidebar.show_archived}),
         );
     }
 
@@ -617,14 +617,15 @@ impl ApatraApp {
     }
 
     fn cycle_permission(&mut self) {
-        let next = match self.permission.as_str() {
-            "guard" => "forge",
-            "forge" => "blaze",
-            _ => "guard",
+        let next = if self.permission == "guard" {
+            "forge"
+        } else {
+            "guard"
         };
         self.set_permission(next);
     }
 
+    /// Session-only permission change (shortcuts/chips never persist or jump to Blaze).
     fn set_permission(&mut self, next: &str) {
         self.permission = next.to_string();
         if !self.session_id.is_empty() {
@@ -634,8 +635,16 @@ impl ApatraApp {
                 json!({"session_id": self.session_id, "permission": next}),
             );
         }
-        let patch = json!({"permission": next});
-        self.request(RespKind::ConfigSet, rpc::CONFIG_SET, patch);
+    }
+
+    /// Explicit Settings selection: applies to the session and persists in config.
+    fn persist_permission(&mut self, next: &str) {
+        self.set_permission(next);
+        self.request(
+            RespKind::ConfigSet,
+            rpc::CONFIG_SET,
+            json!({"permission": next}),
+        );
     }
 
     fn notice(&mut self, text: impl Into<String>) {
@@ -1017,7 +1026,15 @@ impl ApatraApp {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Note(note) => {
+                    let note_session = note
+                        .params
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
                     if note.method == rpc::TURN_EVENT
+                        && note_session
+                            .as_deref()
+                            .is_none_or(|id| id == self.session_id)
                         && let Ok(event) =
                             serde_json::from_value::<TurnEvent>(note.params["event"].clone())
                     {
@@ -1025,10 +1042,12 @@ impl ApatraApp {
                     } else if note.method == rpc::APPROVAL_REQUEST
                         && let Ok(request) =
                             serde_json::from_value::<ApprovalRequest>(note.params.clone())
+                        && request.session_id == self.session_id
                     {
                         self.approval.request(request);
                     } else if note.method == rpc::QUESTION_REQUEST
                         && let Ok(request) = serde_json::from_value::<QuestionRequest>(note.params)
+                        && request.session_id == self.session_id
                     {
                         self.pending_question = Some(request);
                     }
@@ -1052,6 +1071,7 @@ impl ApatraApp {
                         self.changes = ChangesState::default();
                         self.terminal = TerminalState::default();
                         self.approval.pending = None;
+                        self.pending_question = None;
                         self.running = false;
                         self.mode = "inferno".to_string();
                         self.agents.apply_session(&value);
@@ -1071,6 +1091,8 @@ impl ApatraApp {
                         self.changes = ChangesState::default();
                         self.terminal = TerminalState::default();
                         self.running = false;
+                        self.approval.pending = None;
+                        self.pending_question = None;
                         self.mode = "inferno".to_string();
                         self.agents.apply_session(&value);
                         self.request(
@@ -1540,6 +1562,9 @@ impl ApatraApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
         if let Some(request) = self.pending_question.clone() {
             let recommended = request
                 .recommended
@@ -1768,7 +1793,12 @@ impl ApatraApp {
                     {
                         search_contents = true;
                     }
-                    ui.checkbox(&mut self.sidebar.show_archived, tr("Show archived"));
+                    if ui
+                        .checkbox(&mut self.sidebar.show_archived, tr("Show archived"))
+                        .changed()
+                    {
+                        self.refresh_sessions();
+                    }
                 });
                 ui.add_space(6.0);
                 let projects = self.sidebar.projects();
@@ -3085,6 +3115,7 @@ impl ApatraApp {
                 }
             });
         }
+        let mut composer_focused = false;
         Frame::new()
             .fill(bg_surface())
             .stroke(Stroke::new(1.0, bg_raised()))
@@ -3092,13 +3123,14 @@ impl ApatraApp {
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(
+                    let composer_input = ui.add(
                         egui::TextEdit::multiline(&mut self.input)
                             .hint_text(tr("Ask for follow-up changes…"))
                             .desired_rows(2)
                             .desired_width((ui.available_width() - 70.0).max(120.0))
                             .frame(Frame::new()),
                     );
+                    composer_focused = composer_input.has_focus();
                     ui.vertical(|ui| {
                         if ui
                             .small_button("📎")
@@ -3243,7 +3275,7 @@ impl ApatraApp {
                 });
             });
         let (enter, shift) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
-        if enter && !shift {
+        if enter && !shift && composer_focused {
             self.send_prompt();
         }
     }
@@ -5009,7 +5041,7 @@ impl ApatraApp {
             );
         }
         if let Some(preset) = new_permission {
-            self.set_permission(&preset);
+            self.persist_permission(&preset);
         }
         if let Some(code) = new_theme {
             theme::set_mode(if code == "light" {

@@ -965,7 +965,7 @@ pub struct KeyPoolRow {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct McpRow {
     pub name: String,
     pub kind: String,
@@ -979,6 +979,7 @@ pub struct McpRow {
     pub source: String,
     pub trusted: bool,
     pub requires_approval: bool,
+    pub raw: Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -994,7 +995,7 @@ pub struct ProviderForm {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ServerForm {
     pub name: String,
     pub local: bool,
@@ -1003,6 +1004,7 @@ pub struct ServerForm {
     pub headers: String,
     pub environment: String,
     pub disabled: bool,
+    pub remote_base: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1272,6 +1274,7 @@ impl SettingsState {
                     source: "config".to_string(),
                     trusted: false,
                     requires_approval: false,
+                    raw: value.clone(),
                 });
             }
         }
@@ -1935,6 +1938,7 @@ impl SettingsState {
                 headers: row.headers.clone(),
                 environment: row.environment.clone(),
                 disabled: row.disabled,
+                remote_base: if local { None } else { Some(row.raw.clone()) },
             });
         }
     }
@@ -1979,7 +1983,17 @@ impl SettingsState {
                     );
                 }
             }
-            json!({ "type": "remote", "url": url, "headers": headers, "disabled": form.disabled })
+            let mut remote = form
+                .remote_base
+                .as_ref()
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            remote.insert("type".into(), Value::String("remote".into()));
+            remote.insert("url".into(), Value::String(url.to_string()));
+            remote.insert("headers".into(), Value::Object(headers));
+            remote.insert("disabled".into(), Value::Bool(form.disabled));
+            Value::Object(remote)
         };
         Some((name, config))
     }

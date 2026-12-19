@@ -88,8 +88,10 @@ impl AutomationStore {
         };
         fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
         let text = serde_json::to_string_pretty(self).map_err(|error| error.to_string())?;
-        fs::write(data_dir.join("automations.json"), format!("{text}\n"))
-            .map_err(|error| error.to_string())
+        apatracode_tools::file_util::atomic_write(
+            &data_dir.join("automations.json"),
+            format!("{text}\n").as_bytes(),
+        )
     }
 
     pub fn add(

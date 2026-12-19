@@ -148,6 +148,43 @@ async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value, McpError
     serde_json::from_str(&text).map_err(|error| McpError::Protocol(error.to_string()))
 }
 
+async fn validate_remote_endpoint(resource_url: &str, endpoint: &str) -> Result<(), McpError> {
+    let resource =
+        reqwest::Url::parse(resource_url).map_err(|error| McpError::Config(error.to_string()))?;
+    let local_resource = resource
+        .host_str()
+        .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "::1"));
+    let parsed = reqwest::Url::parse(endpoint).map_err(|error| {
+        McpError::Config(format!("invalid OAuth endpoint `{endpoint}`: {error}"))
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(McpError::Config(format!(
+            "OAuth endpoint `{endpoint}` must use http or https"
+        )));
+    }
+    if local_resource {
+        return Ok(());
+    }
+    apatracode_tools::net::validate_url(endpoint)
+        .await
+        .map(|_| ())
+        .map_err(|error| {
+            McpError::Config(format!("OAuth endpoint `{endpoint}` rejected: {}", error.0))
+        })
+}
+
+async fn validate_metadata_endpoints(
+    resource_url: &str,
+    metadata: &OAuthMetadata,
+) -> Result<(), McpError> {
+    validate_remote_endpoint(resource_url, &metadata.authorization_endpoint).await?;
+    validate_remote_endpoint(resource_url, &metadata.token_endpoint).await?;
+    if let Some(endpoint) = &metadata.registration_endpoint {
+        validate_remote_endpoint(resource_url, endpoint).await?;
+    }
+    Ok(())
+}
+
 /// Discovers OAuth endpoints from `WWW-Authenticate`/well-known metadata.
 pub async fn discover(
     client: &reqwest::Client,
@@ -155,8 +192,10 @@ pub async fn discover(
     www_authenticate: Option<&str>,
 ) -> Result<OAuthMetadata, McpError> {
     let prm_url = resource_metadata_url(www_authenticate, resource_url)?;
+    validate_remote_endpoint(resource_url, &prm_url).await?;
     let prm = get_json(client, &prm_url).await?;
     if let Some(metadata) = parse_metadata(&prm) {
+        validate_metadata_endpoints(resource_url, &metadata).await?;
         return Ok(metadata);
     }
     let auth_server = prm["authorization_servers"]
@@ -170,16 +209,16 @@ pub async fn discover(
                 .map(|url| format!("{}://{}", url.scheme(), url.host_str().unwrap_or("")))
         })
         .ok_or_else(|| McpError::Config("OAuth metadata has no authorization server".into()))?;
-    let discovered = get_json(
-        client,
-        &format!(
-            "{}/.well-known/oauth-authorization-server",
-            auth_server.trim_end_matches('/')
-        ),
-    )
-    .await?;
-    parse_metadata(&discovered)
-        .ok_or_else(|| McpError::Config("OAuth server metadata lacks endpoints".into()))
+    let discovery_url = format!(
+        "{}/.well-known/oauth-authorization-server",
+        auth_server.trim_end_matches('/')
+    );
+    validate_remote_endpoint(resource_url, &discovery_url).await?;
+    let discovered = get_json(client, &discovery_url).await?;
+    let metadata = parse_metadata(&discovered)
+        .ok_or_else(|| McpError::Config("OAuth server metadata lacks endpoints".into()))?;
+    validate_metadata_endpoints(resource_url, &metadata).await?;
+    Ok(metadata)
 }
 
 pub async fn register_client(

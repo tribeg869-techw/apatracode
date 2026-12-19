@@ -525,7 +525,17 @@ settings backup preview and /doctor report output. Optional follow-ups done: gzi
 file history blobs (legacy raw still readable), PDF text extraction, automation unmeteredOnly,
 and collapsible Thinking cards fed by provider reasoning streams (OpenAI-compatible reasoning
 fields, Anthropic thinking_delta, Gemini thought parts); MCP reconnect already retries with
-backoff. Provider/engine error prose stays English by request. Audit hardening: workspace plugin MCP
+backoff. Provider/engine error prose stays English by request. Audit hardening (round 2): action subagents
+follow permissionRules/approval and agent filters (read-only parents cannot request action
+subagents); goal checks run through approval under Guard/Forge; permission shortcuts cycle
+Guard/Forge per session only (Blaze is an explicit Settings choice that persists); desktop ignores
+global shortcuts while a text field has focus and Enter sends only from the composer; events and
+approval/question requests are filtered to the active session; archived sessions reload with
+`include_archived`; MCP server edits keep `oauth`/`transport`; session JSONL repairs a missing
+trailing newline; permission rule prefixes match on path/space boundaries; automation saves are
+atomic; goal/autocompact integers reject u32 overflow; compaction never splits tool calls from
+their results; OAuth metadata/endpoints are validated against private/loopback targets (loopback
+only when the MCP resource itself is loopback). Audit hardening: workspace plugin MCP
 servers need trust approval; workspace config cannot change permission/providers/proxy/webSearch/
 hooksEnabled/allowActionTools; mutating tools refuse symlinked parents; workspace root variants
 are rejected; plugin names are validated; skill supporting files and MCP `{file:}` stay inside

@@ -902,7 +902,13 @@ impl Engine {
             tail.push(message.clone());
         }
         tail.reverse();
-        let up_to = messages.len().saturating_sub(tail.len());
+        let mut up_to = messages.len().saturating_sub(tail.len());
+        // Never split an assistant tool call from its tool results: move the
+        // boundary back until the kept tail does not start with an orphan Tool message.
+        while up_to > 0 && matches!(messages[up_to].role, Role::Tool) {
+            up_to -= 1;
+        }
+        let tail = messages[up_to..].to_vec();
         let mut effective = vec![compaction_message(&summary)];
         effective.extend(tail);
         let tokens_after = estimate_tokens(&effective);
@@ -1161,26 +1167,34 @@ impl Engine {
         self.goals.get(session_id)
     }
 
-    fn run_goal_check(&self, command: &str, cwd: &Path) -> (bool, String) {
-        #[cfg(windows)]
-        let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", command])
-            .current_dir(cwd)
-            .output();
-        #[cfg(not(windows))]
-        let output = std::process::Command::new("sh")
-            .args(["-c", command])
-            .current_dir(cwd)
-            .output();
-        match output {
-            Ok(output) => {
-                let ok = output.status.success();
-                let mut detail = String::from_utf8_lossy(&output.stdout).to_string();
-                detail.push_str(&String::from_utf8_lossy(&output.stderr));
-                (ok, detail.chars().take(500).collect())
-            }
-            Err(error) => (false, format!("cannot run check: {error}")),
+    async fn run_goal_check(
+        &self,
+        session_id: &str,
+        command: &str,
+        cwd: &Path,
+        cancel: &CancellationToken,
+    ) -> (bool, String) {
+        if let Err(reason) = self
+            .authorize_execute(
+                session_id,
+                "goal_check",
+                Risk::Execute,
+                command,
+                format!("goal check: {command}"),
+                cancel,
+            )
+            .await
+        {
+            return (false, reason);
         }
+        let hook = apatracode_config::plugins::PluginHook {
+            event: apatracode_config::plugins::HookEvent::BeforeTurn,
+            command: command.to_string(),
+            timeout_seconds: 120,
+            plugin: "goal".to_string(),
+        };
+        let (ok, output) = self.run_hook_command(&hook, cwd, cancel).await;
+        (ok, output.chars().take(500).collect())
     }
 
     fn subagent_target(&self, model_override: Option<&str>) -> (String, Arc<dyn Provider>) {
@@ -1208,8 +1222,11 @@ impl Engine {
         (self.model.clone(), self.provider.clone())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_subagent(
         &self,
+        session_id: &str,
+        agent_name: Option<&str>,
         prompt: String,
         model_override: Option<String>,
         allow_actions: bool,
@@ -1223,6 +1240,7 @@ impl Engine {
             .specs()
             .into_iter()
             .filter(|spec| allow_actions || spec.risk == Risk::Read)
+            .filter(|spec| self.tool_allowed_by_agent(agent_name, spec))
             .map(|spec| ToolSchema {
                 name: spec.id.to_string(),
                 description: spec.description.to_string(),
@@ -1286,13 +1304,33 @@ impl Engine {
                     Some(tool) if !allow_actions && tool.spec().risk != Risk::Read => {
                         "tool not available in a read-only subagent".to_string()
                     }
-                    Some(tool) => match tokio::select! {
-                        _ = cancel.cancelled() => return "(cancelled)".into(),
-                        result = tool.execute(call.arguments.clone(), cwd) => result,
-                    } {
-                        Ok(output) => output.content,
-                        Err(error) => error.to_string(),
-                    },
+                    Some(tool) => {
+                        let spec = tool.spec();
+                        if spec.risk != Risk::Read {
+                            let resource = tool_resource(&call);
+                            let summary = format!(
+                                "subagent {}: {}",
+                                agent_name.unwrap_or("default"),
+                                tool.summary(&call.arguments)
+                            );
+                            if let Err(reason) = self
+                                .authorize_execute(
+                                    session_id, &call.name, spec.risk, &resource, summary, cancel,
+                                )
+                                .await
+                            {
+                                messages.push(Message::tool(call.id, reason));
+                                continue;
+                            }
+                        }
+                        match tokio::select! {
+                            _ = cancel.cancelled() => return "(cancelled)".into(),
+                            result = tool.execute(call.arguments.clone(), cwd) => result,
+                        } {
+                            Ok(output) => output.content,
+                            Err(error) => error.to_string(),
+                        }
+                    }
                 };
                 messages.push(Message::tool(call.id, result));
             }
@@ -1447,6 +1485,58 @@ impl Engine {
             .map(|rule| rule.effect)
     }
 
+    async fn authorize_execute(
+        &self,
+        session_id: &str,
+        tool_id: &str,
+        risk: Risk,
+        resource: &str,
+        summary: String,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        let rule = self.permission_rule(risk, resource);
+        let preset = self.permission(session_id);
+        let default_auto = matches!(
+            (preset, risk),
+            (_, Risk::Read) | (PermissionPreset::Blaze, _) | (PermissionPreset::Forge, Risk::Write)
+        );
+        let ask = match rule {
+            Some(PermissionEffect::Allow) => false,
+            Some(PermissionEffect::Ask) => true,
+            _ => match self.permission_setting(risk, tool_id) {
+                Some(PermissionEffect::Deny) => {
+                    return Err("Denied by permission settings".to_string());
+                }
+                Some(PermissionEffect::Ask) => true,
+                _ => !default_auto,
+            },
+        };
+        if ask && !self.is_allowed(session_id, tool_id) {
+            let request = ApprovalRequest {
+                approval_id: uuid::Uuid::new_v4().to_string(),
+                session_id: session_id.to_string(),
+                tool: tool_id.to_string(),
+                risk: match risk {
+                    Risk::Read => "read",
+                    Risk::Write => "write",
+                    Risk::Execute => "execute",
+                }
+                .to_string(),
+                summary,
+                diff: None,
+            };
+            let approver = self.approver.clone();
+            let decision = tokio::select! {
+                decision = approver.approve(request) => decision,
+                _ = cancel.cancelled() => return Err("(cancelled)".to_string()),
+            };
+            if matches!(decision, ApprovalDecision::Deny) {
+                return Err("Denied by the user.".to_string());
+            }
+        }
+        Ok(())
+    }
+
     async fn call_tool(
         &mut self,
         call: &ToolCall,
@@ -1457,7 +1547,19 @@ impl Engine {
             if !self.config.config.subagents.enabled {
                 return Ok(Some((false, "subagents are disabled".to_string(), None)));
             }
-            let allow_actions = self.config.config.subagents.allow_action_tools;
+            let task_spec = task_tool_spec();
+            if !self.tool_allowed_by_agent(ctx.agent, &task_spec) {
+                return Ok(Some((
+                    false,
+                    "tool `task` is not allowed for this agent".to_string(),
+                    None,
+                )));
+            }
+            let parent_read_only = self
+                .agent_by_name(ctx.agent)
+                .is_some_and(|agent| agent.read_only);
+            let allow_actions =
+                self.config.config.subagents.allow_action_tools && !parent_read_only;
             if allow_actions && ctx.mode == Mode::Spark {
                 return Ok(Some((
                     false,
@@ -1507,6 +1609,8 @@ impl Engine {
                 tokens.push((key, token));
             }
             let this: &Engine = &*self;
+            let subagent_session = ctx.session_id.to_string();
+            let subagent_agent = ctx.agent.map(str::to_string);
             let futures: Vec<_> = tasks
                 .into_iter()
                 .enumerate()
@@ -1515,6 +1619,8 @@ impl Engine {
                     let call_id = call_id.clone();
                     let token = tokens[index].1.clone();
                     let subagent_cwd = cwd.clone();
+                    let subagent_session = subagent_session.clone();
+                    let subagent_agent = subagent_agent.clone();
                     let model_label = model
                         .clone()
                         .or_else(|| this.config.config.subagents.model.clone())
@@ -1529,7 +1635,15 @@ impl Engine {
                             detail: String::new(),
                         });
                         let result = this
-                            .run_subagent(prompt, model, allow_actions, &subagent_cwd, &token)
+                            .run_subagent(
+                                &subagent_session,
+                                subagent_agent.as_deref(),
+                                prompt,
+                                model,
+                                allow_actions,
+                                &subagent_cwd,
+                                &token,
+                            )
                             .await;
                         let status = if token.is_cancelled() {
                             "cancelled"
@@ -2056,8 +2170,16 @@ impl Engine {
                     parameters: spec.parameters,
                 })
                 .collect();
+            let task_spec = task_tool_spec();
+            let task_agent_blocked = self
+                .agent_by_name(active_agent_name.as_deref())
+                .is_some_and(|agent| {
+                    agent.read_only && self.config.config.subagents.allow_action_tools
+                });
             if self.config.config.subagents.enabled
                 && !(mode == Mode::Spark && self.config.config.subagents.allow_action_tools)
+                && !task_agent_blocked
+                && self.tool_allowed_by_agent(active_agent_name.as_deref(), &task_spec)
             {
                 tools.push(ToolSchema {
                     name: "task".to_string(),
@@ -2343,7 +2465,9 @@ impl Engine {
                             message: "goal stopped at token budget".into(),
                         });
                     } else {
-                        let (ok, detail) = self.run_goal_check(&goal.check_command, &session.cwd);
+                        let (ok, detail) = self
+                            .run_goal_check(&session_id, &goal.check_command, &session.cwd, cancel)
+                            .await;
                         let turns = goal.turns + 1;
                         if ok {
                             self.goals.remove(&session_id);
@@ -2492,6 +2616,15 @@ fn estimate_tokens(messages: &[Message]) -> u32 {
     messages.iter().map(message_tokens).sum()
 }
 
+fn task_tool_spec() -> apatracode_tools::ToolSpec {
+    apatracode_tools::ToolSpec {
+        id: "task",
+        description: "Run 1-8 parallel subagents",
+        parameters: serde_json::Value::Null,
+        risk: Risk::Read,
+    }
+}
+
 fn tool_resource(call: &ToolCall) -> String {
     if let Some(path) = call.arguments.get("path").and_then(|value| value.as_str()) {
         return path.to_string();
@@ -2508,10 +2641,18 @@ fn tool_resource(call: &ToolCall) -> String {
 
 fn rule_matches(resource: &str, pattern: &str) -> bool {
     if pattern.contains('*') || pattern.contains('?') {
-        glob_match(resource, pattern)
-    } else {
-        resource == pattern || (!pattern.is_empty() && resource.starts_with(pattern))
+        return glob_match(resource, pattern);
     }
+    if pattern.is_empty() {
+        return false;
+    }
+    if resource == pattern {
+        return true;
+    }
+    let Some(rest) = resource.strip_prefix(pattern) else {
+        return false;
+    };
+    pattern.ends_with('/') || rest.starts_with('/') || rest.starts_with(' ')
 }
 
 fn glob_match(text: &str, pattern: &str) -> bool {
@@ -2643,5 +2784,22 @@ fn tool_pattern_matches(spec: &apatracode_tools::ToolSpec, pattern: &str) -> boo
             "web_search" | "web_fetch" | "http_request" | "git_push" | "git_pull"
         ),
         glob => apatracode_skills::glob_match(spec.id, glob),
+    }
+}
+
+#[cfg(test)]
+mod rule_matches_tests {
+    use super::rule_matches;
+
+    #[test]
+    fn plain_rules_match_at_path_or_argument_boundaries() {
+        assert!(rule_matches("secrets/a.txt", "secrets"));
+        assert!(rule_matches("secrets/sub/a.txt", "secrets/"));
+        assert!(rule_matches("git status", "git"));
+        assert!(rule_matches("src/a.rs", "src/a.rs"));
+        assert!(!rule_matches("secrets-backup/a.txt", "secrets"));
+        assert!(!rule_matches("github status", "git"));
+        assert!(!rule_matches("anything", ""));
+        assert!(rule_matches("secrets/a.txt", "secrets/*"));
     }
 }

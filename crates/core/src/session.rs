@@ -170,10 +170,20 @@ impl SessionStore {
             )));
         }
         fs::create_dir_all(&self.dir)?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.path(session_id))?;
+        let path = self.path(session_id);
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        if fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
+            use std::io::{Read, Seek, SeekFrom};
+            if let Ok(mut reader) = OpenOptions::new().read(true).open(&path) {
+                let mut last = [0u8; 1];
+                if reader.seek(SeekFrom::End(-1)).is_ok()
+                    && reader.read_exact(&mut last).is_ok()
+                    && last[0] != b'\n'
+                {
+                    file.write_all(b"\n")?;
+                }
+            }
+        }
         let line =
             serde_json::to_string(&record).map_err(|e| StoreError::Corrupt(e.to_string()))?;
         writeln!(file, "{line}")?;

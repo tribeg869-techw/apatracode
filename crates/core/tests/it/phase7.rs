@@ -645,3 +645,189 @@ async fn workspace_plugin_mcp_servers_require_workspace_approval() {
         "{evil:?}"
     );
 }
+
+#[tokio::test]
+async fn subagent_action_tools_respect_approval_and_read_only_parent() {
+    use apatracode_config::{AgentConfig, PermissionPreset, ToolFilter};
+    use apatracode_protocol::ApprovalDecision;
+
+    let cwd = temp_dir("subagent-gate-cwd");
+    let provider = Scripted::new(vec![
+        tool_reply("t1", "task", serde_json::json!({"prompt": "write"})),
+        tool_reply(
+            "w1",
+            "write_file",
+            serde_json::json!({"path": "denied.txt", "content": "no"}),
+        ),
+        text_reply("sub done"),
+        text_reply("done"),
+    ]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::Deny]);
+    let (engine, _store) =
+        make_engine_approver(provider.clone(), "subagent-deny", approver.clone());
+    let mut engine = engine;
+    engine.config_state_mut().config.permission = PermissionPreset::Guard;
+    engine
+        .config_state_mut()
+        .config
+        .subagents
+        .allow_action_tools = true;
+    let session_id = engine.new_session(&cwd).unwrap();
+    run_turn_text(&mut engine, &session_id, "go").await;
+    assert!(!cwd.join("denied.txt").exists());
+    assert!(
+        approver
+            .requests()
+            .iter()
+            .any(|request| request.tool == "write_file"),
+        "{:?}",
+        approver.requests()
+    );
+
+    let provider = Scripted::new(vec![
+        tool_reply("t1", "task", serde_json::json!({"prompt": "write"})),
+        tool_reply(
+            "w1",
+            "write_file",
+            serde_json::json!({"path": "allowed.txt", "content": "yes"}),
+        ),
+        text_reply("sub done"),
+        text_reply("done"),
+    ]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::AllowOnce]);
+    let (engine, _store) = make_engine_approver(provider, "subagent-allow", approver.clone());
+    let mut engine = engine;
+    engine.config_state_mut().config.permission = PermissionPreset::Guard;
+    engine
+        .config_state_mut()
+        .config
+        .subagents
+        .allow_action_tools = true;
+    let session_id = engine.new_session(&cwd).unwrap();
+    run_turn_text(&mut engine, &session_id, "go").await;
+    assert!(cwd.join("allowed.txt").exists());
+
+    // A read-only parent agent cannot start action subagents even when enabled in config.
+    let provider = Scripted::new(vec![
+        tool_reply("t1", "task", serde_json::json!({"prompt": "write"})),
+        tool_reply(
+            "w1",
+            "write_file",
+            serde_json::json!({"path": "readonly.txt", "content": "no"}),
+        ),
+        text_reply("sub done"),
+        text_reply("done"),
+    ]);
+    let approver = RecordingApprover::new(vec![]);
+    let (engine, _store) = make_engine_approver(provider, "subagent-readonly", approver);
+    let mut engine = engine;
+    engine.config_state_mut().config.permission = PermissionPreset::Guard;
+    engine
+        .config_state_mut()
+        .config
+        .subagents
+        .allow_action_tools = true;
+    engine.config_state_mut().config.agents.insert(
+        "reader".into(),
+        AgentConfig {
+            description: "Read only".into(),
+            instructions: String::new(),
+            tools: ToolFilter::default(),
+            model: None,
+            read_only: true,
+        },
+    );
+    let session_id = engine.new_session(&cwd).unwrap();
+    engine
+        .set_agent(&session_id, Some("reader".into()))
+        .unwrap();
+    run_turn_text(&mut engine, &session_id, "go").await;
+    assert!(!cwd.join("readonly.txt").exists());
+}
+
+#[tokio::test]
+async fn goal_check_runs_with_approval_under_guard() {
+    use apatracode_config::PermissionPreset;
+    use apatracode_protocol::ApprovalDecision;
+
+    let cwd = temp_dir("goal-approval-cwd");
+    let provider = Scripted::new(vec![text_reply("done")]);
+    let approver = RecordingApprover::new(vec![ApprovalDecision::Deny]);
+    let (engine, _store) = make_engine_approver(provider, "goal-approval", approver.clone());
+    let mut engine = engine;
+    engine.config_state_mut().config.permission = PermissionPreset::Guard;
+    let session_id = engine.new_session(&cwd).unwrap();
+    engine
+        .set_goal(
+            &session_id,
+            Some(("ship".into(), "echo x > check.txt".into(), 1, None)),
+        )
+        .unwrap();
+    let events = run_turn_text(&mut engine, &session_id, "go").await;
+    assert!(!cwd.join("check.txt").exists());
+    assert!(
+        approver
+            .requests()
+            .iter()
+            .any(|request| request.tool == "goal_check"),
+        "{:?}",
+        approver.requests()
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            TurnEvent::GoalStatus { message, .. } if message.contains("Denied")
+        )),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn session_append_inserts_missing_newline_before_next_record() {
+    use apatracode_core::{Record, SessionStore};
+    use apatracode_protocol::TurnEnd;
+    use apatracode_providers::Role;
+
+    let dir = temp_dir("session-newline");
+    let store = SessionStore::new(dir.join("sessions"));
+    let cwd = temp_dir("session-newline-cwd");
+    let session = store.create(&cwd).unwrap();
+    store
+        .append(
+            &session.id,
+            Record::Message {
+                role: Role::User,
+                content: "first".into(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+        )
+        .unwrap();
+    let path = store.dir().join(format!("{}.jsonl", session.id));
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.pop(); // drop the trailing newline
+    std::fs::write(&path, text).unwrap();
+    store
+        .append(
+            &session.id,
+            Record::Message {
+                role: Role::Assistant,
+                content: "second".into(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+        )
+        .unwrap();
+    store
+        .append(
+            &session.id,
+            Record::TurnEnd {
+                turn_id: "t1".into(),
+                reason: TurnEnd::Completed,
+            },
+        )
+        .unwrap();
+    let loaded = store.load(&session.id).unwrap();
+    assert_eq!(loaded.messages.len(), 2);
+    assert_eq!(loaded.messages[1].content, "second");
+}

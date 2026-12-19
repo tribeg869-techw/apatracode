@@ -180,10 +180,10 @@ impl App {
     }
 
     pub fn cycle_permission(&mut self) -> String {
-        let next = match self.permission.as_str() {
-            "guard" => "forge",
-            "forge" => "blaze",
-            _ => "guard",
+        let next = if self.permission == "guard" {
+            "forge"
+        } else {
+            "guard"
         };
         self.permission = next.to_string();
         next.to_string()
@@ -369,9 +369,9 @@ mod tests {
     fn permission_cycles_guard_forge_blaze() {
         let mut app = App::new();
         assert_eq!(app.permission, "forge");
-        assert_eq!(app.cycle_permission(), "blaze");
         assert_eq!(app.cycle_permission(), "guard");
         assert_eq!(app.cycle_permission(), "forge");
+        assert_eq!(app.cycle_permission(), "guard");
         app.set_permission("blaze");
         assert_eq!(app.permission, "blaze");
     }

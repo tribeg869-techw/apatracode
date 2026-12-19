@@ -819,8 +819,8 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
             };
             let tokens = match request.params.get("tokens") {
                 None | Some(Value::Null) => None,
-                Some(value) => match value.as_u64() {
-                    Some(tokens) if tokens > 0 => Some(tokens as u32),
+                Some(value) => match value.as_u64().and_then(|tokens| u32::try_from(tokens).ok()) {
+                    Some(tokens) if tokens > 0 => Some(tokens),
                     _ => {
                         return write_line(
                             writer,
@@ -1603,14 +1603,40 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                             )
                             .await;
                         };
-                        let max_turns = request.params["max_turns"]
+                        let max_turns = match request.params["max_turns"]
                             .as_u64()
                             .or_else(|| request.params["maxTurns"].as_u64())
-                            .unwrap_or(5) as u32;
-                        let budget = request.params["max_budget_tokens"]
+                            .unwrap_or(5)
+                        {
+                            value if value <= u32::MAX as u64 => value as u32,
+                            _ => {
+                                return write_line(
+                                    writer,
+                                    &Response::error(Some(id), -32602, "`max_turns` is too large"),
+                                )
+                                .await;
+                            }
+                        };
+                        let budget = match request.params["max_budget_tokens"]
                             .as_u64()
                             .or_else(|| request.params["maxBudgetTokens"].as_u64())
-                            .map(|value| value as u32);
+                        {
+                            Some(value) => match u32::try_from(value) {
+                                Ok(budget) => Some(budget),
+                                Err(_) => {
+                                    return write_line(
+                                        writer,
+                                        &Response::error(
+                                            Some(id),
+                                            -32602,
+                                            "`max_budget_tokens` is too large",
+                                        ),
+                                    )
+                                    .await;
+                                }
+                            },
+                            None => None,
+                        };
                         Some((goal, check, max_turns, budget))
                     }
                 }
