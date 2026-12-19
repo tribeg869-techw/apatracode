@@ -24,8 +24,7 @@ pub enum MdBlock {
 pub fn inline(text: &str) -> String {
     let mut out = text.to_string();
     // Links first while brackets are intact.
-    loop {
-        let Some(start) = out.find('[') else { break };
+    while let Some(start) = out.find('[') {
         let Some(mid) = out[start..].find("](") else {
             break;
         };
