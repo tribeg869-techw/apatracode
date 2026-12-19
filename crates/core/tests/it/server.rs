@@ -2995,3 +2995,117 @@ async fn plugin_npm_install_rpc_fetches_from_a_registry_with_integrity() {
     let response = read_value(&mut r).await;
     assert_eq!(response["result"]["plugins"][0]["name"], "npmpkg");
 }
+
+#[tokio::test]
+async fn file_rewind_rpc_restores_the_previous_version() {
+    let dir = temp_dir("rpc-rewind");
+    let store = SessionStore::new(dir.join("sessions"));
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:m".into());
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    let cwd = temp_dir("rpc-rewind-cwd");
+    std::fs::write(cwd.join("a.txt"), "new content\n").unwrap();
+    let history = apatracode_tools::file_history::history_root(&dir);
+    apatracode_tools::file_history::record(
+        &history,
+        "a.txt",
+        Some(b"old content\n"),
+        Some(b"new content\n"),
+    )
+    .unwrap();
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "file/rewind", "params": {"cwd": cwd, "path": "a.txt"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["path"], "a.txt", "{response}");
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("a.txt")).unwrap(),
+        "old content\n"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 3, "method": "file/rewind", "params": {"cwd": cwd, "path": "missing.txt"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no recorded history"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "file/rewind", "params": {"cwd": cwd}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(!response["error"].is_null(), "{response}");
+}
+
+#[tokio::test]
+async fn backup_preview_settings_rpc_lists_files_and_rejects_wrong_password() {
+    let dir = temp_dir("rpc-preview-settings");
+    std::fs::write(dir.join("config.jsonc"), "{ }").unwrap();
+    let store = SessionStore::new(dir.join("sessions"));
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:m".into());
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+    send(
+        &mut w,
+        json!({"id": 2, "method": "backup/export_settings", "params": {"password": "secret1"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let archive = response["result"]["archive"].as_str().unwrap().to_string();
+    send(
+        &mut w,
+        json!({"id": 3, "method": "backup/preview_settings", "params": {
+            "archive": archive, "password": "secret1"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["files"][0], "config.jsonc", "{response}");
+    send(
+        &mut w,
+        json!({"id": 4, "method": "backup/preview_settings", "params": {
+            "archive": archive, "password": "wrongpw"
+        }}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("wrong password"),
+        "{response}"
+    );
+}

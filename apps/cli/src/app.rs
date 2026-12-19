@@ -45,7 +45,7 @@ pub enum CliCommand {
     Init { yes: bool },
     Autocompact(Option<String>),
     Cost,
-    Doctor,
+    Doctor { include_paths: bool },
     Goal { rest: String },
     Agent { rest: String },
     Rename { title: String },
@@ -224,8 +224,17 @@ impl App {
             })
         } else if text == "/cost" {
             CliCommand::Cost
-        } else if text == "/doctor" {
-            CliCommand::Doctor
+        } else if let Some(rest) = text.strip_prefix("/doctor")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            let arg = rest.trim();
+            if arg.is_empty() || arg == "paths" || arg == "--paths" {
+                CliCommand::Doctor {
+                    include_paths: !arg.is_empty(),
+                }
+            } else {
+                CliCommand::Usage("Use: /doctor [paths]".to_string())
+            }
         } else if let Some(rest) = text.strip_prefix("/goal")
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
@@ -454,7 +463,18 @@ mod command_tests {
         );
         assert_eq!(parse("/autocompact"), CliCommand::Autocompact(None));
         assert_eq!(parse("/cost"), CliCommand::Cost);
-        assert_eq!(parse("/doctor"), CliCommand::Doctor);
+        assert_eq!(
+            parse("/doctor"),
+            CliCommand::Doctor {
+                include_paths: false
+            }
+        );
+        assert_eq!(
+            parse("/doctor paths"),
+            CliCommand::Doctor {
+                include_paths: true
+            }
+        );
         assert_eq!(
             parse("/goal"),
             CliCommand::Goal {

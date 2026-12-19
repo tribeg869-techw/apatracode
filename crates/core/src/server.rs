@@ -469,6 +469,7 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::BACKUP_RESTORE
         | rpc::BACKUP_EXPORT_SETTINGS
         | rpc::BACKUP_RESTORE_SETTINGS
+        | rpc::BACKUP_PREVIEW_SETTINGS
         | rpc::PLUGINS_LIST
         | rpc::PLUGINS_INSTALL
         | rpc::PLUGINS_UPDATE
@@ -476,6 +477,7 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::PLUGINS_SET_ENABLED
         | rpc::PLUGINS_NPM_INSTALL
         | rpc::PLUGINS_RUN_COMMAND
+        | rpc::FILE_REWIND
         | rpc::PLUGINS_COMMANDS
         | rpc::AUTOMATION_LIST
         | rpc::AUTOMATION_ADD
@@ -2315,6 +2317,25 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 }
             }
         }
+        rpc::BACKUP_PREVIEW_SETTINGS => {
+            let archive = request.params["archive"].as_str().map(str::to_string);
+            let password = request.params["password"].as_str().map(str::to_string);
+            let (Some(archive), Some(password)) = (archive, password) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `archive` or `password`"),
+                )
+                .await;
+            };
+            match crate::backup::preview_settings(&archive, &password) {
+                Ok(files) => {
+                    write_line(writer, &Response::ok(id, json!({ "files": files }))).await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err)).await?;
+                }
+            }
+        }
         rpc::BACKUP_RESTORE_SETTINGS => {
             let archive = request.params["archive"].as_str().map(str::to_string);
             let password = request.params["password"].as_str().map(str::to_string);
@@ -2775,6 +2796,64 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                     write_line(
                         writer,
                         &Response::ok(id, json!({ "ok": ok, "output": output })),
+                    )
+                    .await?;
+                }
+                Err(err) => {
+                    write_line(writer, &Response::error(Some(id), -32000, err.to_string())).await?;
+                }
+            }
+        }
+        rpc::FILE_REWIND => {
+            let cwd = request.params["cwd"].as_str().map(str::to_string);
+            let path = request.params["path"].as_str().map(str::to_string);
+            let (Some(cwd), Some(path)) = (cwd, path) else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32602, "missing `cwd` or `path`"),
+                )
+                .await;
+            };
+            let data_dir = {
+                let guard = engine.lock().await;
+                guard.config_state().data_dir()
+            };
+            let Some(data_dir) = data_dir else {
+                return write_line(
+                    writer,
+                    &Response::error(Some(id), -32000, "no data directory configured"),
+                )
+                .await;
+            };
+            let root = apatracode_tools::file_history::history_root(&data_dir);
+            let entries = apatracode_tools::file_history::list(&root, Some(&path));
+            let Some(entry) = entries
+                .iter()
+                .rev()
+                .find(|entry| entry.before_blob.is_some())
+            else {
+                return write_line(
+                    writer,
+                    &Response::error(
+                        Some(id),
+                        -32000,
+                        format!("no recorded history for `{path}`"),
+                    ),
+                )
+                .await;
+            };
+            match apatracode_tools::file_history::restore(
+                &root,
+                Path::new(&cwd),
+                &entry.id,
+                "before",
+                None,
+                true,
+            ) {
+                Ok(message) => {
+                    write_line(
+                        writer,
+                        &Response::ok(id, json!({ "message": message, "path": path })),
                     )
                     .await?;
                 }

@@ -494,6 +494,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("tool calls", "panggilan tool"),
     ("Inline", "Sebaris"),
     ("Side-by-side", "Berdampingan"),
+    ("Save answer", "Simpan jawaban"),
+    ("Rewind", "Mundur"),
+    (
+        "Restore the version before the last recorded change",
+        "Pulihkan versi sebelum perubahan terakhir yang tercatat",
+    ),
+    (
+        "Report copied to clipboard",
+        "Laporan disalin ke papan klip",
+    ),
     ("Plugins", "Plugin"),
     ("Installed", "Terpasang"),
     ("Plugin source folder", "Folder sumber plugin"),
@@ -517,6 +527,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Settings backup", "Cadangan pengaturan"),
     ("Password", "Kata sandi"),
     ("Include secrets", "Sertakan rahasia"),
+    ("Preview settings", "Pratinjau pengaturan"),
+    ("Settings files", "File pengaturan"),
     ("Export settings", "Ekspor pengaturan"),
     (
         "Restore settings (skip existing)",

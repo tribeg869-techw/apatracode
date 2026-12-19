@@ -943,13 +943,23 @@ async fn tui_loop(
                                         }
                                     }
                                 }
-                                CliCommand::Doctor => {
+                                CliCommand::Doctor { include_paths } => {
                                     match engine
-                                        .request(rpc::DOCTOR_RUN, json!({"cwd": cwd}))
+                                        .request(
+                                            rpc::DOCTOR_RUN,
+                                            json!({"cwd": cwd, "include_paths": include_paths}),
+                                        )
                                         .await
                                     {
                                         Ok(result) => {
-                                            if let Some(checks) = result["checks"].as_array() {
+                                            if let Some(report) = result["report"].as_str() {
+                                                for line in report.lines() {
+                                                    app.transcript
+                                                        .push(Block::Notice(line.to_string()));
+                                                }
+                                            } else if let Some(checks) =
+                                                result["checks"].as_array()
+                                            {
                                                 for check in checks {
                                                     let name =
                                                         check["name"].as_str().unwrap_or("");

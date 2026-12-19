@@ -470,6 +470,13 @@ impl ChangesState {
         self.side_by_side = !self.side_by_side;
     }
 
+    pub fn remove(&mut self, path: &str) {
+        self.files.retain(|file| file.path != path);
+        if self.focused.as_deref() == Some(path) {
+            self.focused = None;
+        }
+    }
+
     pub fn totals(&self) -> (u32, u32) {
         self.files.iter().fold((0, 0), |(added, removed), file| {
             (added + file.added, removed + file.removed)
@@ -2205,6 +2212,7 @@ pub struct BackupState {
     pub chat_archive: String,
     pub chat_preview: Option<BackupPreview>,
     pub settings_archive: String,
+    pub settings_files: Option<Vec<String>>,
     pub password: String,
     pub include_secrets: bool,
     pub report: Option<String>,
@@ -2264,6 +2272,35 @@ impl BackupState {
         Some(json!({ "archive": archive, "cwd": cwd, "mode": mode }))
     }
 
+    pub fn preview_settings_params(&mut self) -> Option<Value> {
+        let archive = self.settings_archive.trim().to_string();
+        if archive.is_empty() {
+            self.error = Some("Paste a settings backup first".to_string());
+            return None;
+        }
+        let password = self.password.trim().to_string();
+        if password.chars().count() < 6 {
+            self.error = Some("password must be at least 6 characters".to_string());
+            return None;
+        }
+        Some(json!({ "archive": archive, "password": password }))
+    }
+
+    pub fn apply_settings_preview(&mut self, value: &Value) {
+        self.settings_files = Some(
+            value["files"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        );
+        self.error = None;
+    }
+
     pub fn apply_report(&mut self, value: &Value) {
         self.report = Some(format!(
             "added {} · renamed {} · skipped {}",
@@ -2272,6 +2309,7 @@ impl BackupState {
             value["skipped"].as_u64().unwrap_or(0)
         ));
         self.chat_preview = None;
+        self.settings_files = None;
         self.error = None;
     }
 
@@ -2287,6 +2325,7 @@ impl BackupState {
 
     pub fn apply_settings_export(&mut self, value: &Value) {
         self.settings_archive = value["archive"].as_str().unwrap_or_default().to_string();
+        self.settings_files = None;
         self.report = Some("Settings backup created".to_string());
         self.error = None;
     }
@@ -2385,6 +2424,43 @@ impl EditorState {
             file.draft = file.content.clone();
         }
         self.error = None;
+    }
+
+    /// Value persisted to `<data_dir>/editor-draft.json`; `None` when clean or closed.
+    pub fn draft_value(&self) -> Option<Value> {
+        let file = self.open.as_ref()?;
+        if file.draft == file.content {
+            return None;
+        }
+        Some(json!({
+            "path": file.path,
+            "content": file.content,
+            "draft": file.draft,
+            "base_sha256": file.base_sha256,
+            "exists": file.exists,
+        }))
+    }
+
+    /// Restores a saved draft from `draft_value`; returns false for malformed input.
+    pub fn restore_draft(&mut self, value: &Value) -> bool {
+        let Some(path) = value["path"]
+            .as_str()
+            .filter(|path| !path.trim().is_empty())
+        else {
+            return false;
+        };
+        let Some(draft) = value["draft"].as_str() else {
+            return false;
+        };
+        self.open = Some(EditorFile {
+            path: path.to_string(),
+            content: value["content"].as_str().unwrap_or_default().to_string(),
+            draft: draft.to_string(),
+            base_sha256: value["base_sha256"].as_str().map(str::to_string),
+            exists: value["exists"].as_bool().unwrap_or(false),
+        });
+        self.error = None;
+        true
     }
 }
 

@@ -534,3 +534,28 @@ async fn ask_user_is_advertised_to_the_model() {
     assert_eq!(tool.parameters["properties"]["options"]["maxItems"], 4);
     assert!(tool.parameters["properties"]["recommended"].is_object());
 }
+
+#[test]
+fn settings_backup_preview_lists_files_without_restoring() {
+    use apatracode_core::backup::{export_settings, preview_settings};
+
+    let dir = temp_dir("backup-preview");
+    fs::write(dir.join("config.jsonc"), "{ }").unwrap();
+    fs::write(dir.join("credentials.json"), "{\"keys\":{}}").unwrap();
+    let archive = export_settings(&dir, true, "secret1").unwrap();
+    let files = preview_settings(&archive, "secret1").unwrap();
+    assert_eq!(
+        files,
+        vec!["config.jsonc".to_string(), "credentials.json".to_string()]
+    );
+    let archive = export_settings(&dir, false, "secret1").unwrap();
+    assert_eq!(
+        preview_settings(&archive, "secret1").unwrap(),
+        vec!["config.jsonc".to_string()]
+    );
+    assert!(
+        preview_settings(&archive, "wrongpw")
+            .unwrap_err()
+            .contains("wrong password")
+    );
+}

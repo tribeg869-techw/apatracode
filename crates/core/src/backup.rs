@@ -407,13 +407,7 @@ pub fn export_settings(
     encrypt_backup(&payload, password)
 }
 
-/// Decrypts a settings archive and writes its files with the chosen conflict mode.
-pub fn restore_settings(
-    archive: &str,
-    data_dir: &Path,
-    password: &str,
-    mode: RestoreMode,
-) -> Result<RestoreReport, String> {
+fn decode_settings(archive: &str, password: &str) -> Result<Vec<BackupFile>, String> {
     let plain = decrypt_backup(archive, password)?;
     let value: Value =
         serde_json::from_str(&plain).map_err(|_| "corrupted settings backup".to_string())?;
@@ -430,6 +424,25 @@ pub fn restore_settings(
             ));
         }
     }
+    Ok(files)
+}
+
+/// Lists the files inside an encrypted settings archive without restoring anything.
+pub fn preview_settings(archive: &str, password: &str) -> Result<Vec<String>, String> {
+    Ok(decode_settings(archive, password)?
+        .into_iter()
+        .map(|file| file.name)
+        .collect())
+}
+
+/// Decrypts a settings archive and writes its files with the chosen conflict mode.
+pub fn restore_settings(
+    archive: &str,
+    data_dir: &Path,
+    password: &str,
+    mode: RestoreMode,
+) -> Result<RestoreReport, String> {
+    let files = decode_settings(archive, password)?;
     let mut report = RestoreReport::default();
     for file in &files {
         write_restored(

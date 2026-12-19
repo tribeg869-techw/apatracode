@@ -186,11 +186,13 @@ enum RespKind {
     SessionsSearch,
     FileRead,
     FileSaved,
+    FileRewind,
     BackupExport,
     BackupPreview,
     BackupRestore,
     BackupSettingsExport,
     BackupSettingsRestore,
+    BackupSettingsPreview,
     PluginList,
     PluginChanged,
     PluginCommands,
@@ -261,6 +263,27 @@ fn age_label(updated_at: u64) -> String {
         format!("{}h", secs / 3600)
     } else {
         format!("{}d", secs / 86400)
+    }
+}
+
+fn editor_draft_path(data_dir: &str) -> std::path::PathBuf {
+    Path::new(data_dir).join("editor-draft.json")
+}
+
+fn save_editor_draft(data_dir: &str, editor: &EditorState) {
+    let path = editor_draft_path(data_dir);
+    match editor.draft_value() {
+        Some(value) => {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(text) = serde_json::to_string_pretty(&value) {
+                let _ = std::fs::write(path, format!("{text}\n"));
+            }
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -521,6 +544,11 @@ impl ApatraApp {
                 app.engine_error = Some(err);
             }
         }
+        if let Ok(text) = std::fs::read_to_string(editor_draft_path(&app.data_dir))
+            && let Ok(value) = serde_json::from_str::<Value>(&text)
+        {
+            app.editor.restore_draft(&value);
+        }
         app
     }
 
@@ -774,7 +802,11 @@ impl ApatraApp {
                 }
                 "/doctor" => {
                     self.input.clear();
-                    self.request(RespKind::Doctor, rpc::DOCTOR_RUN, json!({"cwd": self.cwd}));
+                    self.request(
+                        RespKind::Doctor,
+                        rpc::DOCTOR_RUN,
+                        json!({"cwd": self.cwd, "include_paths": rest == "paths"}),
+                    );
                     return;
                 }
                 "/init" => {
@@ -1216,6 +1248,10 @@ impl ApatraApp {
                                 ));
                             }
                         }
+                        if let Some(report) = value["report"].as_str() {
+                            self.ctx.copy_text(report.to_string());
+                            self.notice(tr("Report copied to clipboard"));
+                        }
                     }
                     (RespKind::WorkspaceInit, Ok(value)) => {
                         let text = if value["created"].as_bool() == Some(true) {
@@ -1337,9 +1373,20 @@ impl ApatraApp {
                         self.side_tab = RightTab::Editor;
                         self.right_open = true;
                     }
-                    (RespKind::FileSaved, Ok(value)) => self.editor.apply_save(&value),
+                    (RespKind::FileSaved, Ok(value)) => {
+                        self.editor.apply_save(&value);
+                        save_editor_draft(&self.data_dir, &self.editor);
+                    }
                     (RespKind::FileRead, Err(err)) | (RespKind::FileSaved, Err(err)) => {
                         self.editor.set_error(err);
+                    }
+                    (RespKind::FileRewind, Ok(value)) => {
+                        let path = value["path"].as_str().unwrap_or_default().to_string();
+                        self.changes.remove(&path);
+                        self.notice(format!("{}: {path}", tr("Restored")));
+                    }
+                    (RespKind::FileRewind, Err(err)) => {
+                        self.notice(format!("{}: {err}", tr("error")));
                     }
                     (RespKind::BackupExport, Ok(value)) => self.backup.apply_export(&value),
                     (RespKind::BackupPreview, Ok(value)) => self.backup.apply_preview(&value),
@@ -1353,17 +1400,16 @@ impl ApatraApp {
                     (RespKind::BackupSettingsRestore, Ok(value)) => {
                         self.backup.apply_report(&value);
                         self.request(RespKind::Config, rpc::CONFIG_GET, json!({}));
-                        self.request(
-                            RespKind::PluginCommands,
-                            rpc::PLUGINS_COMMANDS,
-                            json!({"cwd": self.cwd}),
-                        );
+                    }
+                    (RespKind::BackupSettingsPreview, Ok(value)) => {
+                        self.backup.apply_settings_preview(&value);
                     }
                     (RespKind::BackupExport, Err(err))
                     | (RespKind::BackupPreview, Err(err))
                     | (RespKind::BackupRestore, Err(err))
                     | (RespKind::BackupSettingsExport, Err(err))
-                    | (RespKind::BackupSettingsRestore, Err(err)) => {
+                    | (RespKind::BackupSettingsRestore, Err(err))
+                    | (RespKind::BackupSettingsPreview, Err(err)) => {
                         self.backup.set_error(err);
                     }
                     (RespKind::MemoryList, Err(err))
@@ -1989,6 +2035,20 @@ impl ApatraApp {
                                         self.changes.toggle(&file.path);
                                     }
                                     ui.label(theme::mono(file.path.clone(), 12.5, text_primary()));
+                                    if ui
+                                        .small_button(tr("Rewind"))
+                                        .on_hover_text(tr(
+                                            "Restore the version before the last recorded change",
+                                        ))
+                                        .clicked()
+                                    {
+                                        let path = file.path.clone();
+                                        self.request(
+                                            RespKind::FileRewind,
+                                            rpc::FILE_REWIND,
+                                            json!({"cwd": self.cwd, "path": path}),
+                                        );
+                                    }
                                     ui.with_layout(
                                         Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -2241,6 +2301,7 @@ impl ApatraApp {
             }
             if ui.button(tr("Revert")).clicked() {
                 self.editor.revert();
+                save_editor_draft(&self.data_dir, &self.editor);
             }
         });
         if let Some(err) = &self.editor.error {
@@ -2253,10 +2314,12 @@ impl ApatraApp {
                 .desired_rows(24)
                 .desired_width(f32::INFINITY),
         );
-        if response.changed()
-            && let Some(open) = self.editor.open.as_mut()
-        {
+        let changed = response.changed();
+        if changed && let Some(open) = self.editor.open.as_mut() {
             open.draft = draft;
+        }
+        if changed {
+            save_editor_draft(&self.data_dir, &self.editor);
         }
         ui.label(theme::text(
             tr("Save checks the file's SHA-256 and refuses stale overwrites."),
@@ -2648,6 +2711,13 @@ impl ApatraApp {
                                         ui.horizontal(|ui| {
                                             if ui.small_button(tr("Copy")).clicked() {
                                                 ui.ctx().copy_text(text.clone());
+                                            }
+                                            if ui.small_button(tr("Save answer")).clicked()
+                                                && let Some(path) = rfd::FileDialog::new()
+                                                    .set_file_name("answer.md")
+                                                    .save_file()
+                                            {
+                                                let _ = std::fs::write(path, text.as_bytes());
                                             }
                                         });
                                         if !self.changes.files.is_empty() {
@@ -4369,6 +4439,15 @@ impl ApatraApp {
                                     params,
                                 );
                             }
+                            if ui.button(tr("Preview settings")).clicked()
+                                && let Some(params) = self.backup.preview_settings_params()
+                            {
+                                self.request(
+                                    RespKind::BackupSettingsPreview,
+                                    rpc::BACKUP_PREVIEW_SETTINGS,
+                                    params,
+                                );
+                            }
                             if ui.button(tr("Restore settings (skip existing)")).clicked()
                                 && let Some(params) = self.backup.restore_settings_params("skip")
                             {
@@ -4385,6 +4464,13 @@ impl ApatraApp {
                                 .desired_rows(3)
                                 .desired_width(380.0),
                         );
+                        if let Some(files) = &self.backup.settings_files {
+                            ui.label(theme::text(
+                                format!("{}: {}", tr("Settings files"), files.join(", ")),
+                                11.0,
+                                text_secondary(),
+                            ));
+                        }
                         if let Some(report) = &self.backup.report {
                             ui.label(theme::text(report.clone(), 11.5, success()));
                         }

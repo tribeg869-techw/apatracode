@@ -1644,3 +1644,68 @@ fn plugins_state_expands_prompt_commands() {
     plugins.apply_commands(&json!({"commands": []}));
     assert!(plugins.commands.is_empty());
 }
+
+#[test]
+fn editor_draft_persists_only_dirty_drafts_and_restores() {
+    let mut editor = EditorState::default();
+    assert!(editor.draft_value().is_none());
+    editor.open_file(
+        "src/a.rs",
+        &json!({"exists": true, "path": "src/a.rs", "content": "old", "sha256": "a".repeat(64)}),
+    );
+    assert!(editor.draft_value().is_none());
+    editor.open.as_mut().unwrap().draft = "draft text".into();
+    let value = editor.draft_value().expect("dirty draft value");
+    assert_eq!(value["path"], "src/a.rs");
+    assert_eq!(value["content"], "old");
+    assert_eq!(value["draft"], "draft text");
+    assert_eq!(value["base_sha256"], "a".repeat(64));
+
+    let mut restored = EditorState::default();
+    assert!(restored.restore_draft(&value));
+    assert!(restored.dirty());
+    assert_eq!(restored.open.as_ref().unwrap().draft, "draft text");
+    assert_eq!(restored.save_params("/w").unwrap()["path"], "src/a.rs");
+    assert!(!restored.restore_draft(&json!({"path": "", "draft": "x"})));
+    assert!(!restored.restore_draft(&json!({"path": "a.rs"})));
+}
+
+#[test]
+fn changes_state_remove_clears_file_and_focus() {
+    let mut changes = ChangesState::default();
+    changes.apply_event(&TurnEvent::FileChanged {
+        path: "a.rs".into(),
+        diff: "+x".into(),
+        added: 1,
+        removed: 0,
+    });
+    changes.focus("a.rs".into());
+    changes.remove("a.rs");
+    assert!(changes.files.is_empty());
+    assert!(changes.focused.is_none());
+    changes.remove("missing.rs");
+}
+
+#[test]
+fn backup_state_previews_settings_files_before_restore() {
+    let mut backup = BackupState::default();
+    assert!(backup.preview_settings_params().is_none());
+    backup.settings_archive = "encrypted".into();
+    backup.password = "secret1".into();
+    let params = backup.preview_settings_params().unwrap();
+    assert_eq!(params["archive"], "encrypted");
+    assert_eq!(params["password"], "secret1");
+    backup.apply_settings_preview(&json!({"files": ["config.jsonc", "credentials.json"]}));
+    assert_eq!(
+        backup.settings_files,
+        Some(vec![
+            "config.jsonc".to_string(),
+            "credentials.json".to_string()
+        ])
+    );
+    backup.apply_report(&json!({"added": 1, "renamed": 0, "skipped": 0}));
+    assert!(backup.settings_files.is_none());
+    backup.password = "abc".into();
+    backup.settings_archive = "encrypted".into();
+    assert!(backup.preview_settings_params().is_none());
+}

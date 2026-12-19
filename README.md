@@ -128,8 +128,8 @@ Three columns, all animated:
   logo, New task (`Ctrl+N`), search (`Ctrl+K`), project filter, then sessions grouped into
   **Active** (selected) and **Finished**. Clicking a session resumes it.
 - **Centre**: welcome logo with a breathing glow, or the timeline (user bubbles right, assistant
-  cards whose text renders Markdown headings, lists, code blocks, tables and links, plus step
-  count/elapsed time and a `N changed files` link; collapsible tool cards with duration that
+  cards whose text renders Markdown headings, lists, code blocks, tables and links, plus Copy,
+  Save answer, step count/elapsed time and a `N changed files` link; collapsible tool cards with duration that
   show Input/Output tabs when expanded, and notices). Below it
   the composer: rounded card with placeholder `Ask for follow-up changes…`, paperclip attach
   (native file picker; files are sent as `<file>` context blocks), send `↑` / stop `■`, and a
@@ -138,10 +138,11 @@ Three columns, all animated:
   the cwd) and a git branch chip when inside a repo. Enter sends, Shift+Enter newlines,
   Esc stops.
 - **Right side panel** (edge handle in the middle of the right edge, `Ctrl+Shift+B`, resizable
-  280–560 px), six tabs (also `Ctrl+1`…`Ctrl+6`): **Changes** (per-file diffs with `+a -r` and an Inline/Side-by-side toggle), **Terminal** (run_command
+  280–560 px), six tabs (also `Ctrl+1`…`Ctrl+6`): **Changes** (per-file diffs with `+a -r`, an Inline/Side-by-side toggle and **Rewind** to restore the version before the last recorded change), **Terminal** (run_command
   history, exit code or timeout status, output), **Files** (`list_files` as a collapsible folder
   tree; click a file to read it and **Edit** to open it in the **Editor** tab: code editor with a
-  dirty marker, **Save** through `file/write` with SHA-256 stale-save refusal and **Revert**),
+  dirty marker, **Save** through `file/write` with SHA-256 stale-save refusal, **Revert**; dirty
+  drafts persist in `<data_dir>/editor-draft.json` across restarts),
   **Context** (session, cwd, model, mode, estimated context and a
   `Compact now` button), **Find** (`grep` hits grouped by file; click a hit to read around it).
 - Approval requests replace the composer with a pulsing diff card: `y`/`a`/`n` or the buttons.
@@ -331,7 +332,9 @@ before creating `AGENTS.md`.
 (including the 0600 file mode on unix), the default model, enabled providers and their endpoint
 schemes, tools, MCP connection count, workspace/skills, data-directory writability and compactor
 settings. The response carries the check rows plus a plain-text `report` with configured secrets
-redacted; paths only appear when the caller passes `include_paths: true`.
+redacted; paths only appear when the caller passes `include_paths: true`. CLI `/doctor` prints
+that report (`/doctor paths` includes paths); desktop `/doctor` shows the checks and copies the
+report to the clipboard.
 
 On the desktop, Settings → Skills supports search, enabled/source filters, enable/disable
 toggles, multi-select batch enable/disable/delete, preview, raw Markdown editing (editing a
@@ -433,11 +436,12 @@ Chat backups (`backup/export`, `backup/preview`, `backup/restore`) bundle sessio
 and workspace memory files (`.apatracode/memory.md` and `memory/*.md`) as a JSON archive with no
 API keys. Restore validates archive version and file names, and takes `mode`: `skip` keeps
 existing files, `keep_both` writes new copies with a `-restored` suffix. Settings backups
-(`backup/export_settings`, `backup/restore_settings`) encrypt `config.jsonc` (plus credentials
-and MCP trust when Include secrets is on) with AES-256-GCM using a PBKDF2-SHA256 password key
-(minimum 6 characters); wrong passwords fail clearly, restored credentials keep mode 0600 and
-the engine reloads config after a restore. Desktop Settings → **Backup** has the export,
-preview, paste and restore controls for both.
+(`backup/export_settings`, `backup/restore_settings`, `backup/preview_settings`) encrypt
+`config.jsonc` (plus credentials and MCP trust when Include secrets is on) with AES-256-GCM
+using a PBKDF2-SHA256 password key (minimum 6 characters); wrong passwords fail clearly,
+restored credentials keep mode 0600 and the engine reloads config after a restore. Desktop
+Settings → **Backup** has the export, preview (chat counts and settings file list), paste and
+restore controls for both.
 
 ## Plugins
 
@@ -505,7 +509,11 @@ redacted request header capture), memory panel, queue edit/reorder/send now, per
 picker, automations panel, goal status bar, `oauth.redirectPort`, session
 rename/pin/archive/content search and Markdown rendering with collapsible tool cards (TUI uses
 the shared Markdown fallback rendering) and searchable Settings (keyword match over tabs) the file editor (SHA-256 stale-safe save), encrypted backup/restore, roll-up grouping of consecutive tool calls (desktop), side-by-side diff toggle, attachment chips with size/dedupe a localized CLI help text, plugin bundles (skills/instructions/MCP), plugin manager (folder/archive/URL/npm package), policy-gated hooks and `!cmd` commands, the LSP tool and the `codegraph` symbol index, plus remote npm registry install with integrity
-checks are in. M6 packaging/publishing is parked pending user decision. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
+checks are in. Phase 7 follow-up gaps closed: Save answer, persisted editor drafts, Changes Rewind,
+settings backup preview and /doctor report output. Known remaining differences: no thinking-card
+collapse (no reasoning stream in the protocol), provider/engine error prose stays English, and
+optional items (history blobs uncompressed, MCP auto-reconnect backoff, PDF text extraction,
+automation unmeteredOnly). M6 packaging/publishing is parked pending user decision. Phase 8 (plugins/LSP) follows; M6 packaging/publishing comes after.
 
 ## License
 
