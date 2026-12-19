@@ -2415,13 +2415,15 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
             }
         }
         rpc::PLUGINS_INSTALL => {
-            let Some(source) = request.params["source"].as_str().map(str::to_string) else {
+            let source = request.params["source"].as_str().map(str::to_string);
+            let url = request.params["url"].as_str().map(str::to_string);
+            if source.is_none() && url.is_none() {
                 return write_line(
                     writer,
-                    &Response::error(Some(id), -32602, "missing `source`"),
+                    &Response::error(Some(id), -32602, "missing `source` or `url`"),
                 )
                 .await;
-            };
+            }
             let data_dir = {
                 let guard = engine.lock().await;
                 guard.config_state().data_dir()
@@ -2433,7 +2435,60 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 )
                 .await;
             };
-            match apatracode_config::plugins::install_folder(&data_dir, Path::new(&source)) {
+            let result: Result<apatracode_config::plugins::PluginBundle, String> = if let Some(
+                url,
+            ) = url
+            {
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    Err("`url` must start with http:// or https://".to_string())
+                } else {
+                    match reqwest::Client::builder()
+                        .timeout(std::time::Duration::from_secs(30))
+                        .redirect(reqwest::redirect::Policy::limited(5))
+                        .build()
+                    {
+                        Ok(client) => match client.get(&url).send().await {
+                            Ok(response) => {
+                                if !response.status().is_success() {
+                                    Err(format!("download failed: HTTP {}", response.status()))
+                                } else if response
+                                    .content_length()
+                                    .is_some_and(|length| length > 20 * 1024 * 1024)
+                                {
+                                    Err("archive is too large (over 20 MB)".to_string())
+                                } else {
+                                    match response.bytes().await {
+                                        Ok(bytes) => {
+                                            if bytes.len() > 20 * 1024 * 1024 {
+                                                Err("archive is too large (over 20 MB)".to_string())
+                                            } else {
+                                                apatracode_config::plugins::install_archive_bytes(
+                                                    &data_dir, &bytes,
+                                                )
+                                            }
+                                        }
+                                        Err(error) => Err(format!("download failed: {error}")),
+                                    }
+                                }
+                            }
+                            Err(error) => Err(format!("download failed: {error}")),
+                        },
+                        Err(error) => Err(format!("cannot build HTTP client: {error}")),
+                    }
+                }
+            } else if let Some(source) = source {
+                let path = Path::new(&source);
+                if path.is_dir() {
+                    apatracode_config::plugins::install_folder(&data_dir, path)
+                } else if path.is_file() {
+                    apatracode_config::plugins::install_archive(&data_dir, path)
+                } else {
+                    Err(format!("plugin source `{source}` was not found"))
+                }
+            } else {
+                Err("missing `source` or `url`".to_string())
+            };
+            match result {
                 Ok(bundle) => {
                     if let Ok(loaded) = crate::config_state::ConfigState::load(&data_dir) {
                         *engine.lock().await.config_state_mut() = loaded;

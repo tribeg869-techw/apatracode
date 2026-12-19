@@ -1586,6 +1586,11 @@ fn plugins_state_lists_and_builds_manager_params() {
         plugins.install_params().unwrap(),
         json!({"source": "/src/other"})
     );
+    plugins.install_source = "https://example.test/plugin.zip".into();
+    assert_eq!(
+        plugins.install_params().unwrap(),
+        json!({"url": "https://example.test/plugin.zip"})
+    );
 
     let toggle = plugins.toggle_params("demo", false);
     assert_eq!(toggle, json!({"name": "demo", "enabled": false}));

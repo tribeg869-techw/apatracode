@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -370,6 +371,42 @@ pub fn update_plugin(data_dir: &Path, name: &str) -> Result<PluginBundle, String
             "plugin `{name}` has no recorded source folder; install it again"
         ));
     };
+    if let Some(archive_path) = source.strip_prefix("archive:") {
+        let archive_path = Path::new(archive_path);
+        if !archive_path.is_file() {
+            return Err(format!(
+                "plugin `{name}` archive `{}` is missing",
+                archive_path.display()
+            ));
+        }
+        let bytes = fs::read(archive_path).map_err(|error| {
+            format!("cannot read archive `{}`: {error}", archive_path.display())
+        })?;
+        let temp = temp_import_dir(data_dir)?;
+        let result = (|| {
+            extract_archive_bytes(&bytes, &temp)?;
+            let root = find_plugin_root(&temp)?;
+            let manifest =
+                load_manifest(&root, PluginScope::Global).map_err(|error| error.to_string())?;
+            if manifest.name != name {
+                return Err(format!(
+                    "archive manifest name `{}` does not match installed plugin `{name}`",
+                    manifest.name
+                ));
+            }
+            let dest = plugins_dir(data_dir).join(name);
+            if dest.exists() {
+                fs::remove_dir_all(&dest).map_err(|error| error.to_string())?;
+            }
+            if let Err(error) = copy_bundle(&root, &dest) {
+                let _ = fs::remove_dir_all(&dest);
+                return Err(error);
+            }
+            load_manifest(&dest, PluginScope::Global).map_err(|error| error.to_string())
+        })();
+        let _ = fs::remove_dir_all(&temp);
+        return result;
+    }
     let source = Path::new(source);
     if !source.is_dir() {
         return Err(format!(
@@ -439,4 +476,306 @@ pub fn set_installed_enabled(
 /// Registry view for `plugins/list`.
 pub fn installed_plugins(data_dir: &Path) -> Vec<InstalledPlugin> {
     read_registry(data_dir).installed
+}
+
+// ---------- Archives (zip, tar, tar.gz) ----------
+
+const MAX_ARCHIVE_BYTES: usize = 20 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES: usize = 30 * 1024 * 1024;
+
+fn temp_import_dir(data_dir: &Path) -> Result<PathBuf, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = data_dir.join(format!(".plugin-import-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    Ok(dir)
+}
+
+fn safe_archive_path(name: &str) -> Result<PathBuf, String> {
+    let cleaned = name.replace('\\', "/");
+    let mut path = PathBuf::new();
+    for part in cleaned.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains(':') {
+            return Err(format!("unsafe path `{name}` in archive"));
+        }
+        path.push(part);
+    }
+    if path.as_os_str().is_empty() {
+        return Err(format!("empty path `{name}` in archive"));
+    }
+    Ok(path)
+}
+
+fn read_le16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let slice = bytes.get(offset..offset + 2)?;
+    Some(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn read_le32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn extract_zip(bytes: &[u8], target: &Path) -> Result<(), String> {
+    const EOCD: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    let start = bytes.len().saturating_sub(22 + 65_535);
+    let mut eocd = None;
+    if bytes.len() >= 22 {
+        for pos in (start..=bytes.len() - 22).rev() {
+            if bytes[pos..].starts_with(&EOCD) {
+                eocd = Some(pos);
+                break;
+            }
+        }
+    }
+    let eocd = eocd.ok_or_else(|| "invalid zip archive: end record not found".to_string())?;
+    let entries = read_le16(bytes, eocd + 10).ok_or("invalid zip archive")? as usize;
+    let mut offset = read_le32(bytes, eocd + 16).ok_or("invalid zip archive")? as usize;
+    let mut total = 0usize;
+    for _ in 0..entries {
+        if read_le32(bytes, offset) != Some(0x0201_4b50) {
+            return Err("invalid zip archive: bad central directory entry".into());
+        }
+        let flags = read_le16(bytes, offset + 8).ok_or("invalid zip archive")?;
+        if flags & 1 != 0 {
+            return Err("encrypted zip entries are not supported".into());
+        }
+        let method = read_le16(bytes, offset + 10).ok_or("invalid zip archive")?;
+        let compressed_size = read_le32(bytes, offset + 20).ok_or("invalid zip archive")? as usize;
+        let name_len = read_le16(bytes, offset + 28).ok_or("invalid zip archive")? as usize;
+        let extra_len = read_le16(bytes, offset + 30).ok_or("invalid zip archive")? as usize;
+        let comment_len = read_le16(bytes, offset + 32).ok_or("invalid zip archive")? as usize;
+        let local_offset = read_le32(bytes, offset + 42).ok_or("invalid zip archive")? as usize;
+        let name_bytes = bytes
+            .get(offset + 46..offset + 46 + name_len)
+            .ok_or("invalid zip archive")?;
+        let name = String::from_utf8_lossy(name_bytes).to_string();
+        offset += 46 + name_len + extra_len + comment_len;
+        if name.ends_with('/') || name.starts_with("__MACOSX/") {
+            continue;
+        }
+        if read_le32(bytes, local_offset) != Some(0x0403_4b50) {
+            return Err("invalid zip archive: bad local header".into());
+        }
+        let local_name = read_le16(bytes, local_offset + 26).ok_or("invalid zip archive")? as usize;
+        let local_extra =
+            read_le16(bytes, local_offset + 28).ok_or("invalid zip archive")? as usize;
+        let data_start = local_offset + 30 + local_name + local_extra;
+        let compressed = bytes
+            .get(data_start..data_start + compressed_size)
+            .ok_or("invalid zip archive: truncated entry")?;
+        let data: Vec<u8> = match method {
+            0 => compressed.to_vec(),
+            8 => {
+                let mut out = Vec::new();
+                flate2::read::DeflateDecoder::new(compressed)
+                    .take(MAX_EXTRACTED_BYTES as u64 + 1)
+                    .read_to_end(&mut out)
+                    .map_err(|error| format!("invalid deflate data in `{name}`: {error}"))?;
+                out
+            }
+            other => return Err(format!("unsupported zip compression method {other}")),
+        };
+        if data.len() > MAX_EXTRACTED_BYTES {
+            return Err("archive expands beyond the 30 MB limit".into());
+        }
+        total += data.len();
+        if total > MAX_EXTRACTED_BYTES {
+            return Err("archive expands beyond the 30 MB limit".into());
+        }
+        let relative = safe_archive_path(&name)?;
+        let dest = target.join(relative);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        fs::write(&dest, data).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn tar_cstr(bytes: &[u8]) -> String {
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).trim().to_string()
+}
+
+fn extract_tar(bytes: &[u8], target: &Path) -> Result<(), String> {
+    let mut offset = 0usize;
+    let mut total = 0usize;
+    let mut saw_entry = false;
+    while offset + 512 <= bytes.len() {
+        let header = &bytes[offset..offset + 512];
+        if header.iter().all(|byte| *byte == 0) {
+            break;
+        }
+        saw_entry = true;
+        let name = tar_cstr(&header[0..100]);
+        let prefix = tar_cstr(&header[345..500]);
+        let full = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let size_field = &header[124..136];
+        if size_field.first().is_some_and(|byte| byte & 0x80 != 0) {
+            return Err("unsupported base-256 tar size field".into());
+        }
+        let size_text = tar_cstr(size_field);
+        let size = usize::from_str_radix(size_text.trim(), 8)
+            .map_err(|_| format!("invalid tar size for `{full}`"))?;
+        let typeflag = header[156];
+        offset += 512;
+        let data_end = offset
+            .checked_add(size)
+            .ok_or("invalid tar archive: overflowing entry size")?;
+        if data_end > bytes.len() {
+            return Err("invalid tar archive: truncated entry".into());
+        }
+        let data = &bytes[offset..data_end];
+        match typeflag {
+            b'0' | 0 => {
+                if !full.ends_with('/') && !full.starts_with("__MACOSX/") {
+                    if size > MAX_EXTRACTED_BYTES {
+                        return Err("archive expands beyond the 30 MB limit".into());
+                    }
+                    total += size;
+                    if total > MAX_EXTRACTED_BYTES {
+                        return Err("archive expands beyond the 30 MB limit".into());
+                    }
+                    let relative = safe_archive_path(&full)?;
+                    let dest = target.join(relative);
+                    if let Some(parent) = dest.parent() {
+                        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                    }
+                    fs::write(&dest, data).map_err(|error| error.to_string())?;
+                }
+            }
+            b'5' => {
+                if !full.starts_with("__MACOSX/") {
+                    let relative = safe_archive_path(&full)?;
+                    fs::create_dir_all(target.join(relative)).map_err(|error| error.to_string())?;
+                }
+            }
+            b'1' | b'2' => {
+                return Err("refusing link entries in plugin archives".into());
+            }
+            b'x' | b'g' | b'L' | b'K' => {}
+            other => {
+                return Err(format!("unsupported tar entry type `{}`", other as char));
+            }
+        }
+        offset = data_end + ((512 - (size % 512)) % 512);
+    }
+    if !saw_entry {
+        return Err("empty or invalid tar archive".into());
+    }
+    Ok(())
+}
+
+fn extract_archive_bytes(bytes: &[u8], target: &Path) -> Result<(), String> {
+    if bytes.len() > MAX_ARCHIVE_BYTES {
+        return Err("archive is too large (over 20 MB)".into());
+    }
+    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+        return extract_zip(bytes, target);
+    }
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(bytes)
+            .take(MAX_EXTRACTED_BYTES as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|error| format!("invalid gzip archive: {error}"))?;
+        if out.len() > MAX_EXTRACTED_BYTES {
+            return Err("archive expands beyond the 30 MB limit".into());
+        }
+        return extract_tar(&out, target);
+    }
+    extract_tar(bytes, target).map_err(|error| format!("unsupported or invalid archive: {error}"))
+}
+
+fn find_plugin_root(dir: &Path) -> Result<PathBuf, String> {
+    if dir.join("plugin.json").is_file() {
+        return Ok(dir.to_path_buf());
+    }
+    let mut candidates: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|error| error.to_string())?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && path.join("plugin.json").is_file())
+        .collect();
+    candidates.sort();
+    match candidates.len() {
+        1 => Ok(candidates.remove(0)),
+        _ => Err("archive must contain a single plugin folder with plugin.json".into()),
+    }
+}
+
+fn install_extracted(
+    data_dir: &Path,
+    plugin_root: &Path,
+    source: Option<String>,
+) -> Result<PluginBundle, String> {
+    let manifest =
+        load_manifest(plugin_root, PluginScope::Global).map_err(|error| error.to_string())?;
+    let dest = plugins_dir(data_dir).join(&manifest.name);
+    if dest.exists() {
+        return Err(format!(
+            "plugin `{}` is already installed; use update or uninstall first",
+            manifest.name
+        ));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    if let Err(error) = copy_bundle(plugin_root, &dest) {
+        let _ = fs::remove_dir_all(&dest);
+        return Err(error);
+    }
+    let mut registry = read_registry(data_dir);
+    registry.installed.retain(|item| item.name != manifest.name);
+    registry.installed.push(InstalledPlugin {
+        name: manifest.name.clone(),
+        source,
+    });
+    registry.installed.sort_by(|a, b| a.name.cmp(&b.name));
+    write_registry(data_dir, &registry)?;
+    load_manifest(&dest, PluginScope::Global).map_err(|error| error.to_string())
+}
+
+/// Installs a plugin from a zip, tar or tar.gz archive file; updates can re-read the archive.
+pub fn install_archive(data_dir: &Path, archive_path: &Path) -> Result<PluginBundle, String> {
+    let bytes = fs::read(archive_path)
+        .map_err(|error| format!("cannot read archive `{}`: {error}", archive_path.display()))?;
+    let temp = temp_import_dir(data_dir)?;
+    let result = (|| {
+        extract_archive_bytes(&bytes, &temp)?;
+        let root = find_plugin_root(&temp)?;
+        let source = fs::canonicalize(archive_path).unwrap_or_else(|_| archive_path.to_path_buf());
+        install_extracted(
+            data_dir,
+            &root,
+            Some(format!("archive:{}", source.display())),
+        )
+    })();
+    let _ = fs::remove_dir_all(&temp);
+    result
+}
+
+/// Installs a plugin from archive bytes (for example a release download); no source is recorded.
+pub fn install_archive_bytes(data_dir: &Path, bytes: &[u8]) -> Result<PluginBundle, String> {
+    let temp = temp_import_dir(data_dir)?;
+    let result = (|| {
+        extract_archive_bytes(bytes, &temp)?;
+        let root = find_plugin_root(&temp)?;
+        install_extracted(data_dir, &root, None)
+    })();
+    let _ = fs::remove_dir_all(&temp);
+    result
 }

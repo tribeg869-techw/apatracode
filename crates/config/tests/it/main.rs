@@ -778,3 +778,163 @@ fn plugin_manager_installs_updates_toggles_and_uninstalls_folders() {
         assert!(!data.join("plugins/bad").exists());
     }
 }
+
+fn zip_stored(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn tar_entry(name: &str, data: &[u8], typeflag: u8) -> Vec<u8> {
+    let mut out = vec![0u8; 512];
+    let bytes = name.as_bytes();
+    let len = bytes.len().min(100);
+    out[..len].copy_from_slice(&bytes[..len]);
+    let size = format!("{:011o}", data.len());
+    out[124..135].copy_from_slice(size.as_bytes());
+    out[156] = typeflag;
+    out[257..263].copy_from_slice(b"ustar\0");
+    out.extend_from_slice(data);
+    let pad = (512 - (data.len() % 512)) % 512;
+    out.extend(std::iter::repeat_n(0u8, pad));
+    out
+}
+
+#[test]
+fn plugin_archives_install_zip_tar_and_targz_and_refuse_unsafe_entries() {
+    use apatracode_config::plugins::{
+        install_archive, install_archive_bytes, installed_plugins, update_plugin,
+    };
+
+    let data = temp_dir("plugin-archive-data");
+    let manifest_v1 = br#"{"name":"zipped","version":"1","skills":"skills"}"#;
+    let archive_dir = temp_dir("plugin-archive-files");
+    let archive_path = archive_dir.join("zipped.zip");
+    let zip_bytes = zip_stored(&[
+        ("repo-main/plugin.json", manifest_v1),
+        ("repo-main/skills/demo/SKILL.md", b"skill body"),
+    ]);
+    std::fs::write(&archive_path, &zip_bytes).unwrap();
+    let bundle = install_archive(&data, &archive_path).unwrap();
+    assert_eq!(bundle.name, "zipped");
+    assert_eq!(bundle.version.as_deref(), Some("1"));
+    assert!(data.join("plugins/zipped/skills/demo/SKILL.md").exists());
+    let source = installed_plugins(&data)[0].source.clone().unwrap();
+    assert!(source.starts_with("archive:"));
+
+    let manifest_v2 = br#"{"name":"zipped","version":"2","skills":"skills"}"#;
+    std::fs::write(
+        &archive_path,
+        zip_stored(&[
+            ("plugin.json", manifest_v2),
+            ("skills/demo/SKILL.md", b"updated body"),
+        ]),
+    )
+    .unwrap();
+    let updated = update_plugin(&data, "zipped").unwrap();
+    assert_eq!(updated.version.as_deref(), Some("2"));
+    assert!(
+        std::fs::read_to_string(data.join("plugins/zipped/skills/demo/SKILL.md"))
+            .unwrap()
+            .contains("updated")
+    );
+
+    let manifest = b"{\"name\":\"tarred\",\"version\":\"3\"}";
+    let mut tar = tar_entry("pkg-1.0/plugin.json", manifest, b'0');
+    tar.extend(tar_entry("pkg-1.0/notes.txt", b"hello", b'0'));
+    tar.extend(vec![0u8; 1024]);
+    let bundle = install_archive_bytes(&data, &tar).unwrap();
+    assert_eq!(bundle.name, "tarred");
+    assert!(data.join("plugins/tarred/notes.txt").exists());
+    assert!(
+        update_plugin(&data, "tarred")
+            .unwrap_err()
+            .contains("no recorded source folder")
+    );
+
+    let gz_manifest = b"{\"name\":\"gzipped\",\"version\":\"4\"}";
+    let mut gz_tar = tar_entry("gzipped/plugin.json", gz_manifest, b'0');
+    gz_tar.extend(vec![0u8; 1024]);
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, &gz_tar).unwrap();
+    let gz_bytes = encoder.finish().unwrap();
+    let bundle = install_archive_bytes(&data, &gz_bytes).unwrap();
+    assert_eq!(bundle.name, "gzipped");
+
+    let traversal = zip_stored(&[
+        ("plugin.json", b"{\"name\":\"evil\"}"),
+        ("../escape.txt", b"nope"),
+    ]);
+    assert!(
+        install_archive_bytes(&data, &traversal)
+            .unwrap_err()
+            .contains("unsafe path")
+    );
+    assert!(!data.join("plugins/evil").exists());
+
+    let mut symlink_tar = tar_entry("link/plugin.json", b"{\"name\":\"linker\"}", b'0');
+    symlink_tar.extend(tar_entry("link/passwd", b"", b'2'));
+    symlink_tar.extend(vec![0u8; 1024]);
+    assert!(
+        install_archive_bytes(&data, &symlink_tar)
+            .unwrap_err()
+            .contains("link entries")
+    );
+
+    assert!(
+        install_archive_bytes(&data, b"not an archive")
+            .unwrap_err()
+            .contains("invalid")
+    );
+    assert!(
+        install_archive(&data, &archive_path)
+            .unwrap_err()
+            .contains("already installed")
+    );
+}

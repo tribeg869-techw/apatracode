@@ -442,10 +442,12 @@ bundles with the same name, and plugin MCP servers never override servers alread
 Enabled bundles contribute their skills directories, instruction files and MCP servers when
 config loads; disabled bundles contribute nothing and path escapes/symlinks are rejected.
 Manager RPCs `plugins/list`, `plugins/install`, `plugins/update`, `plugins/uninstall` and
-`plugins/set_enabled` install local folders into `<data_dir>/plugins/<name>`, keep a source
-registry (`plugin-registry.json`) for updates, refuse symlinks and rewrite the manifest's
-`enabled` flag. Desktop Settings → **Plugins** lists bundles with enable, Update, Uninstall and
-a source-folder Install form.
+`plugins/set_enabled` install from a local folder, a zip/tar/tar.gz archive (single top-level
+folder or root `plugin.json`) or an http(s) archive URL into `<data_dir>/plugins/<name>`, keep a
+source registry (`plugin-registry.json`) for folder/archive updates, refuse symlinks/path
+escapes, cap archives at 20 MB (30 MB extracted) and rewrite the manifest's `enabled` flag.
+Desktop Settings → **Plugins** lists bundles with enable, Update, Uninstall and a source/URL
+Install field.
 
 ## Status
 

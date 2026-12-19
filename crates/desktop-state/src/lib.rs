@@ -2082,6 +2082,9 @@ impl PluginsState {
             self.error = Some("Plugin source folder is required".to_string());
             return None;
         }
+        if source.starts_with("http://") || source.starts_with("https://") {
+            return Some(json!({ "url": source }));
+        }
         Some(json!({ "source": source }))
     }
 

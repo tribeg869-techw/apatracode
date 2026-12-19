@@ -2612,3 +2612,102 @@ async fn plugin_rpcs_list_install_update_toggle_and_uninstall() {
     let response = read_value(&mut r).await;
     assert!(!response["error"].is_null(), "{response}");
 }
+
+fn plugin_tar(name: &str, version: &str) -> Vec<u8> {
+    let manifest = format!("{{\"name\":\"{name}\",\"version\":\"{version}\"}}");
+    let mut out = vec![0u8; 512];
+    out[..11].copy_from_slice(b"plugin.json");
+    let size = format!("{:011o}", manifest.len());
+    out[124..135].copy_from_slice(size.as_bytes());
+    out[156] = b'0';
+    out.extend_from_slice(manifest.as_bytes());
+    let pad = (512 - (manifest.len() % 512)) % 512;
+    out.extend(vec![0u8; pad]);
+    out.extend(vec![0u8; 1024]);
+    out
+}
+
+#[tokio::test]
+async fn plugin_install_rpc_accepts_archives_and_urls() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = temp_dir("rpc-plugin-archive");
+    let store = SessionStore::new(dir.join("sessions"));
+    let mut state = ConfigState {
+        config_path: dir.join("config.jsonc"),
+        ..Default::default()
+    };
+    state.config.default_model = Some("openai:m".into());
+    let engine = Engine::new(
+        Scripted::new(vec![]),
+        registry(),
+        store,
+        "test-model".into(),
+    )
+    .with_config(state);
+    let (mut w, mut r) = start(engine).await;
+
+    let files = temp_dir("rpc-plugin-archive-files");
+    let tar_path = files.join("arch.tar");
+    std::fs::write(&tar_path, plugin_tar("arch", "1")).unwrap();
+    send(
+        &mut w,
+        json!({"id": 2, "method": "plugins/install", "params": {"source": tar_path}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["name"], "arch", "{response}");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let tar_bytes = plugin_tar("remote", "2");
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                tar_bytes.len()
+            );
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&tar_bytes).await;
+            let _ = sock.flush().await;
+        }
+    });
+    send(
+        &mut w,
+        json!({"id": 3, "method": "plugins/install", "params": {"url": format!("http://{addr}/plugin.tar")}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["result"]["name"], "remote", "{response}");
+    assert!(dir.join("plugins/remote/plugin.json").exists());
+
+    send(
+        &mut w,
+        json!({"id": 4, "method": "plugins/install", "params": {"url": "ftp://example.test/x.zip"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("http"),
+        "{response}"
+    );
+
+    send(
+        &mut w,
+        json!({"id": 5, "method": "plugins/list", "params": {"cwd": dir}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let names: Vec<&str> = response["result"]["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["name"].as_str())
+        .collect();
+    assert!(names.contains(&"arch"), "{response}");
+    assert!(names.contains(&"remote"), "{response}");
+}
