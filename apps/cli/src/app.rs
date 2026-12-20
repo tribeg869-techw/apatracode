@@ -30,6 +30,8 @@ pub struct App {
     pub pending_question: Option<QuestionRequest>,
     pub todo_done: u32,
     pub todo_total: u32,
+    /// Lines scrolled up from the newest transcript line.
+    pub transcript_scroll: u16,
     pub agent: Option<String>,
     pub goal_active: bool,
     pub goal_turns: u32,
@@ -72,6 +74,7 @@ impl Default for App {
             pending_question: None,
             todo_done: 0,
             todo_total: 0,
+            transcript_scroll: 0,
             agent: None,
             goal_active: false,
             goal_turns: 0,
@@ -83,6 +86,14 @@ impl Default for App {
 impl App {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn scroll_transcript_up(&mut self, lines: u16) {
+        self.transcript_scroll = self.transcript_scroll.saturating_add(lines);
+    }
+
+    pub fn scroll_transcript_down(&mut self, lines: u16) {
+        self.transcript_scroll = self.transcript_scroll.saturating_sub(lines);
     }
 
     pub fn apply(&mut self, event: &TurnEvent) {
@@ -567,5 +578,19 @@ mod question_tests {
             "out of range keeps pending"
         );
         assert!(app.pending_question.is_some());
+    }
+
+    #[test]
+    fn transcript_scroll_moves_up_and_clamps_at_bottom() {
+        let mut app = App::new();
+        app.scroll_transcript_down(5);
+        assert_eq!(app.transcript_scroll, 0);
+        app.scroll_transcript_up(10);
+        app.scroll_transcript_up(10);
+        assert_eq!(app.transcript_scroll, 20);
+        app.scroll_transcript_down(15);
+        assert_eq!(app.transcript_scroll, 5);
+        app.scroll_transcript_down(50);
+        assert_eq!(app.transcript_scroll, 0);
     }
 }

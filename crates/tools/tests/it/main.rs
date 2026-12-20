@@ -822,6 +822,8 @@ fn ssrf_validation_and_html_extraction() {
     use std::net::IpAddr;
     for blocked in [
         "127.0.0.1",
+        "0.0.0.0",
+        "0.1.2.3",
         "10.0.0.1",
         "172.16.0.1",
         "192.168.1.1",
@@ -829,6 +831,12 @@ fn ssrf_validation_and_html_extraction() {
         "::1",
         "fc00::1",
         "fe80::1",
+        "fec0::1",
+        "::ffff:127.0.0.1",
+        "::127.0.0.1",
+        "64:ff9b::7f00:1",
+        "2002:7f00:1::1",
+        "2001::1",
     ] {
         let ip: IpAddr = blocked.parse().unwrap();
         assert!(!is_public_ip(ip), "{blocked} must not be public");
@@ -957,6 +965,23 @@ async fn todo_write_tool_updates_snapshot() {
             .await
             .is_err()
     );
+}
+
+#[test]
+fn reference_catalog_directory_does_not_double_prefix() {
+    use apatracode_config::ReferenceConfig;
+    let dir = temp_dir("references-dir-prefix");
+    std::fs::create_dir_all(dir.join("docs/sub")).unwrap();
+    std::fs::write(dir.join("docs/sub/page.md"), "x").unwrap();
+    let entries = apatracode_tools::references::catalog(
+        &dir,
+        &[ReferenceConfig {
+            path: "docs".into(),
+            description: "Docs".into(),
+        }],
+    );
+    let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, vec!["docs/sub/page.md"]);
 }
 
 #[tokio::test]
@@ -1427,6 +1452,43 @@ async fn list_files_grep_and_codegraph_respect_root_gitignore() {
 }
 
 #[tokio::test]
+async fn gitignore_double_star_and_negation_patterns() {
+    use apatracode_tools::{ListFiles, Tool};
+    use serde_json::json;
+
+    let dir = temp_dir("gitignore-double-star");
+    std::fs::create_dir_all(dir.join("tmp")).unwrap();
+    std::fs::create_dir_all(dir.join("a/tmp")).unwrap();
+    std::fs::create_dir_all(dir.join("a/b")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join(".gitignore"),
+        "**/tmp/\na/**/skip.txt\n*.log\n!**/keep.log\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("tmp/x.txt"), "x").unwrap();
+    std::fs::write(dir.join("a/tmp/y.txt"), "y").unwrap();
+    std::fs::write(dir.join("a/skip.txt"), "skip").unwrap();
+    std::fs::write(dir.join("a/b/skip.txt"), "skip").unwrap();
+    std::fs::write(dir.join("keep.log"), "keep").unwrap();
+    std::fs::write(dir.join("src/keep.log"), "keep").unwrap();
+    std::fs::write(dir.join("debug.log"), "debug").unwrap();
+
+    let listing = ListFiles
+        .execute(json!({"depth": 6, "limit": 100}), &dir)
+        .await
+        .unwrap()
+        .content;
+    assert!(!listing.contains("tmp/x.txt"), "{listing}");
+    assert!(!listing.contains("a/tmp/y.txt"), "{listing}");
+    assert!(!listing.contains("a/skip.txt"), "{listing}");
+    assert!(!listing.contains("a/b/skip.txt"), "{listing}");
+    assert!(!listing.contains("debug.log"), "{listing}");
+    assert!(listing.contains("keep.log"), "{listing}");
+    assert!(listing.contains("src/keep.log"), "{listing}");
+}
+
+#[tokio::test]
 async fn file_history_compresses_blobs_and_reads_legacy_raw_copies() {
     use apatracode_tools::file_history::{decompress_blob, history_root, record, restore};
 
@@ -1445,6 +1507,21 @@ async fn file_history_compresses_blobs_and_reads_legacy_raw_copies() {
         repeated.len()
     );
     assert_eq!(decompress_blob(&stored), repeated.as_bytes());
+    {
+        use apatracode_tools::{FileRestoreTool, Tool};
+        let tool = FileRestoreTool { root: root.clone() };
+        let preview = tool
+            .preview(
+                &serde_json::json!({"id": entry.id, "version": "before"}),
+                &cwd,
+            )
+            .unwrap();
+        assert!(
+            preview.contains("abc123"),
+            "{}",
+            preview.chars().take(200).collect::<String>()
+        );
+    }
     // Legacy uncompressed blob still restores.
     std::fs::write(&blob, repeated.as_bytes()).unwrap();
     restore(&root, &cwd, &entry.id, "before", None, true).unwrap();
@@ -1482,6 +1559,40 @@ fn pdf_text_extraction_reads_plain_and_flate_streams() {
             .unwrap_err()
             .contains("no extractable text")
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn read_tools_do_not_follow_directory_symlinks() {
+    use apatracode_tools::{CodeGraphTool, Grep, ListFiles, Tool};
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+
+    let cwd = temp_dir("read-symlink-cwd");
+    let outside = temp_dir("read-symlink-outside");
+    std::fs::write(outside.join("secret.txt"), "fn needle_token() {}").unwrap();
+    std::fs::write(cwd.join("inside.txt"), "inside").unwrap();
+    symlink(&outside, cwd.join("link")).unwrap();
+
+    let listed = ListFiles.execute(json!({"depth": 3}), &cwd).await.unwrap();
+    assert!(listed.content.contains("inside.txt"));
+    assert!(!listed.content.contains("secret.txt"), "{}", listed.content);
+
+    let found = Grep
+        .execute(json!({"query": "needle_token"}), &cwd)
+        .await
+        .unwrap();
+    assert!(!found.content.contains("needle_token"), "{}", found.content);
+    assert!(
+        Grep.execute(json!({"query": "needle_token", "path": "link"}), &cwd)
+            .await
+            .is_err()
+    );
+
+    let outline = CodeGraphTool
+        .execute(json!({"action": "outline", "path": "link/secret.txt"}), &cwd)
+        .await;
+    assert!(outline.is_err(), "{outline:?}");
 }
 
 #[cfg(unix)]

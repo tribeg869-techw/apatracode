@@ -118,7 +118,7 @@ pub fn catalog(cwd: &Path, references: &[ReferenceConfig]) -> Vec<ReferenceEntry
             if target.is_dir() {
                 let mut files = Vec::new();
                 let mut scanned = 0;
-                scan_files(&root, &target, &mut files, &mut scanned);
+                scan_files(&target, &target, &mut files, &mut scanned);
                 let prefix = pattern.trim_end_matches('/');
                 for file in files {
                     matched.push(format!("{prefix}/{file}"));

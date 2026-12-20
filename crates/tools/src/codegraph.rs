@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
+use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
 
 const MAX_FILES: usize = 1000;
 const MAX_FILE_BYTES: u64 = 512 * 1024;
@@ -177,7 +177,7 @@ impl Tool for CodeGraphTool {
                     .as_str()
                     .filter(|path| !path.trim().is_empty())
                     .ok_or_else(|| ToolError("outline needs `path`".into()))?;
-                let path = resolve_in_cwd(cwd, path_text)?;
+                let path = crate::file_util::resolve_in_workspace(cwd, path_text)?;
                 let content = crate::file_util::read_utf8(&path, path_text)
                     .map_err(|error| ToolError(error.to_string()))?;
                 let lines: Vec<String> = content

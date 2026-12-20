@@ -10,7 +10,7 @@ use tokio::io::{
 };
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
-use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
+use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
 
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -28,12 +28,22 @@ impl LspTool {
 }
 
 fn file_uri(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    #[cfg(windows)]
-    let encoded = format!("file:///{}", raw.replace('\\', "/"));
-    #[cfg(not(windows))]
-    let encoded = format!("file://{raw}");
-    encoded.replace('%', "%25").replace(' ', "%20")
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let prefixed = if raw.starts_with('/') {
+        raw
+    } else {
+        format!("/{raw}")
+    };
+    let mut encoded = String::from("file://");
+    for byte in prefixed.bytes() {
+        let ch = byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~' | '/' | ':') {
+            encoded.push(ch);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 fn select_server<'a>(
@@ -88,8 +98,12 @@ async fn send_message<W: AsyncWrite + Unpin>(
     writer.flush().await.map_err(|error| error.to_string())
 }
 
+const MAX_HEADER_LINES: usize = 64;
+const MAX_HEADER_BYTES: usize = 8192;
+
 async fn read_message<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<Value>, String> {
     let mut length: Option<usize> = None;
+    let mut header_lines = 0usize;
     loop {
         let mut line = String::new();
         let read = reader
@@ -99,12 +113,18 @@ async fn read_message<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<
         if read == 0 {
             return Ok(None);
         }
+        header_lines += 1;
+        if header_lines > MAX_HEADER_LINES || line.len() > MAX_HEADER_BYTES {
+            return Err("language server sent an oversized message header".into());
+        }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
         }
-        if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
-            length = rest.trim().parse::<usize>().ok();
+        if let Some((name, value)) = trimmed.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse::<usize>().ok();
+            }
         }
     }
     let Some(length) = length else {
@@ -175,9 +195,33 @@ impl Exchange {
                         return Ok((None, diagnostics));
                     }
                     if message.get("method").is_some() {
+                        if let Some(request_id) = message.get("id").filter(|id| !id.is_null()) {
+                            let result = if message["method"] == "workspace/configuration" {
+                                let count = message["params"]["items"]
+                                    .as_array()
+                                    .map_or(0, Vec::len);
+                                Value::Array(vec![Value::Null; count])
+                            } else {
+                                Value::Null
+                            };
+                            let _ = self
+                                .send(&json!({
+                                    "jsonrpc": "2.0",
+                                    "id": request_id,
+                                    "result": result
+                                }))
+                                .await;
+                        }
                         continue;
                     }
                     if message["id"].as_i64() == Some(id) {
+                        if let Some(error) = message.get("error").filter(|error| !error.is_null()) {
+                            let text = error["message"]
+                                .as_str()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| error.to_string());
+                            return Err(format!("language server error: {text}"));
+                        }
                         return Ok((Some(message["result"].clone()), diagnostics));
                     }
                 }
@@ -281,7 +325,7 @@ impl Tool for LspTool {
             .as_str()
             .filter(|path| !path.trim().is_empty())
             .ok_or_else(|| ToolError("lsp needs `path`".into()))?;
-        let path = resolve_in_cwd(cwd, path_text)?;
+        let path = crate::file_util::resolve_in_workspace(cwd, path_text)?;
         let server =
             select_server(&self.config, &path, args["server"].as_str()).map_err(ToolError)?;
         let content = crate::file_util::read_utf8(&path, path_text)
@@ -294,6 +338,12 @@ impl Tool for LspTool {
             .unwrap_or("plaintext")
             .to_string();
 
+        if server.command.is_empty() {
+            return Err(ToolError(format!(
+                "LSP server `{}` has no command",
+                server.name
+            )));
+        }
         let mut command = Command::new(&server.command[0]);
         command
             .args(&server.command[1..])

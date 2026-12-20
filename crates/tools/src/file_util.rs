@@ -199,6 +199,33 @@ pub struct IgnoreRules {
     patterns: Vec<String>,
 }
 
+/// Matches a slash-separated gitignore pattern: `*` and `?` never cross a
+/// `/`, while a `**` component matches zero or more directories.
+fn glob_match_git(relative: &str, pattern: &str) -> bool {
+    let text: Vec<&str> = relative.split('/').collect();
+    let parts: Vec<&str> = pattern.split('/').collect();
+    match_segments(&text, &parts)
+}
+
+fn match_segments(text: &[&str], parts: &[&str]) -> bool {
+    match parts.first() {
+        None => text.is_empty(),
+        Some(&"**") => {
+            if parts.len() == 1 {
+                return true;
+            }
+            (0..=text.len()).any(|skip| match_segments(&text[skip..], &parts[1..]))
+        }
+        Some(part) => match text.split_first() {
+            Some((first, rest)) => {
+                apatracode_skills::glob_match(first, part)
+                    && match_segments(rest, &parts[1..])
+            }
+            None => false,
+        },
+    }
+}
+
 impl IgnoreRules {
     pub fn load(root: &Path) -> Self {
         let Ok(text) = fs::read_to_string(root.join(".gitignore")) else {
@@ -218,7 +245,13 @@ impl IgnoreRules {
         for raw in &self.patterns {
             let (negated, pattern) = match raw.strip_prefix('!') {
                 Some(rest) => (true, rest),
-                None => (false, raw.as_str()),
+                None => match raw.strip_prefix("\\!") {
+                    Some(literal) => (false, literal),
+                    None => (
+                        false,
+                        raw.strip_prefix("\\#").unwrap_or(raw.as_str()),
+                    ),
+                },
             };
             let dir_only = pattern.ends_with('/');
             if dir_only && !is_dir {
@@ -229,9 +262,9 @@ impl IgnoreRules {
                 continue;
             }
             let matched = if let Some(rest) = pattern.strip_prefix('/') {
-                apatracode_skills::glob_match(relative, rest)
+                glob_match_git(relative, rest)
             } else if pattern.contains('/') {
-                apatracode_skills::glob_match(relative, pattern)
+                glob_match_git(relative, pattern)
             } else {
                 relative
                     .split('/')

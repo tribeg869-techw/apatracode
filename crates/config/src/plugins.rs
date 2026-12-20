@@ -747,6 +747,8 @@ pub fn installed_plugins(data_dir: &Path) -> Vec<InstalledPlugin> {
 
 const MAX_ARCHIVE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: usize = 30 * 1024 * 1024;
+const MAX_TAR_ENTRIES: usize = 10_000;
+const MAX_TAR_METADATA_BYTES: usize = 1024 * 1024;
 
 fn temp_import_dir(data_dir: &Path) -> Result<PathBuf, String> {
     let nanos = std::time::SystemTime::now()
@@ -874,6 +876,7 @@ fn tar_cstr(bytes: &[u8]) -> String {
 fn extract_tar(bytes: &[u8], target: &Path) -> Result<(), String> {
     let mut offset = 0usize;
     let mut total = 0usize;
+    let mut entries = 0usize;
     let mut saw_entry = false;
     while offset + 512 <= bytes.len() {
         let header = &bytes[offset..offset + 512];
@@ -896,6 +899,21 @@ fn extract_tar(bytes: &[u8], target: &Path) -> Result<(), String> {
         let size = usize::from_str_radix(size_text.trim(), 8)
             .map_err(|_| format!("invalid tar size for `{full}`"))?;
         let typeflag = header[156];
+        entries += 1;
+        if entries > MAX_TAR_ENTRIES {
+            return Err("invalid tar archive: too many entries".into());
+        }
+        let entry_limit = if matches!(typeflag, b'x' | b'g' | b'L' | b'K') {
+            MAX_TAR_METADATA_BYTES
+        } else {
+            MAX_EXTRACTED_BYTES
+        };
+        if size > entry_limit {
+            return Err(format!(
+                "tar entry `{full}` expands beyond the {} byte limit",
+                entry_limit
+            ));
+        }
         offset += 512;
         let data_end = offset
             .checked_add(size)
@@ -907,9 +925,6 @@ fn extract_tar(bytes: &[u8], target: &Path) -> Result<(), String> {
         match typeflag {
             b'0' | 0 => {
                 if !full.ends_with('/') && !full.starts_with("__MACOSX/") {
-                    if size > MAX_EXTRACTED_BYTES {
-                        return Err("archive expands beyond the 30 MB limit".into());
-                    }
                     total += size;
                     if total > MAX_EXTRACTED_BYTES {
                         return Err("archive expands beyond the 30 MB limit".into());

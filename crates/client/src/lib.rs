@@ -19,7 +19,16 @@ use apatracode_tools::{
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn lock_pending(
+    pending: &Pending,
+) -> std::sync::MutexGuard<'_, HashMap<u64, oneshot::Sender<Value>>> {
+    pending.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -33,6 +42,8 @@ pub enum ClientError {
     Rpc(String),
     #[error("configuration error: {0}")]
     Config(String),
+    #[error("timed out after {0}s waiting for the engine")]
+    Timeout(u64),
 }
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
@@ -84,7 +95,7 @@ impl EngineClient {
                             continue;
                         };
                         if let Some(id) = value.get("id").and_then(Value::as_u64) {
-                            let waiter = pending_reader.lock().unwrap().remove(&id);
+                            let waiter = lock_pending(&pending_reader).remove(&id);
                             if let Some(tx) = waiter {
                                 let _ = tx.send(value);
                             }
@@ -97,7 +108,7 @@ impl EngineClient {
                 }
             }
             // The engine went away: fail any request still waiting on a reply.
-            pending_reader.lock().unwrap().clear();
+            lock_pending(&pending_reader).clear();
         });
 
         EngineClient {
@@ -118,8 +129,14 @@ impl EngineClient {
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()?;
-        let stdin = child.stdin.take().expect("piped stdin");
-        let stdout = child.stdout.take().expect("piped stdout");
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ClientError::Protocol("engine stdin was not piped".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ClientError::Protocol("engine stdout was not piped".into()))?;
         let mut client = EngineClient::from_io(stdout, stdin);
         client._child = Some(child);
         Ok(client)
@@ -135,15 +152,25 @@ impl EngineClient {
         let id = self.next_id;
         self.next_id += 1;
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        lock_pending(&self.pending).insert(id, tx);
         let line = serde_json::to_string(&json!({
             "id": id,
             "method": method,
             "params": params,
         }))
         .map_err(|err| ClientError::Protocol(err.to_string()))?;
-        self.writer_tx.send(line).map_err(|_| ClientError::Closed)?;
-        let response = rx.await.map_err(|_| ClientError::Closed)?;
+        if self.writer_tx.send(line).is_err() {
+            lock_pending(&self.pending).remove(&id);
+            return Err(ClientError::Closed);
+        }
+        let response = match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(_)) => return Err(ClientError::Closed),
+            Err(_) => {
+                lock_pending(&self.pending).remove(&id);
+                return Err(ClientError::Timeout(REQUEST_TIMEOUT.as_secs()));
+            }
+        };
         if let Some(error) = response.get("error").and_then(Value::as_object) {
             let message = error
                 .get("message")

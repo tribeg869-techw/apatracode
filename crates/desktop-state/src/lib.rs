@@ -2399,6 +2399,8 @@ pub struct EditorFile {
 pub struct EditorState {
     pub open: Option<EditorFile>,
     pub error: Option<String>,
+    /// Path and content of a save request awaiting its response.
+    pending_save: Option<(String, String)>,
 }
 
 impl EditorState {
@@ -2413,11 +2415,13 @@ impl EditorState {
             exists: value["exists"].as_bool().unwrap_or(false),
         });
         self.error = None;
+        self.pending_save = None;
     }
 
     pub fn close(&mut self) {
         self.open = None;
         self.error = None;
+        self.pending_save = None;
     }
 
     pub fn dirty(&self) -> bool {
@@ -2440,8 +2444,36 @@ impl EditorState {
         Some(params)
     }
 
+    /// Records the pending save and returns the `file/write` params for it.
+    pub fn begin_save(&mut self, cwd: &str) -> Option<Value> {
+        let params = self.save_params(cwd)?;
+        let file = self.open.as_ref()?;
+        self.pending_save = Some((file.path.clone(), file.draft.clone()));
+        Some(params)
+    }
+
     pub fn apply_save(&mut self, value: &Value) {
-        if let Some(file) = self.open.as_mut() {
+        let response_path = value["path"].as_str();
+        if let Some((pending_path, saved_content)) = self.pending_save.take() {
+            if response_path.is_some_and(|path| path != pending_path) {
+                return;
+            }
+            let Some(file) = self.open.as_mut() else {
+                return;
+            };
+            if file.path != pending_path {
+                // The response belongs to a file the user has since closed or switched away from.
+                return;
+            }
+            // Only the saved snapshot is clean; edits made while the save was in flight
+            // stay dirty instead of being marked saved.
+            file.content = saved_content;
+            file.base_sha256 = value["sha256"].as_str().map(str::to_string);
+            file.exists = true;
+        } else if let Some(file) = self.open.as_mut() {
+            if response_path.is_some_and(|path| path != file.path) {
+                return;
+            }
             file.content = file.draft.clone();
             file.base_sha256 = value["sha256"].as_str().map(str::to_string);
             file.exists = true;
@@ -2495,6 +2527,7 @@ impl EditorState {
             exists: value["exists"].as_bool().unwrap_or(false),
         });
         self.error = None;
+        self.pending_save = None;
         true
     }
 }

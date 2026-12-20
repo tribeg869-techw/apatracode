@@ -59,9 +59,14 @@ impl BackgroundShell {
             .unwrap_or(0);
         let output_path =
             std::env::temp_dir().join(format!("apatracode-bg-{}-{nanos}.log", std::process::id()));
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
             .open(&output_path)
             .map_err(|error| ToolError(format!("cannot create output file: {error}")))?;
         let stderr_file: File = file

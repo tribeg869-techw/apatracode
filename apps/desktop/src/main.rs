@@ -278,7 +278,12 @@ fn save_editor_draft(data_dir: &str, editor: &EditorState) {
                 let _ = std::fs::create_dir_all(parent);
             }
             if let Ok(text) = serde_json::to_string_pretty(&value) {
-                let _ = std::fs::write(path, format!("{text}\n"));
+                let temp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+                if std::fs::write(&temp, format!("{text}\n")).is_ok()
+                    && std::fs::rename(&temp, &path).is_err()
+                {
+                    let _ = std::fs::remove_file(&temp);
+                }
             }
         }
         None => {
@@ -2326,7 +2331,7 @@ impl ApatraApp {
         });
         ui.horizontal(|ui| {
             if ui.button(tr("Save")).clicked()
-                && let Some(params) = self.editor.save_params(&self.cwd)
+                && let Some(params) = self.editor.begin_save(&self.cwd)
             {
                 self.request(RespKind::FileSaved, rpc::FILE_WRITE, params);
             }

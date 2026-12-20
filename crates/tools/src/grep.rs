@@ -129,6 +129,9 @@ impl Tool for Grep {
                 .map_err(|e| ToolError(format!("cannot resolve working directory: {e}")))?;
             let base = std::fs::canonicalize(&base)
                 .map_err(|e| ToolError(format!("cannot resolve search path: {e}")))?;
+            if !base.starts_with(&root) {
+                return Err(ToolError("search path is outside the workspace".into()));
+            }
             let mut matches = Vec::new();
             let mut scanned = 0;
             let rules = crate::file_util::IgnoreRules::load(&root);

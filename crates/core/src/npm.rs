@@ -78,6 +78,7 @@ fn verify_integrity(
     shasum: Option<&str>,
 ) -> Result<(), String> {
     if let Some(integrity) = integrity.map(str::trim).filter(|value| !value.is_empty()) {
+        let mut checked = false;
         for entry in integrity.split_whitespace() {
             let Some((algorithm, encoded)) = entry.split_once('-') else {
                 continue;
@@ -91,15 +92,18 @@ fn verify_integrity(
             let digest_algorithm: &'static digest::Algorithm = match algorithm {
                 "sha512" => &digest::SHA512,
                 "sha256" => &digest::SHA256,
+                "sha1" => &digest::SHA1_FOR_LEGACY_USE_ONLY,
                 _ => continue,
             };
+            checked = true;
             let actual = digest::digest(digest_algorithm, bytes);
             if actual.as_ref() == expected.as_slice() {
                 return Ok(());
             }
+        }
+        if checked {
             return Err("npm tarball integrity check failed".to_string());
         }
-        return Err("npm package integrity uses an unsupported algorithm".to_string());
     }
     if let Some(shasum) = shasum.map(str::trim).filter(|value| !value.is_empty()) {
         let actual = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, bytes);
@@ -112,6 +116,9 @@ fn verify_integrity(
             return Ok(());
         }
         return Err("npm tarball shasum check failed".to_string());
+    }
+    if integrity.is_some_and(|value| !value.trim().is_empty()) {
+        return Err("npm package integrity uses an unsupported algorithm".to_string());
     }
     Err("npm package metadata has no integrity hash".to_string())
 }
@@ -185,4 +192,49 @@ pub async fn fetch_npm_tarball(
     }
     verify_integrity(&bytes, integrity, shasum)?;
     Ok((name, version, bytes.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_integrity;
+    use base64::Engine;
+    use ring::digest;
+
+    fn sri(algorithm: &str, bytes: &[u8]) -> String {
+        let digest_algorithm = match algorithm {
+            "sha512" => &digest::SHA512,
+            "sha256" => &digest::SHA256,
+            "sha1" => &digest::SHA1_FOR_LEGACY_USE_ONLY,
+            _ => unreachable!(),
+        };
+        let digest = digest::digest(digest_algorithm, bytes);
+        format!(
+            "{algorithm}-{}",
+            base64::engine::general_purpose::STANDARD.encode(digest.as_ref())
+        )
+    }
+
+    fn hex_sha1(bytes: &[u8]) -> String {
+        digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    #[test]
+    fn integrity_accepts_sha1_and_falls_back_to_shasum() {
+        let data = b"tarball bytes";
+        assert!(verify_integrity(data, Some(&sri("sha1", data)), None).is_ok());
+        assert!(verify_integrity(data, Some(&sri("sha512", data)), None).is_ok());
+        // Unrecognized integrity syntax falls back to the legacy shasum.
+        let shasum = hex_sha1(data);
+        assert!(verify_integrity(data, Some("md5-AAAA"), Some(&shasum)).is_ok());
+        assert!(verify_integrity(data, None, Some(&shasum)).is_ok());
+        // A supported hash that does not match fails even when shasum matches.
+        let wrong_sha512 = sri("sha512", b"other");
+        assert!(verify_integrity(data, Some(&wrong_sha512), Some(&shasum)).is_err());
+        assert!(verify_integrity(data, Some("md5-AAAA"), Some("deadbeef")).is_err());
+        assert!(verify_integrity(data, Some("md5-AAAA"), None).is_err());
+    }
 }

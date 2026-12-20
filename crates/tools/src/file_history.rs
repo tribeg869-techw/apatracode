@@ -273,7 +273,9 @@ impl Tool for FileRestoreTool {
         } else {
             &entry.before_blob
         };
-        let content = fs::read_to_string(self.root.join(blob.as_ref()?)).ok()?;
+        let content = fs::read(self.root.join(blob.as_ref()?)).ok()?;
+        let bytes = decompress_blob(&content);
+        let content = String::from_utf8(bytes).ok()?;
         Some(crate::diff::unified_diff(&entry.path, "", &content))
     }
 

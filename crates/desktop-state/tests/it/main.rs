@@ -1392,6 +1392,36 @@ fn settings_search_matches_tabs_by_words() {
 }
 
 #[test]
+fn editor_save_response_keeps_edits_made_while_saving_dirty() {
+    let mut editor = EditorState::default();
+    editor.open_file(
+        "a.rs",
+        &json!({"exists": true, "path": "a.rs", "content": "one", "sha256": "a".repeat(64)}),
+    );
+    editor.open.as_mut().unwrap().draft = "two".into();
+    assert!(editor.begin_save("/w").is_some());
+    editor.open.as_mut().unwrap().draft = "three".into();
+    editor.apply_save(&json!({"ok": true, "path": "a.rs", "sha256": "b".repeat(64)}));
+    assert_eq!(editor.open.as_ref().unwrap().content, "two");
+    assert!(editor.dirty(), "edits after Save was clicked must stay dirty");
+
+    // A response for a different path does not touch the open file.
+    editor.apply_save(&json!({"ok": true, "path": "other.rs", "sha256": "c".repeat(64)}));
+    assert_eq!(editor.open.as_ref().unwrap().draft, "three");
+    assert!(editor.dirty());
+
+    // A response that arrives after switching files is ignored.
+    assert!(editor.begin_save("/w").is_some());
+    editor.open_file(
+        "b.rs",
+        &json!({"exists": true, "path": "b.rs", "content": "bee", "sha256": "d".repeat(64)}),
+    );
+    editor.apply_save(&json!({"ok": true, "path": "a.rs", "sha256": "e".repeat(64)}));
+    assert_eq!(editor.open.as_ref().unwrap().base_sha256, Some("d".repeat(64)));
+    assert!(!editor.dirty());
+}
+
+#[test]
 fn editor_state_tracks_dirty_drafts_stale_errors_and_sha_based_saves() {
     let mut editor = EditorState::default();
     assert!(!editor.dirty());

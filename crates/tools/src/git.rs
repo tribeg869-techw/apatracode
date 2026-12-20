@@ -1,33 +1,129 @@
 //! Read-only and mutating git tools confined to the workspace.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec, resolve_in_cwd};
 
 const MAX_GIT_OUTPUT: usize = 20_000;
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn git_command(args: &[String]) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never");
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+#[cfg(unix)]
+fn kill_tree(pid: u32) {
+    let _ = Command::new("sh")
+        .args([
+            "-c",
+            &format!("kill -KILL -- -{pid} 2>/dev/null || kill -KILL -{pid}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
 
 async fn run_git(cwd: &Path, args: Vec<String>) -> Result<String, ToolError> {
+    run_git_with_timeout(cwd, args, None).await
+}
+
+async fn run_git_with_timeout(
+    cwd: &Path,
+    args: Vec<String>,
+    timeout: Option<Duration>,
+) -> Result<String, ToolError> {
     let cwd = cwd.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let check = Command::new("git")
-            .args(["rev-parse", "--is-inside-work-tree"])
+        let check = git_command(&["rev-parse".into(), "--is-inside-work-tree".into()])
             .current_dir(&cwd)
             .output()
             .map_err(|error| ToolError(format!("cannot run git: {error}")))?;
         if !check.status.success() || String::from_utf8_lossy(&check.stdout).trim() != "true" {
             return Err(ToolError("not inside a git work tree".into()));
         }
-        let output = Command::new("git")
-            .args(&args)
+        let mut child = git_command(&args)
             .current_dir(&cwd)
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|error| ToolError(format!("cannot run git: {error}")))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if !output.status.success() {
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+        let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = stdout_tx.send(read_pipe(stdout_pipe));
+        });
+        std::thread::spawn(move || {
+            let _ = stderr_tx.send(read_pipe(stderr_pipe));
+        });
+        let deadline = timeout.map(|timeout| std::time::Instant::now() + timeout);
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                        timed_out = true;
+                        kill_tree(child.id());
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => break None,
+            }
+        };
+        let stdout = stdout_rx
+            .recv_timeout(Duration::from_millis(500))
+            .unwrap_or_default();
+        let stderr = stderr_rx
+            .recv_timeout(Duration::from_millis(500))
+            .unwrap_or_default();
+        if timed_out {
+            return Err(ToolError(format!(
+                "git {} timed out after {}s",
+                args.first().map(String::as_str).unwrap_or("?"),
+                timeout.map_or(0, |timeout| timeout.as_secs())
+            )));
+        }
+        if !status.is_some_and(|status| status.success()) {
             let message = if stderr.trim().is_empty() {
                 stdout.trim()
             } else {
@@ -57,6 +153,15 @@ async fn run_git(cwd: &Path, args: Vec<String>) -> Result<String, ToolError> {
     })
     .await
     .map_err(|error| ToolError(format!("git task failed: {error}")))?
+}
+
+fn read_pipe(pipe: Option<impl std::io::Read>) -> String {
+    let Some(mut pipe) = pipe else {
+        return String::new();
+    };
+    let mut bytes = Vec::new();
+    let _ = pipe.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn safe_ref(value: &str) -> Result<(), ToolError> {
@@ -328,7 +433,7 @@ impl Tool for GitPush {
             command.push(branch.to_string());
         }
         Ok(ToolOutput {
-            content: run_git(cwd, command).await?,
+            content: run_git_with_timeout(cwd, command, Some(NETWORK_TIMEOUT)).await?,
         })
     }
 }
@@ -361,7 +466,7 @@ impl Tool for GitPull {
             command.push(branch.to_string());
         }
         Ok(ToolOutput {
-            content: run_git(cwd, command).await?,
+            content: run_git_with_timeout(cwd, command, Some(NETWORK_TIMEOUT)).await?,
         })
     }
 }

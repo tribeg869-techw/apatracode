@@ -932,6 +932,15 @@ fn plugin_archives_install_zip_tar_and_targz_and_refuse_unsafe_entries() {
             .unwrap_err()
             .contains("invalid")
     );
+
+    // A tar header claiming a huge entry is refused before any data is touched.
+    let mut huge = vec![0u8; 512];
+    let name = b"big.bin";
+    huge[..name.len()].copy_from_slice(name);
+    huge[124..135].copy_from_slice(b"77777777777");
+    huge[156] = b'0';
+    let error = install_archive_bytes(&data, &huge).unwrap_err();
+    assert!(error.contains("limit"), "{error}");
     assert!(
         install_archive(&data, &archive_path)
             .unwrap_err()

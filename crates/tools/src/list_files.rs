@@ -35,18 +35,25 @@ fn walk(
         if crate::file_util::is_ignored_name(name) {
             continue;
         }
+        let Ok(file_type) = std::fs::symlink_metadata(&path).map(|meta| meta.file_type())
+        else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let relative = path
             .strip_prefix(root)
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        if !relative.is_empty() && rules.is_ignored(&relative, path.is_dir()) {
+        if !relative.is_empty() && rules.is_ignored(&relative, file_type.is_dir()) {
             continue;
         }
-        if path.is_dir() {
+        if file_type.is_dir() {
             if depth < max_depth {
                 walk(&path, root, depth + 1, max_depth, out, rules);
             }
-        } else if !relative.is_empty() {
+        } else if file_type.is_file() && !relative.is_empty() {
             out.push(relative);
         }
     }

@@ -510,6 +510,8 @@ async fn tui_loop(
                 }
                 match key.code {
                     KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                    KeyCode::PageUp => app.scroll_transcript_up(10),
+                    KeyCode::PageDown => app.scroll_transcript_down(10),
                     _ if app.pending_question.is_some() => {
                         let answer = match key.code {
                             KeyCode::Char(ch) if ch.is_ascii_digit() => {
@@ -1218,6 +1220,7 @@ async fn tui_loop(
                                     app.running = true;
                                     app.turn_started = Some(Instant::now());
                                     app.turn_id = result["turn_id"].as_str().map(str::to_string);
+                                    app.transcript_scroll = 0;
                                     app.transcript.push(Block::User(prompt));
                                     if was_empty {
                                         state.main.add_effect(fx::coalesce((
@@ -1645,7 +1648,11 @@ fn draw_transcript(frame: &mut ratatui::Frame, app: &App, area: Rect) {
     let transcript = Paragraph::new(Text::from(lines))
         .wrap(Wrap { trim: false })
         .block(WidgetBlock::bordered().title("transcript"));
-    frame.render_widget(transcript, area);
+    let inner_width = area.width.saturating_sub(2).max(1);
+    let total_lines = transcript.line_count(inner_width);
+    let max_scroll = total_lines.saturating_sub(area.height as usize) as u16;
+    let offset = max_scroll.saturating_sub(app.transcript_scroll);
+    frame.render_widget(transcript.scroll((offset, 0)), area);
 }
 
 fn draw_statusline(

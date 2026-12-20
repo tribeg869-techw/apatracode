@@ -6,7 +6,10 @@ use apatracode_config::{WebSearchConfig, WebSearchKind, WebSearchProvider};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 
-use crate::net::{client_no_redirect, extract_html_text, extract_image_urls, validate_url};
+use crate::net::{
+    MAX_RESPONSE_BYTES, client_no_redirect_for, extract_html_text, extract_image_urls,
+    read_body_limited, validate_url_resolved,
+};
 use crate::{Risk, Tool, ToolError, ToolOutput, ToolSpec};
 
 fn page_text(text: &str, offset: usize, limit: usize) -> String {
@@ -54,8 +57,9 @@ impl Tool for WebFetchTool {
         let url = args["url"]
             .as_str()
             .ok_or_else(|| ToolError("web_fetch needs `url`".into()))?;
-        let parsed = validate_url(url).await?;
-        let client = client_no_redirect();
+        let target = validate_url_resolved(url).await?;
+        let parsed = target.url.clone();
+        let client = client_no_redirect_for(&target);
         let response = client
             .get(parsed)
             .send()
@@ -83,10 +87,7 @@ impl Tool for WebFetchTool {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| ToolError(format!("cannot read response: {error}")))?;
+        let bytes = read_body_limited(response, MAX_RESPONSE_BYTES).await?;
         let is_pdf = content_type.contains("application/pdf") || bytes.starts_with(b"%PDF");
         let body = if is_pdf {
             String::new()
@@ -182,7 +183,8 @@ impl Tool for HttpRequestTool {
         let url = args["url"]
             .as_str()
             .ok_or_else(|| ToolError("http_request needs `url`".into()))?;
-        let parsed = validate_url(url).await?;
+        let target = validate_url_resolved(url).await?;
+        let parsed = target.url.clone();
         let method = args["method"]
             .as_str()
             .unwrap_or("GET")
@@ -208,7 +210,7 @@ impl Tool for HttpRequestTool {
                 headers.insert(header_name, header_value);
             }
         }
-        let client = client_no_redirect();
+        let client = client_no_redirect_for(&target);
         let mut request = client.request(method, parsed).headers(headers);
         if let Some(body) = args["body"].as_str() {
             request = request.body(body.to_string());
@@ -229,7 +231,8 @@ impl Tool for HttpRequestTool {
             .get("location")
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
-        let text = response.text().await.unwrap_or_default();
+        let bytes = read_body_limited(response, 1024 * 1024).await?;
+        let text = String::from_utf8_lossy(&bytes).to_string();
         let limit = if status.is_success() { 100_000 } else { 2_000 };
         let truncated: String = text.chars().take(limit).collect();
         let mut content = format!("status: {status}\ncontent-type: {content_type}\n");
