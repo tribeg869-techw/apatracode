@@ -35,8 +35,7 @@ fn walk(
         if crate::file_util::is_ignored_name(name) {
             continue;
         }
-        let Ok(file_type) = std::fs::symlink_metadata(&path).map(|meta| meta.file_type())
-        else {
+        let Ok(file_type) = std::fs::symlink_metadata(&path).map(|meta| meta.file_type()) else {
             continue;
         };
         if file_type.is_symlink() {

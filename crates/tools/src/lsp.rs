@@ -197,9 +197,8 @@ impl Exchange {
                     if message.get("method").is_some() {
                         if let Some(request_id) = message.get("id").filter(|id| !id.is_null()) {
                             let result = if message["method"] == "workspace/configuration" {
-                                let count = message["params"]["items"]
-                                    .as_array()
-                                    .map_or(0, Vec::len);
+                                let count =
+                                    message["params"]["items"].as_array().map_or(0, Vec::len);
                                 Value::Array(vec![Value::Null; count])
                             } else {
                                 Value::Null

@@ -55,10 +55,7 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4() {
         return is_public_v4(v4);
     }
-    if segments[0] == 0x0064
-        && segments[1] == 0xff9b
-        && segments[2..6] == [0, 0, 0, 0]
-    {
+    if segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2..6] == [0, 0, 0, 0] {
         return is_public_v4(v4_from_segments(segments[6], segments[7]));
     }
     if segments[0] == 0x2002 {

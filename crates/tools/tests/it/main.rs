@@ -329,6 +329,28 @@ async fn run_command_times_out_and_kills_the_child() {
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn run_command_caps_captured_output_and_keeps_the_tail() {
+    let dir = temp_dir("run-cap");
+    let out = RunCommand
+        .execute(
+            serde_json::json!({
+                "command": "yes x 2>/dev/null | head -c 5000000; echo TAIL_MARKER",
+                "timeout_secs": 20
+            }),
+            &dir,
+        )
+        .await
+        .unwrap();
+    assert!(out.content.contains("TAIL_MARKER"), "{}", out.content);
+    assert!(
+        out.content.contains("[output truncated"),
+        "{}",
+        out.content.chars().take(80).collect::<String>()
+    );
+}
+
 #[tokio::test]
 async fn run_command_runs_in_cwd() {
     let dir = temp_dir("run-cwd");
@@ -1590,7 +1612,10 @@ async fn read_tools_do_not_follow_directory_symlinks() {
     );
 
     let outline = CodeGraphTool
-        .execute(json!({"action": "outline", "path": "link/secret.txt"}), &cwd)
+        .execute(
+            json!({"action": "outline", "path": "link/secret.txt"}),
+            &cwd,
+        )
         .await;
     assert!(outline.is_err(), "{outline:?}");
 }

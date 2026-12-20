@@ -109,7 +109,8 @@ apatra --version
 ```
 
 Keys: Enter sends · Esc cancels the running turn · Tab toggles Spark/Inferno mode · Ctrl+P cycles
-Guard/Forge/Blaze · `/compact` compacts the context on demand · `y`/`a`/`n` answer an approval
+Guard/Forge/Blaze · PageUp/PageDown scroll the transcript (new messages reset to the newest line)
+· `/compact` compacts the context on demand · `y`/`a`/`n` answer an approval
 (allow once / allow session / deny) · Ctrl+Q quits. The welcome screen shows the ASCII banner,
 tool groups (including MCP tools) and session info; the statusline shows the model, mode, an
 estimated context bar, activity with elapsed time while running, session id and the permission
@@ -143,8 +144,10 @@ Three columns, all animated:
   280–560 px), six tabs (also `Ctrl+1`…`Ctrl+6`): **Changes** (per-file diffs with `+a -r`, an Inline/Side-by-side toggle and **Rewind** to restore the version before the last recorded change), **Terminal** (run_command
   history, exit code or timeout status, output), **Files** (`list_files` as a collapsible folder
   tree; click a file to read it and **Edit** to open it in the **Editor** tab: code editor with a
-  dirty marker, **Save** through `file/write` with SHA-256 stale-save refusal, **Revert**; dirty
-  drafts persist in `<data_dir>/editor-draft.json` across restarts),
+  dirty marker, **Save** through `file/write` with SHA-256 stale-save refusal, **Revert**; a save
+  response only cleans the snapshot that was written, so edits typed while it was in flight stay
+  dirty, and responses for another path are ignored; dirty drafts persist in
+  `<data_dir>/editor-draft.json` (written through a temp file + rename) across restarts),
   **Context** (session, cwd, model, mode, estimated context and a
   `Compact now` button), **Find** (`grep` hits grouped by file; click a hit to read around it).
 - Approval requests replace the composer with a pulsing diff card: `y`/`a`/`n` or the buttons.
@@ -257,9 +260,11 @@ shows session titles with a per-session menu (Pin/Unpin, Rename, Archive/Restore
 ## Tools
 
 `list_files`, `grep` and `codegraph` skip fixed ignored directories (`.git`, `target`,
-`node_modules`, `.apatracode`, `.harness`) and honour simple patterns from the workspace root
-`.gitignore` (`*.ext`, `dir/`, `path/glob`, `!keep` negations; nested `.gitignore` files are not
-read).
+`node_modules`, `.apatracode`, `.harness`) and honour patterns from the workspace root
+`.gitignore` (`*.ext`, `dir/`, `path/glob`, `**` directory wildcards, `!keep` negations and
+escaped `\!`/`\#`; `*` never crosses `/`; nested `.gitignore` files are not read). Read tools
+never follow symlinks: directory symlinks are skipped, and `grep`, `codegraph` outline and `lsp`
+paths must resolve inside the workspace.
 
 
 Workspace file tools: `read_file`, `write_file` and `edit_file` write atomically (temp file +
@@ -271,7 +276,7 @@ have one empty side).
 `recursive=true` when needed. `file_history` lists before/after copies recorded for writes under
 `<data_dir>/file-history` (32 MB limit per file, gzip-compressed; legacy raw blobs still
 restore) and `file_restore` restores `before`/`after` versions, requiring `expected_sha256`
-(or `overwrite=true`) when replacing an existing file.
+(or `overwrite=true`) when replacing an existing file; its previews decompress recorded blobs.
 Lists and grep accept `offset`/`limit` paging with `next_offset`; ignored directories include
 `.git`, `target`, `node_modules`, `.apatracode` and `.harness`. Long tool outputs are saved under
 `<data_dir>/tool-outputs/<call_id>.txt` and paged with `read_tool_output`.
@@ -280,18 +285,24 @@ Git tools (`Risk`: reads auto; mutations follow Execute/Write): `git_status`, `g
 `git_log`, `git_show`, `git_branch`, `git_commit` (optional `paths`, stages them first),
 `git_checkout` (`create`), `git_push`, `git_pull`. Arguments are never passed through a shell;
 refs starting with `-` or containing `..`/whitespace are rejected and Git runs with the workspace
-as its working directory only.
+as its working directory only. Git runs non-interactively (`GIT_TERMINAL_PROMPT=0`, stdin
+closed, ssh `BatchMode=yes` when `GIT_SSH_COMMAND` is unset) so credential prompts fail instead
+of hanging, and `git_push`/`git_pull` time out after 120s, killing the process tree.
 
-Web tools require approval under Guard/Forge (Execute): `web_fetch` (public URLs only, no
-automatic redirects, readable HTML/plain/JSON text and PDF text extracted from uncompressed or
-FlateDecode streams — scanned PDFs report a clear error; paging, `find`, image URL list), `http_request` (GET/POST/PUT/PATCH/DELETE, SSRF guard resolving DNS to public
-addresses, no redirects, restricted headers, bounded output) and `web_search` (provider chain
-from `webSearch.providers` in config, or `TAVILY_API_KEY` / `BRAVE_SEARCH_API_KEY`; falls
-through on failures and reports the provider).
+Web tools require approval under Guard/Forge (Execute): `web_fetch` (public URLs only — loopback,
+private, link-local, CGNAT, documentation, `0.0.0.0/8` and IPv4-mapped/compatible, NAT64, 6to4,
+Teredo and deprecated site-local IPv6 destinations are refused, and the HTTP client is pinned to
+the validated addresses so DNS cannot rebind; no automatic redirects; bodies capped at 20 MB;
+readable HTML/plain/JSON text and PDF text extracted from uncompressed or FlateDecode streams
+with stream, decoded-byte and token caps — scanned PDFs report a clear error; paging, `find`,
+image URL list), `http_request` (GET/POST/PUT/PATCH/DELETE, the same SSRF guard and pinned
+client, no redirects, restricted headers, 1 MB body cap, bounded output) and `web_search`
+(provider chain from `webSearch.providers` in config, or `TAVILY_API_KEY` /
+`BRAVE_SEARCH_API_KEY`; falls through on failures and reports the provider).
 
-Shell: `run_command` output redacts configured API keys. Background jobs via
+Shell: `run_command` output redacts configured API keys and caps captured stdout/stderr at 1 MB\nper stream (keeping the tail), so commands that flood output cannot exhaust memory. Background jobs via
 `run_command_background`, `list_background` (status/exit code/log path under the temp dir) and
-`kill_background`.
+`kill_background`; job log files are created exclusively with owner-only permissions (`0600`).
 
 Agent coordination: `ask_user` sends a question with 2–4 options and a recommended default.
 The TUI shows a question box (`1`–`9` choose, `Enter` recommended, `Esc` skip) and the desktop
@@ -468,15 +479,16 @@ Manager RPCs `plugins/list`, `plugins/install`, `plugins/update`, `plugins/unins
 `plugins/set_enabled` install from a local folder, a zip/tar/tar.gz archive (single top-level
 folder or root `plugin.json`) or an http(s) archive URL into `<data_dir>/plugins/<name>`, keep a
 source registry (`plugin-registry.json`) for folder/archive updates, refuse symlinks/path
-escapes, cap archives at 20 MB (30 MB extracted) and rewrite the manifest's `enabled` flag.
+escapes, cap archives at 20 MB (30 MB extracted), limit tar archives to 10,000 entries with a
+30 MB per-entry cap (1 MB for metadata entries), and rewrite the manifest's `enabled` flag.
 Desktop Settings → **Plugins** lists bundles with enable, Update, Uninstall and a source/URL
 Install field. `plugins/npm_install` (and an `npm:` prefix in the Install field) installs an npm
 package from a local package folder, `node_modules/<name>` or `npm pack` tarball, or fetches
 `name[@version]` / `@scope/name[@version]` from an npm registry (default
 `https://registry.npmjs.org`, override with the `registry` param or `APATRACODE_NPM_REGISTRY`).
 Registry metadata selects `latest` or the requested version, downloads the tarball (20 MB limit)
-and verifies its `sha512`/`sha256` integrity (or legacy `shasum`), refusing packages with no
-integrity hash.
+and verifies its `sha512`/`sha256`/`sha1` integrity, falling back to legacy `shasum` when the
+integrity string has no supported hash, refusing packages with no integrity hash.
 
 Plugins may also contribute declarative extensions without any executable code: `agents` maps
 named agent profiles (same shape as the `agents` config block, parsed and validated with user
@@ -503,8 +515,11 @@ server is configured the `lsp` tool becomes available with actions `diagnostics`
 `definition` and `references` for a workspace `path` and 1-based `line`/`column` (optional
 `server` override). It speaks Content-Length framed JSON-RPC to the server over stdio, applies
 the same scrubbed environment, uses 10s initialize/request timeouts and waits up to 2s for
-diagnostics, and runs with execute risk so Guard/Forge ask before starting a server. A
-A CodeGraph-style symbol index is available separately through the read-only `codegraph` tool
+diagnostics, and runs with execute risk so Guard/Forge ask before starting a server. Message
+headers are capped (64 lines / 8 KB), server-initiated requests such as
+`workspace/configuration` get a reply, JSON-RPC error responses are reported as errors, URIs are
+percent-encoded, and an empty server command is refused. A CodeGraph-style symbol index is
+available separately through the read-only `codegraph` tool
 (`symbols` with optional query, `references` with word-boundary matching, `outline` for one file),
 which scans up to 1000 workspace files (512 KB each, 20 MB total) and skips ignored directories.
 
@@ -535,7 +550,17 @@ approval/question requests are filtered to the active session; archived sessions
 trailing newline; permission rule prefixes match on path/space boundaries; automation saves are
 atomic; goal/autocompact integers reject u32 overflow; compaction never splits tool calls from
 their results; OAuth metadata/endpoints are validated against private/loopback targets (loopback
-only when the MCP resource itself is loopback). Audit hardening: workspace plugin MCP
+only when the MCP resource itself is loopback). Audit hardening (round 3, Medium): read tools skip
+directory symlinks and reject escaping paths; SSRF refuses `0.0.0.0/8` and IPv6 mapped/compatible,
+NAT64, 6to4, Teredo and site-local forms and pins validated addresses against DNS rebinding;
+web bodies are capped (20 MB fetch, 1 MB http_request) and PDF streams are bounded; git push/pull
+time out and never prompt for credentials; background logs are `0600`; file history previews
+decompress gzip blobs; relative reference directories keep one prefix; the client tolerates
+poisoned locks and times out requests after 120s; LSP headers and server requests are handled;
+`file/write` responses only clean the saved snapshot and ignore other paths; TUI transcript
+scrolls with PageUp/PageDown; `.gitignore` supports `**`, path-scoped `*` and escaped `\!`/`\#`;
+tar archives cap entries and per-entry size; npm integrity accepts `sha1` and falls back to
+`shasum`. Audit hardening: workspace plugin MCP
 servers need trust approval; workspace config cannot change permission/providers/proxy/webSearch/
 hooksEnabled/allowActionTools; mutating tools refuse symlinked parents; workspace root variants
 are rejected; plugin names are validated; skill supporting files and MCP `{file:}` stay inside

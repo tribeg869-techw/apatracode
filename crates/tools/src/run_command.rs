@@ -166,13 +166,30 @@ fn run_blocking(command: &str, cwd: &Path, timeout_secs: u64) -> Result<ToolOutp
     Ok(ToolOutput { content })
 }
 
+/// Bytes kept per stream; the rest is drained without buffering.
+const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
+
 fn read_pipe(pipe: &mut Option<impl Read>) -> String {
     let Some(pipe) = pipe else {
         return String::new();
     };
-    let mut bytes = Vec::new();
-    let _ = pipe.read_to_end(&mut bytes);
-    String::from_utf8_lossy(&bytes).into_owned()
+    let mut kept: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                kept.extend_from_slice(&chunk[..read]);
+                if kept.len() > MAX_CAPTURE_BYTES * 2 {
+                    kept = kept.split_off(kept.len() - MAX_CAPTURE_BYTES);
+                }
+            }
+        }
+    }
+    if kept.len() > MAX_CAPTURE_BYTES {
+        kept = kept.split_off(kept.len() - MAX_CAPTURE_BYTES);
+    }
+    String::from_utf8_lossy(&kept).into_owned()
 }
 
 fn truncate_tail(text: &str) -> String {

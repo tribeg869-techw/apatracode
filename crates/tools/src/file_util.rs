@@ -218,8 +218,7 @@ fn match_segments(text: &[&str], parts: &[&str]) -> bool {
         }
         Some(part) => match text.split_first() {
             Some((first, rest)) => {
-                apatracode_skills::glob_match(first, part)
-                    && match_segments(rest, &parts[1..])
+                apatracode_skills::glob_match(first, part) && match_segments(rest, &parts[1..])
             }
             None => false,
         },
@@ -247,10 +246,7 @@ impl IgnoreRules {
                 Some(rest) => (true, rest),
                 None => match raw.strip_prefix("\\!") {
                     Some(literal) => (false, literal),
-                    None => (
-                        false,
-                        raw.strip_prefix("\\#").unwrap_or(raw.as_str()),
-                    ),
+                    None => (false, raw.strip_prefix("\\#").unwrap_or(raw.as_str())),
                 },
             };
             let dir_only = pattern.ends_with('/');

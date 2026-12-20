@@ -1403,7 +1403,10 @@ fn editor_save_response_keeps_edits_made_while_saving_dirty() {
     editor.open.as_mut().unwrap().draft = "three".into();
     editor.apply_save(&json!({"ok": true, "path": "a.rs", "sha256": "b".repeat(64)}));
     assert_eq!(editor.open.as_ref().unwrap().content, "two");
-    assert!(editor.dirty(), "edits after Save was clicked must stay dirty");
+    assert!(
+        editor.dirty(),
+        "edits after Save was clicked must stay dirty"
+    );
 
     // A response for a different path does not touch the open file.
     editor.apply_save(&json!({"ok": true, "path": "other.rs", "sha256": "c".repeat(64)}));
@@ -1417,7 +1420,10 @@ fn editor_save_response_keeps_edits_made_while_saving_dirty() {
         &json!({"exists": true, "path": "b.rs", "content": "bee", "sha256": "d".repeat(64)}),
     );
     editor.apply_save(&json!({"ok": true, "path": "a.rs", "sha256": "e".repeat(64)}));
-    assert_eq!(editor.open.as_ref().unwrap().base_sha256, Some("d".repeat(64)));
+    assert_eq!(
+        editor.open.as_ref().unwrap().base_sha256,
+        Some("d".repeat(64))
+    );
     assert!(!editor.dirty());
 }
 
