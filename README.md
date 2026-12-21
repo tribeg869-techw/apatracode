@@ -10,9 +10,10 @@ compaction, providers with fallback/usage/logs, a TUI and an egui desktop client
 
 ## Releases and installation
 
-v0.1 releases ship the terminal UI (`apatra`); the desktop app (`apatra-desktop`) follows in v0.2.
-Prebuilt artifacts are attached to GitHub releases by `.github/workflows/release.yml` (pushed `v*`
-tags publish a release; `workflow_dispatch` with `publish=false` is a build-only dry run). Current
+v0.2 releases ship the terminal UI (`apatra`) and the desktop app (`apatra-desktop`); v0.1.0
+shipped the terminal UI only. Prebuilt artifacts are attached to GitHub releases by
+`.github/workflows/release.yml` (pushed `v*` tags publish a release; `workflow_dispatch` with
+`publish=false` is a build-only dry run). Current
 release: [v0.1.0](https://github.com/tribeg869-techw/apatracode/releases/tag/v0.1.0).
 
 Quick install (Linux x86_64):
@@ -35,7 +36,8 @@ irm https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.ps
 ```
 
 `install.ps1` verifies `SHA256SUMS`, installs to `%LOCALAPPDATA%\Programs\Apatracode`, adds that
-folder to the user `PATH` and runs `apatra --version`.
+folder to the user `PATH` and runs `apatra --version`. The quick install scripts install the
+terminal UI `apatra`; for the desktop app use the artifacts below.
 
 Manual artifacts:
 
@@ -47,6 +49,20 @@ Manual artifacts:
   `apatracode-<version>-x86_64.AppImage` (`chmod +x` then run), or
   `apatracode-<version>-linux-x86_64.tar.zst` (`tar --zstd -xf ...`).
 - **Checksums**: every release includes `SHA256SUMS` (`sha256sum -c SHA256SUMS`).
+
+Desktop app (`apatra-desktop`, v0.2+):
+
+- **Windows x86_64**: `apatracode-desktop-<version>-windows-x86_64-setup.exe` (per-user NSIS
+  installer: installs to `%LOCALAPPDATA%\Programs\Apatracode Desktop` with a Start Menu shortcut)
+  or `apatracode-desktop-<version>-windows-x86_64.zip` (portable `apatra-desktop.exe` + README +
+  LICENSE).
+- **Linux x86_64**: `apatracode-desktop_<version>_amd64.deb`
+  (`sudo apt install ./apatracode-desktop_<version>_amd64.deb`; installs `/usr/bin/apatra-desktop`,
+  desktop entry and icon), `apatracode-desktop-<version>-x86_64.AppImage` (`chmod +x` then run), or
+  `apatracode-desktop-<version>-linux-x86_64.tar.zst` (`tar --zstd -xf ...`).
+- The desktop app is a GUI binary and needs a working X11/Wayland graphics stack on Linux; it
+  shares `config.jsonc`, credentials and session data with the terminal UI. GUI visual verification
+  on Linux/Windows is still deferred; packaging is build-verified only.
 
 **Unsigned builds:** no artifact is code-signed yet. On Windows, SmartScreen may show
 "Windows protected your PC" — choose **More info → Run anyway**. On Linux verify `SHA256SUMS`

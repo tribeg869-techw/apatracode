@@ -197,7 +197,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "apatra-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-client",
  "apatracode-config",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-client",
  "apatracode-config",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-config",
  "apatracode-core",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "serde",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-config",
  "apatracode-mcp",
@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-desktop-state"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-protocol",
  "serde_json",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-i18n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-config",
  "serde",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-config",
  "apatracode-tools",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-providers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-config",
  "futures-util",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-skills"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-config",
  "thiserror 2.0.21",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "apatracode-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apatracode-config",
  "apatracode-skills",
