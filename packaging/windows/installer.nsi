@@ -11,6 +11,9 @@ Unicode true
 !ifndef BINDIR
   !define BINDIR "target\release"
 !endif
+!ifndef REPO
+  !define REPO "."
+!endif
 
 !ifndef HWND_BROADCAST
   !define HWND_BROADCAST 0xffff
@@ -38,8 +41,8 @@ SetCompressor /SOLID lzma
 Section "Apatracode" SecMain
   SetOutPath "$INSTDIR"
   File "${BINDIR}\apatra.exe"
-  File "README.md"
-  File "LICENSE"
+  File "${REPO}\README.md"
+  File "${REPO}\LICENSE"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ; Add the install directory to the user PATH when it is missing.

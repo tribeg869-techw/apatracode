@@ -46,7 +46,7 @@ if (-not $makensis) { throw "makensis not found; install NSIS (choco install nsi
 
 Push-Location $repo
 try {
-    & $makensis "/DVERSION=$Version" "/DOUTFILE=$setup" "/DBINDIR=$BinDir" $nsi
+    & $makensis "/DVERSION=$Version" "/DOUTFILE=$setup" "/DBINDIR=$BinDir" "/DREPO=$repo" $nsi
     if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
 }
 finally {
