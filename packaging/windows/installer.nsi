@@ -2,6 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "StrFunc.nsh"
+${Using:StrFunc} StrStr
 
 !ifndef VERSION
   !define VERSION "0.0.0"
