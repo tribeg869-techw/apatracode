@@ -12,8 +12,12 @@ Unicode true
   !define BINDIR "target\release"
 !endif
 
-!define HWND_BROADCAST 0xffff
-!define WM_WININICHANGE 0x001A
+!ifndef HWND_BROADCAST
+  !define HWND_BROADCAST 0xffff
+!endif
+!ifndef WM_WININICHANGE
+  !define WM_WININICHANGE 0x001A
+!endif
 
 Name "Apatracode ${VERSION}"
 BrandingText "Apatracode ${VERSION}"
