@@ -37,19 +37,16 @@ jobs:
             libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev \
             libxrandr-dev libfontconfig1-dev libfreetype6-dev
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build apatra and apatra-desktop
-        run: cargo build --release --locked -p apatracode-cli -p apatra-desktop
-      - name: Package Linux artifacts
+      - name: Build apatra-desktop
+        run: cargo build --release --locked -p apatra-desktop
+      - name: Package Linux desktop artifacts
         run: |
           case "$TAG" in
             v*) ;;
             *) echo "tag must start with v: $TAG" >&2; exit 1 ;;
           esac
           version="${TAG#v}"
-          packaging/linux/package.sh "$version" target/release/apatra dist
           packaging/linux/package-desktop.sh "$version" target/release/apatra-desktop dist
-      - name: Include install scripts
-        run: install -m 0644 install.sh install.ps1 dist/
       - uses: actions/upload-artifact@v4
         with:
           name: linux-artifacts
@@ -61,17 +58,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build apatra and apatra-desktop
-        run: cargo build --release --locked -p apatracode-cli -p apatra-desktop
+      - name: Build apatra-desktop
+        run: cargo build --release --locked -p apatra-desktop
       - name: Install NSIS
         run: choco install nsis -y --no-progress
-      - name: Package Windows artifacts
+      - name: Package Windows desktop artifacts
         shell: pwsh
         run: |
           $tag = $env:TAG
           if (-not $tag.StartsWith("v")) { throw "tag must start with v: $tag" }
           $version = $tag.Substring(1)
-          ./packaging/windows/package.ps1 -Version $version
           ./packaging/windows/package-desktop.ps1 -Version $version
       - uses: actions/upload-artifact@v4
         with:

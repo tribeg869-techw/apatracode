@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:#111;overflow:hidden}
+#v{position:relative;width:100vw;height:100vh;overflow:hidden}
+#i{position:absolute;transform-origin:0 0}
+</style></head><body>
+<div id="v"><img id="i" src="1218-031759-d0156348-25794.webp"></div>
+<script>
+const img = document.getElementById('i');
+img.onload = () => {
+  const zoom = 2.6;
+  const x = 0.70, y = 0.05, w = 0.30, h = 0.90;
+  img.style.width = (img.naturalWidth * zoom) + 'px';
+  img.style.height = 'auto';
+  img.style.left = (-x * img.naturalWidth * zoom) + 'px';
+  img.style.top  = (-y * img.naturalHeight * zoom) + 'px';
+  document.title = img.naturalWidth + 'x' + img.naturalHeight;
+};
+</script></body></html>

@@ -3,55 +3,22 @@
 A coding agent for the terminal and the desktop, written in pure Rust. One engine, one protocol,
 two clients: the terminal UI (`apatra`) and the desktop app (`apatra-desktop`).
 
-Status: **M1–M6 complete; post-M5 improvement Phases 1–8 complete; v0.2.0 released (terminal UI + desktop app)**.
+Status: **M1–M6 complete; post-M5 improvement Phases 1–8 complete; v0.2.0 released (desktop app; terminal UI built from source)**.
 Reads, writes and edits files with history/restore, runs shell commands and background jobs with
 approval, git and web tools, config.jsonc + credentials, permission presets, MCP, skills,
 compaction, providers with fallback/usage/logs, a TUI and an egui desktop client.
 
 ## Releases and installation
 
-v0.2 releases ship the terminal UI (`apatra`) and the desktop app (`apatra-desktop`); v0.1.0
-shipped the terminal UI only. Prebuilt artifacts are attached to GitHub releases by
-`.github/workflows/release.yml` (pushed `v*` tags publish a release; `workflow_dispatch` with
-`publish=false` is a build-only dry run). Current
-release: [v0.2.0](https://github.com/tribeg869-techw/apatracode/releases/tag/v0.2.0) (v0.1.0 shipped
-the terminal UI only).
+Releases ship the desktop app (`apatra-desktop`) only. Prebuilt desktop artifacts are attached to
+GitHub releases by `.github/workflows/release.yml` (pushed `v*` tags publish a release;
+`workflow_dispatch` with `publish=false` is a build-only dry run). Current
+release: [v0.2.0](https://github.com/tribeg869-techw/apatracode/releases/tag/v0.2.0).
 
-Quick install (Linux x86_64):
+The terminal UI (`apatra`) is built from source (see below); no prebuilt terminal release
+artifacts are published.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.sh | sh
-# pin a version:
-curl -fsSL https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.sh | sh -s -- v0.2.0
-```
-
-`install.sh` downloads the release `.tar.zst`, checks it against `SHA256SUMS`, installs `apatra` to
-`~/.local/bin` (or `/usr/local/bin` when run as root) and runs `apatra --version`. It needs
-`curl`/`wget` and `tar` with `--zstd` or the `zstd` command.
-
-Quick install (Windows x86_64, PowerShell):
-
-```powershell
-irm https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.ps1 | iex
-# or pinned: powershell -ExecutionPolicy Bypass -File install.ps1 -Version v0.2.0
-```
-
-`install.ps1` verifies `SHA256SUMS`, installs to `%LOCALAPPDATA%\Programs\Apatracode`, adds that
-folder to the user `PATH` and runs `apatra --version`. The quick install scripts install the
-terminal UI `apatra`; for the desktop app use the artifacts below.
-
-Manual artifacts:
-
-- **Windows x86_64**: `apatracode-<version>-windows-x86_64-setup.exe` (per-user NSIS installer:
-  installs to `%LOCALAPPDATA%\Programs\Apatracode`, adds that folder to the user `PATH` and a Start
-  Menu shortcut) or `apatracode-<version>-windows-x86_64.zip` (portable `apatra.exe` + README +
-  LICENSE).
-- **Linux x86_64**: `apatracode_<version>_amd64.deb` (`sudo apt install ./apatracode_<version>_amd64.deb`),
-  `apatracode-<version>-x86_64.AppImage` (`chmod +x` then run), or
-  `apatracode-<version>-linux-x86_64.tar.zst` (`tar --zstd -xf ...`).
-- **Checksums**: every release includes `SHA256SUMS` (`sha256sum -c SHA256SUMS`).
-
-Desktop app (`apatra-desktop`, v0.2+):
+Desktop app (`apatra-desktop`):
 
 - **Windows x86_64**: `apatracode-desktop-<version>-windows-x86_64-setup.exe` (per-user NSIS
   installer: installs to `%LOCALAPPDATA%\Programs\Apatracode Desktop` with a Start Menu shortcut)
@@ -61,6 +28,7 @@ Desktop app (`apatra-desktop`, v0.2+):
   (`sudo apt install ./apatracode-desktop_<version>_amd64.deb`; installs `/usr/bin/apatra-desktop`,
   desktop entry and icon), `apatracode-desktop-<version>-x86_64.AppImage` (`chmod +x` then run), or
   `apatracode-desktop-<version>-linux-x86_64.tar.zst` (`tar --zstd -xf ...`).
+- **Checksums**: every release includes `SHA256SUMS` (`sha256sum -c SHA256SUMS`).
 - The desktop app is a GUI binary and needs a working X11/Wayland graphics stack on Linux; it
   shares `config.jsonc`, credentials and session data with the terminal UI. GUI visual verification
   on Linux/Windows is still deferred; packaging is build-verified only.
@@ -72,13 +40,13 @@ before installing.
 ## Build from source
 
 ```sh
-cargo build --release -p apatracode-cli      # binary: target/release/apatra
+cargo build --release -p apatracode-cli      # binary: target/release/apatra (terminal UI)
 cargo build --release -p apatra-desktop      # binary: target/release/apatra-desktop
 ```
 
-Local packaging helpers: `packaging/linux/package.sh <version> <apatra> <out-dir>` builds the
-Linux artifacts and `packaging/windows/package.ps1 -Version <version>` builds the Windows zip and
-NSIS installer (needs `makensis`).
+Local packaging helpers: `packaging/linux/package-desktop.sh <version> <apatra-desktop> <out-dir>`
+builds the Linux desktop artifacts and `packaging/windows/package-desktop.ps1 -Version <version>`
+builds the Windows desktop zip and NSIS installer (needs `makensis`).
 
 Configuration lives in the data directory (`APATRACODE_DATA_DIR`, else XDG data dir):
 `config.jsonc` (comments and trailing commas allowed) and `credentials.json` (mode 0600 on unix).
@@ -633,10 +601,9 @@ their root; MCP tools are always execute-risk (server annotations are hints only
 environments inherit only non-sensitive variables plus explicit env; OAuth uses OS randomness;
 proxy URLs are validated at config load. M6 packaging/publishing is complete: release v0.2.0
 (https://github.com/tribeg869-techw/apatracode/releases/tag/v0.2.0) ships unsigned artifacts for
-the terminal UI `apatra` and the desktop app `apatra-desktop`: Windows NSIS installers + portable
-zips, Linux `.deb`/`.AppImage`/`.tar.zst`, quick installers `install.sh`/`install.ps1` for the
-terminal UI, and `SHA256SUMS`; v0.1.0 was the terminal-UI-only release. Phase 8 (plugins/LSP) is
-also complete.
+the desktop app `apatra-desktop`: Windows NSIS installer + portable zip, Linux
+`.deb`/`.AppImage`/`.tar.zst`, and `SHA256SUMS`. Releases are desktop-only; the terminal UI
+`apatra` is built from source. Phase 8 (plugins/LSP) is also complete.
 
 ## License
 
