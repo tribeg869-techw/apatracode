@@ -18,6 +18,27 @@ release: [v0.2.0](https://github.com/tribeg869-techw/apatracode/releases/tag/v0.
 The terminal UI (`apatra`) is built from source (see below); no prebuilt terminal release
 artifacts are published.
 
+Quick install the terminal UI from source (requires Rust/cargo; the helper scripts live in this
+repository and are not attached to GitHub releases):
+
+```sh
+# Linux
+curl -fsSL https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.sh | sh
+# pin a source tag:
+curl -fsSL https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.sh | sh -s -- v0.2.0
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.ps1 | iex
+# or pinned: powershell -ExecutionPolicy Bypass -File install.ps1 -Version v0.2.0
+```
+
+`install.sh` downloads the source archive, runs `cargo build --release --locked -p apatracode-cli`,
+installs `apatra` to `~/.local/bin` (or `/usr/local/bin` as root) and runs `apatra --version`.
+`install.ps1` does the same on Windows, installing to `%LOCALAPPDATA%\Programs\Apatracode` and
+adding that folder to the user `PATH`.
+
 Desktop app (`apatra-desktop`):
 
 - **Windows x86_64**: `apatracode-desktop-<version>-windows-x86_64-setup.exe` (per-user NSIS
