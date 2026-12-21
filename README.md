@@ -15,6 +15,30 @@ Prebuilt artifacts are attached to GitHub releases by `.github/workflows/release
 tags publish a release; `workflow_dispatch` with `publish=false` is a build-only dry run). Current
 release: [v0.1.0](https://github.com/tribeg869-techw/apatracode/releases/tag/v0.1.0).
 
+Quick install (Linux x86_64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.sh | sh
+# pin a version:
+curl -fsSL https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.sh | sh -s -- v0.1.0
+```
+
+`install.sh` downloads the release `.tar.zst`, checks it against `SHA256SUMS`, installs `apatra` to
+`~/.local/bin` (or `/usr/local/bin` when run as root) and runs `apatra --version`. It needs
+`curl`/`wget` and `tar` with `--zstd` or the `zstd` command.
+
+Quick install (Windows x86_64, PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.ps1 | iex
+# or pinned: powershell -ExecutionPolicy Bypass -File install.ps1 -Version v0.1.0
+```
+
+`install.ps1` verifies `SHA256SUMS`, installs to `%LOCALAPPDATA%\Programs\Apatracode`, adds that
+folder to the user `PATH` and runs `apatra --version`.
+
+Manual artifacts:
+
 - **Windows x86_64**: `apatracode-<version>-windows-x86_64-setup.exe` (per-user NSIS installer:
   installs to `%LOCALAPPDATA%\Programs\Apatracode`, adds that folder to the user `PATH` and a Start
   Menu shortcut) or `apatracode-<version>-windows-x86_64.zip` (portable `apatra.exe` + README +

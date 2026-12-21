@@ -45,6 +45,8 @@ jobs:
           esac
           version="${TAG#v}"
           packaging/linux/package.sh "$version" target/release/apatra dist
+      - name: Include install scripts
+        run: install -m 0644 install.sh install.ps1 dist/
       - uses: actions/upload-artifact@v4
         with:
           name: linux-artifacts
