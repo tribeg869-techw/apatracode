@@ -3,7 +3,7 @@
 A coding agent for the terminal and the desktop, written in pure Rust. One engine, one protocol,
 two clients: the terminal UI (`apatra`) and the desktop app (`apatra-desktop`).
 
-Status: **M1–M6 complete; post-M5 improvement Phases 1–8 complete; v0.1.0 released (terminal UI; desktop app due in v0.2)**.
+Status: **M1–M6 complete; post-M5 improvement Phases 1–8 complete; v0.2.0 released (terminal UI + desktop app)**.
 Reads, writes and edits files with history/restore, runs shell commands and background jobs with
 approval, git and web tools, config.jsonc + credentials, permission presets, MCP, skills,
 compaction, providers with fallback/usage/logs, a TUI and an egui desktop client.
@@ -14,14 +14,15 @@ v0.2 releases ship the terminal UI (`apatra`) and the desktop app (`apatra-deskt
 shipped the terminal UI only. Prebuilt artifacts are attached to GitHub releases by
 `.github/workflows/release.yml` (pushed `v*` tags publish a release; `workflow_dispatch` with
 `publish=false` is a build-only dry run). Current
-release: [v0.1.0](https://github.com/tribeg869-techw/apatracode/releases/tag/v0.1.0).
+release: [v0.2.0](https://github.com/tribeg869-techw/apatracode/releases/tag/v0.2.0) (v0.1.0 shipped
+the terminal UI only).
 
 Quick install (Linux x86_64):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.sh | sh
 # pin a version:
-curl -fsSL https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.sh | sh -s -- v0.1.0
+curl -fsSL https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.sh | sh -s -- v0.2.0
 ```
 
 `install.sh` downloads the release `.tar.zst`, checks it against `SHA256SUMS`, installs `apatra` to
@@ -32,7 +33,7 @@ Quick install (Windows x86_64, PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/tribeg869-techw/apatracode/main/install.ps1 | iex
-# or pinned: powershell -ExecutionPolicy Bypass -File install.ps1 -Version v0.1.0
+# or pinned: powershell -ExecutionPolicy Bypass -File install.ps1 -Version v0.2.0
 ```
 
 `install.ps1` verifies `SHA256SUMS`, installs to `%LOCALAPPDATA%\Programs\Apatracode`, adds that
@@ -630,11 +631,12 @@ hooksEnabled/allowActionTools; mutating tools refuse symlinked parents; workspac
 are rejected; plugin names are validated; skill supporting files and MCP `{file:}` stay inside
 their root; MCP tools are always execute-risk (server annotations are hints only); MCP child
 environments inherit only non-sensitive variables plus explicit env; OAuth uses OS randomness;
-proxy URLs are validated at config load. M6 packaging/publishing is complete: v0.1.0
-(https://github.com/tribeg869-techw/apatracode/releases/tag/v0.1.0) ships unsigned Windows `.exe`
-installer + portable zip, Linux `.deb`/`.AppImage`/`.tar.zst` and `SHA256SUMS` built by
-`.github/workflows/release.yml` from tag `v0.1.0`; the desktop app is scheduled for v0.2. Phase 8
-(plugins/LSP) is also complete.
+proxy URLs are validated at config load. M6 packaging/publishing is complete: release v0.2.0
+(https://github.com/tribeg869-techw/apatracode/releases/tag/v0.2.0) ships unsigned artifacts for
+the terminal UI `apatra` and the desktop app `apatra-desktop`: Windows NSIS installers + portable
+zips, Linux `.deb`/`.AppImage`/`.tar.zst`, quick installers `install.sh`/`install.ps1` for the
+terminal UI, and `SHA256SUMS`; v0.1.0 was the terminal-UI-only release. Phase 8 (plugins/LSP) is
+also complete.
 
 ## License
 
