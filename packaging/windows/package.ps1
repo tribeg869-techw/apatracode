@@ -28,9 +28,25 @@ Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
 $nsi = Join-Path $PSScriptRoot "installer.nsi"
 $setup = Join-Path $OutDir "apatracode-$Version-windows-x86_64-setup.exe"
 if (Test-Path $setup) { Remove-Item -Force $setup }
+
+$makensis = $null
+$command = Get-Command makensis.exe -ErrorAction SilentlyContinue
+if ($command) { $makensis = $command.Source }
+if (-not $makensis) {
+    $candidates = @(
+        "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+        "$env:ProgramFiles\NSIS\makensis.exe",
+        "$env:ChocolateyInstall\bin\makensis.exe"
+    )
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path $candidate)) { $makensis = $candidate; break }
+    }
+}
+if (-not $makensis) { throw "makensis not found; install NSIS (choco install nsis)" }
+
 Push-Location $repo
 try {
-    & makensis "/DVERSION=$Version" "/DOUTFILE=$setup" "/DBINDIR=$BinDir" $nsi
+    & $makensis "/DVERSION=$Version" "/DOUTFILE=$setup" "/DBINDIR=$BinDir" $nsi
     if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
 }
 finally {
