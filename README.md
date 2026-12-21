@@ -8,12 +8,35 @@ Reads, writes and edits files with history/restore, runs shell commands and back
 approval, git and web tools, config.jsonc + credentials, permission presets, MCP, skills,
 compaction, providers with fallback/usage/logs, a TUI and an egui desktop client.
 
+## Releases and installation
+
+v0.1 releases ship the terminal UI (`apatra`); the desktop app (`apatra-desktop`) follows in v0.2.
+Prebuilt artifacts are attached to GitHub releases by `.github/workflows/release.yml` (pushed `v*`
+tags publish a release; `workflow_dispatch` with `publish=false` is a build-only dry run):
+
+- **Windows x86_64**: `apatracode-<version>-windows-x86_64-setup.exe` (per-user NSIS installer:
+  installs to `%LOCALAPPDATA%\Programs\Apatracode`, adds that folder to the user `PATH` and a Start
+  Menu shortcut) or `apatracode-<version>-windows-x86_64.zip` (portable `apatra.exe` + README +
+  LICENSE).
+- **Linux x86_64**: `apatracode_<version>_amd64.deb` (`sudo apt install ./apatracode_<version>_amd64.deb`),
+  `apatracode-<version>-x86_64.AppImage` (`chmod +x` then run), or
+  `apatracode-<version>-linux-x86_64.tar.zst` (`tar --zstd -xf ...`).
+- **Checksums**: every release includes `SHA256SUMS` (`sha256sum -c SHA256SUMS`).
+
+**Unsigned builds:** no artifact is code-signed yet. On Windows, SmartScreen may show
+"Windows protected your PC" — choose **More info → Run anyway**. On Linux verify `SHA256SUMS`
+before installing.
+
 ## Build from source
 
 ```sh
 cargo build --release -p apatracode-cli      # binary: target/release/apatra
 cargo build --release -p apatra-desktop      # binary: target/release/apatra-desktop
 ```
+
+Local packaging helpers: `packaging/linux/package.sh <version> <apatra> <out-dir>` builds the
+Linux artifacts and `packaging/windows/package.ps1 -Version <version>` builds the Windows zip and
+NSIS installer (needs `makensis`).
 
 Configuration lives in the data directory (`APATRACODE_DATA_DIR`, else XDG data dir):
 `config.jsonc` (comments and trailing commas allowed) and `credentials.json` (mode 0600 on unix).
