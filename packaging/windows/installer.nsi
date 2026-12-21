@@ -1,6 +1,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "StrFunc.nsh"
 
 !ifndef VERSION
   !define VERSION "0.0.0"
@@ -50,7 +51,7 @@ Section "Apatracode" SecMain
   ${If} $0 == ""
     StrCpy $0 "$INSTDIR"
   ${Else}
-    StrStr $1 $0 "$INSTDIR"
+    ${StrStr} $1 $0 "$INSTDIR"
     ${If} $1 == 0
       StrCpy $0 "$0;$INSTDIR"
     ${EndIf}
