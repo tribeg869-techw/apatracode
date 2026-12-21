@@ -3,7 +3,7 @@
 A coding agent for the terminal and the desktop, written in pure Rust. One engine, one protocol,
 two clients: the terminal UI (`apatra`) and the desktop app (`apatra-desktop`).
 
-Status: **M1–M5 complete; post-M5 improvement Phases 1–8 complete; M6 (packaging/publishing) parked pending the author's decision**.
+Status: **M1–M6 complete; post-M5 improvement Phases 1–8 complete; v0.1.0 released (terminal UI; desktop app due in v0.2)**.
 Reads, writes and edits files with history/restore, runs shell commands and background jobs with
 approval, git and web tools, config.jsonc + credentials, permission presets, MCP, skills,
 compaction, providers with fallback/usage/logs, a TUI and an egui desktop client.
@@ -12,7 +12,8 @@ compaction, providers with fallback/usage/logs, a TUI and an egui desktop client
 
 v0.1 releases ship the terminal UI (`apatra`); the desktop app (`apatra-desktop`) follows in v0.2.
 Prebuilt artifacts are attached to GitHub releases by `.github/workflows/release.yml` (pushed `v*`
-tags publish a release; `workflow_dispatch` with `publish=false` is a build-only dry run):
+tags publish a release; `workflow_dispatch` with `publish=false` is a build-only dry run). Current
+release: [v0.1.0](https://github.com/tribeg869-techw/apatracode/releases/tag/v0.1.0).
 
 - **Windows x86_64**: `apatracode-<version>-windows-x86_64-setup.exe` (per-user NSIS installer:
   installs to `%LOCALAPPDATA%\Programs\Apatracode`, adds that folder to the user `PATH` and a Start
@@ -589,7 +590,11 @@ hooksEnabled/allowActionTools; mutating tools refuse symlinked parents; workspac
 are rejected; plugin names are validated; skill supporting files and MCP `{file:}` stay inside
 their root; MCP tools are always execute-risk (server annotations are hints only); MCP child
 environments inherit only non-sensitive variables plus explicit env; OAuth uses OS randomness;
-proxy URLs are validated at config load. M6 packaging/publishing is parked pending user decision. Phase 8 (plugins/LSP) is also complete.
+proxy URLs are validated at config load. M6 packaging/publishing is complete: v0.1.0
+(https://github.com/tribeg869-techw/apatracode/releases/tag/v0.1.0) ships unsigned Windows `.exe`
+installer + portable zip, Linux `.deb`/`.AppImage`/`.tar.zst` and `SHA256SUMS` built by
+`.github/workflows/release.yml` from tag `v0.1.0`; the desktop app is scheduled for v0.2. Phase 8
+(plugins/LSP) is also complete.
 
 ## License
 
