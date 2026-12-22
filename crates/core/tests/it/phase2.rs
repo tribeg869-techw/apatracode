@@ -256,6 +256,7 @@ async fn usage_cost_and_context_breakdown() {
         vision: false,
         input_price: Some(1.5),
         output_price: Some(6.0),
+        cache_input_price: None,
         thinking: None,
         tools: Default::default(),
     }];

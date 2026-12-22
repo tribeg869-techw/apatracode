@@ -2407,10 +2407,28 @@ async fn call_tool_with_access(
             (path.clone(), bytes)
         })
         .collect();
+    run_plugin_hooks_with_access(
+        access,
+        ctx.session_id,
+        ctx.cwd,
+        "before_tool",
+        ctx.cancel,
+        events,
+    )
+    .await?;
     let mut outcome = match tool.execute(call.arguments.clone(), ctx.cwd).await {
         Ok(output) => (true, output.content),
         Err(err) => (false, err.to_string()),
     };
+    run_plugin_hooks_with_access(
+        access,
+        ctx.session_id,
+        ctx.cwd,
+        "after_tool",
+        ctx.cancel,
+        events,
+    )
+    .await?;
     let data_dir = access.with_engine(|engine| engine.config.data_dir()).await;
     if outcome.0
         && let Some(data_dir) = &data_dir
@@ -2902,6 +2920,7 @@ async fn run_turn_with_access(
                     &target.model,
                     input_tokens,
                     output_tokens,
+                    cached_tokens,
                 );
                 let usage = engine.usage.entry(session_id.clone()).or_default();
                 usage.input_tokens += input_tokens as u64;
@@ -3283,10 +3302,17 @@ fn calculate_cost(
     model: &str,
     input_tokens: u32,
     output_tokens: u32,
+    cached_tokens: u32,
 ) -> Option<f64> {
-    let (input_price, output_price) = config.model_prices(model)?;
+    let entry = config.model_entry(model)?;
+    let input_price = entry.input_price?;
+    let output_price = entry.output_price?;
+    let cache_price = entry.cache_input_price.unwrap_or(input_price);
+    let cached = cached_tokens.min(input_tokens) as f64;
+    let billable_input = (input_tokens as f64 - cached).max(0.0);
     Some(
-        input_tokens as f64 / 1_000_000.0 * input_price
+        billable_input / 1_000_000.0 * input_price
+            + cached / 1_000_000.0 * cache_price
             + output_tokens as f64 / 1_000_000.0 * output_price,
     )
 }
@@ -3375,5 +3401,33 @@ mod rule_matches_tests {
             deny: vec!["run_command".into()],
         };
         assert!(!tool_filter_allows(&deny_wins, &shell));
+    }
+}
+
+#[cfg(test)]
+mod cost_tests {
+    use super::calculate_cost;
+    use apatracode_config::{Config, ModelConfig};
+
+    #[test]
+    fn cost_uses_cache_price_for_cached_tokens_and_input_price_fallback() {
+        let mut config = Config::default();
+        config.providers.get_mut("openai").unwrap().models = vec![ModelConfig {
+            id: "m".into(),
+            context_window: Some(128_000),
+            reasoning: false,
+            vision: false,
+            input_price: Some(10.0),
+            output_price: Some(20.0),
+            cache_input_price: Some(1.0),
+            thinking: None,
+            tools: Default::default(),
+        }];
+        let cost = calculate_cost(&config, "m", 1_000_000, 0, 400_000).unwrap();
+        assert!((cost - 6.4).abs() < 1e-9, "{cost}");
+        config.providers.get_mut("openai").unwrap().models[0].cache_input_price = None;
+        let cost = calculate_cost(&config, "m", 1_000_000, 10, 400_000).unwrap();
+        assert!((cost - 10.0002).abs() < 1e-9, "{cost}");
+        assert!(calculate_cost(&config, "missing", 1, 1, 0).is_none());
     }
 }

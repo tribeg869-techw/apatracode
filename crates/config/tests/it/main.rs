@@ -96,6 +96,7 @@ fn save_and_load_round_trip_and_credentials_mode() {
                 vision: false,
                 input_price: None,
                 output_price: None,
+                cache_input_price: None,
                 thinking: None,
                 tools: Default::default(),
             }],
@@ -249,6 +250,7 @@ fn context_window_priority_and_validation() {
         vision: false,
         input_price: Some(1.5),
         output_price: Some(6.0),
+        cache_input_price: None,
         thinking: Some("medium".into()),
         tools: ToolFilter {
             allow: vec!["read_file".into()],

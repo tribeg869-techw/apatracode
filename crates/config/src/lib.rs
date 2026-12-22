@@ -59,6 +59,8 @@ pub struct ModelConfig {
     #[serde(default)]
     pub output_price: Option<f64>,
     #[serde(default)]
+    pub cache_input_price: Option<f64>,
+    #[serde(default)]
     pub thinking: Option<String>,
     #[serde(default)]
     pub tools: ToolFilter,

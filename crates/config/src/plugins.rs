@@ -38,6 +38,8 @@ pub struct PluginCommand {
 pub enum HookEvent {
     BeforeTurn,
     AfterTurn,
+    BeforeTool,
+    AfterTool,
 }
 
 impl HookEvent {
@@ -45,6 +47,8 @@ impl HookEvent {
         match self {
             Self::BeforeTurn => "before_turn",
             Self::AfterTurn => "after_turn",
+            Self::BeforeTool => "before_tool",
+            Self::AfterTool => "after_tool",
         }
     }
 }
@@ -117,6 +121,10 @@ fn relative_inside(directory: &Path, relative: &str, label: &str) -> Result<Path
 }
 
 /// Parses and validates one plugin bundle directory.
+pub fn check_plugin_dir(directory: &Path) -> Result<PluginBundle, String> {
+    load_manifest(directory, PluginScope::Global).map_err(|error| error.to_string())
+}
+
 pub fn load_manifest(directory: &Path, scope: PluginScope) -> Result<PluginBundle, ConfigError> {
     let manifest_path = directory.join("plugin.json");
     let text = fs::read_to_string(&manifest_path).map_err(|error| {

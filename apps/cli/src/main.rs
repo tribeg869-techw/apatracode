@@ -186,9 +186,38 @@ impl AnimState {
     }
 }
 
+fn plugin_check_command(args: &[String]) -> Result<String, String> {
+    if args.first().map(String::as_str) != Some("check") {
+        return Err("usage: apatra plugin check <plugin-dir>".into());
+    }
+    let directory = args
+        .get(1)
+        .ok_or_else(|| "usage: apatra plugin check <plugin-dir>".to_string())?;
+    let bundle = apatracode_config::plugins::check_plugin_dir(Path::new(directory))?;
+    Ok(format!(
+        "plugin `{}` ok (skills: {}, instructions: {}, commands: {}, hooks: {}, mcp servers: {})",
+        bundle.name,
+        usize::from(bundle.skills.is_some()),
+        bundle.instructions.len(),
+        bundle.commands.len(),
+        bundle.hooks.len(),
+        bundle.mcp.servers.len(),
+    ))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let help_language = help_language();
+    if args.first().map(String::as_str) == Some("plugin") {
+        match plugin_check_command(&args[1..]) {
+            Ok(message) => println!("{message}"),
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let mut dir: Option<String> = None;
     let mut continue_flag = false;
     let mut session: Option<String> = None;
@@ -1851,5 +1880,38 @@ mod diff_tests {
         let lines = styled_diff_lines(diff, 2);
         assert_eq!(lines.len(), 3);
         assert!(lines[2].to_string().contains("3 more lines"));
+    }
+}
+
+#[cfg(test)]
+mod plugin_check_tests {
+    use super::plugin_check_command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn plugin_check_validates_manifest_and_reports_usage() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("apatra-plugin-check-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            r#"{"name":"demo","version":"1.0","description":"demo"}"#,
+        )
+        .unwrap();
+        let output =
+            plugin_check_command(&[String::from("check"), dir.display().to_string()]).unwrap();
+        assert!(output.contains("plugin `demo` ok"), "{output}");
+
+        std::fs::write(dir.join("plugin.json"), "{}").unwrap();
+        let error =
+            plugin_check_command(&[String::from("check"), dir.display().to_string()]).unwrap_err();
+        assert!(
+            error.contains("name") || error.contains("manifest"),
+            "{error}"
+        );
+        assert!(plugin_check_command(&[String::from("other")]).is_err());
     }
 }
