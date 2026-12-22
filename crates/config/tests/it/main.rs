@@ -4,8 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use apatracode_config::{
     AgentConfig, Config, Credentials, FallbackTarget, Language, McpServerConfig, ModelConfig,
-    PermissionPreset, ProviderConfig, ProviderService, load, load_layered_with_env, mask_key,
-    resolve_model_with_env, save_config, save_credentials,
+    PermissionPreset, ProviderConfig, ProviderService, ToolFilter, load, load_layered_with_env,
+    mask_key, resolve_model_with_env, save_config, save_credentials,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -97,6 +97,7 @@ fn save_and_load_round_trip_and_credentials_mode() {
                 input_price: None,
                 output_price: None,
                 thinking: None,
+                tools: Default::default(),
             }],
         },
     );
@@ -249,6 +250,10 @@ fn context_window_priority_and_validation() {
         input_price: Some(1.5),
         output_price: Some(6.0),
         thinking: Some("medium".into()),
+        tools: ToolFilter {
+            allow: vec!["read_file".into()],
+            deny: vec!["run_command".into()],
+        },
     }];
     assert_eq!(config.context_window_with("m", Some(64_000)), 32_000);
     config.learned_context_windows.insert("m".into(), 48_000);
@@ -258,6 +263,10 @@ fn context_window_priority_and_validation() {
     assert_eq!(config.context_window_with("other", Some(64_000)), 64_000);
     assert_eq!(config.context_window("unknown"), 128_000);
     assert_eq!(config.model_prices("m"), Some((1.5, 6.0)));
+    let filter = config.model_tool_filter("m").expect("model tools");
+    assert_eq!(filter.allow, vec!["read_file"]);
+    assert_eq!(filter.deny, vec!["run_command"]);
+    assert!(config.model_tool_filter("unknown").is_none());
     assert_eq!(
         config.thinking_for("openai", "m").as_deref(),
         Some("medium")

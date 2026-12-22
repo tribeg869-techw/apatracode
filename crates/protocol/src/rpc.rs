@@ -13,6 +13,7 @@ pub const SESSION_SET_AUTOCOMPACT: &str = "session/set_autocompact";
 pub const SESSION_COST: &str = "session/cost";
 pub const WORKSPACE_INIT_AGENTS: &str = "workspace/init_agents";
 pub const DOCTOR_RUN: &str = "doctor/run";
+pub const SERVICE_STATUS: &str = "service/status";
 pub const LOG_GET: &str = "log/get";
 pub const LOG_CLEAR: &str = "log/clear";
 pub const LOG_EXPORT: &str = "log/export";

@@ -3029,3 +3029,120 @@ pub fn model_choices(provider_id: &str, details: &Value) -> Vec<(String, String)
     }
     out
 }
+
+// ---------- Command palette ----------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteItem {
+    pub id: String,
+    pub label: String,
+    pub hint: String,
+}
+
+#[derive(Debug, Default)]
+pub struct PaletteState {
+    pub open: bool,
+    pub query: String,
+    pub selected: usize,
+    pub items: Vec<PaletteItem>,
+}
+
+impl PaletteState {
+    pub fn open_with(&mut self, items: Vec<PaletteItem>) {
+        self.open = true;
+        self.query.clear();
+        self.selected = 0;
+        self.items = items;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.query.clear();
+        self.selected = 0;
+    }
+
+    pub fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.selected = 0;
+    }
+
+    pub fn filtered(&self) -> Vec<PaletteItem> {
+        let query = self.query.trim().to_lowercase();
+        self.items
+            .iter()
+            .filter(|item| {
+                query.is_empty()
+                    || query.split_whitespace().all(|word| {
+                        format!("{} {}", item.label, item.hint)
+                            .to_lowercase()
+                            .contains(word)
+                    })
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn move_selection(&mut self, delta: i32) {
+        let len = self.filtered().len();
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        let current = self.selected.min(len - 1) as i32;
+        self.selected = (current + delta).rem_euclid(len as i32) as usize;
+    }
+
+    pub fn selected_item(&self) -> Option<PaletteItem> {
+        let items = self.filtered();
+        if items.is_empty() {
+            return None;
+        }
+        items.get(self.selected.min(items.len() - 1)).cloned()
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+
+    fn items() -> Vec<PaletteItem> {
+        vec![
+            PaletteItem {
+                id: "settings".into(),
+                label: "Open settings".into(),
+                hint: "Ctrl+,".into(),
+            },
+            PaletteItem {
+                id: "new_task".into(),
+                label: "New task".into(),
+                hint: "Ctrl+N".into(),
+            },
+            PaletteItem {
+                id: "compact".into(),
+                label: "Compact now".into(),
+                hint: "context".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn palette_filters_selects_and_wraps() {
+        let mut palette = PaletteState::default();
+        palette.open_with(items());
+        assert_eq!(palette.filtered().len(), 3);
+        assert_eq!(palette.selected_item().unwrap().id, "settings");
+        palette.set_query("compact".into());
+        assert_eq!(palette.filtered().len(), 1);
+        assert_eq!(palette.selected_item().unwrap().id, "compact");
+        palette.set_query("new".into());
+        palette.move_selection(1);
+        assert_eq!(palette.selected_item().unwrap().id, "new_task");
+        palette.set_query("missing".into());
+        assert!(palette.selected_item().is_none());
+        palette.move_selection(1);
+        assert_eq!(palette.selected, 0);
+        palette.close();
+        assert!(!palette.open);
+        assert!(palette.query.is_empty());
+    }
+}

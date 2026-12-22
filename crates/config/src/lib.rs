@@ -60,6 +60,8 @@ pub struct ModelConfig {
     pub output_price: Option<f64>,
     #[serde(default)]
     pub thinking: Option<String>,
+    #[serde(default)]
+    pub tools: ToolFilter,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -602,6 +604,10 @@ impl Config {
             (Some(input), Some(output)) => Some((input, output)),
             _ => None,
         }
+    }
+
+    pub fn model_tool_filter(&self, model: &str) -> Option<&ToolFilter> {
+        self.model_entry(model).map(|entry| &entry.tools)
     }
 
     pub fn validate(&self) -> Result<(), String> {

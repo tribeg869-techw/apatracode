@@ -364,9 +364,7 @@ async fn rpcs_complete_while_turn_is_running() {
     .await;
     for _ in 0..8 {
         let value = read_value(&mut r).await;
-        if value["method"] == "turn/event"
-            && value["params"]["event"]["kind"] == "turn_finished"
-        {
+        if value["method"] == "turn/event" && value["params"]["event"]["kind"] == "turn_finished" {
             assert_eq!(value["params"]["event"]["reason"], "cancelled");
             return;
         }
@@ -3185,4 +3183,27 @@ async fn backup_preview_settings_rpc_lists_files_and_rejects_wrong_password() {
             .contains("wrong password"),
         "{response}"
     );
+}
+
+#[tokio::test]
+async fn service_status_reports_version_uptime_model_and_sessions() {
+    let provider = Scripted::new(vec![]);
+    let (engine, _store, cwd) = setup(provider, "rpc-service-status");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 9, "method": "service/status", "params": {}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    assert_eq!(response["id"], 9);
+    let result = &response["result"];
+    assert_eq!(result["version"], env!("CARGO_PKG_VERSION"));
+    assert!(result["uptime_ms"].is_u64(), "{result}");
+    assert_eq!(result["pid"], std::process::id());
+    assert_eq!(result["model"], "test-model");
+    assert_eq!(result["sessions"], 1);
+    assert!(result.get("session_id").is_none() && !session_id.is_empty());
 }

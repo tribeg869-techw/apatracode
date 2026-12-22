@@ -294,6 +294,39 @@ fn save_editor_draft(data_dir: &str, editor: &EditorState) {
     }
 }
 
+struct ImagePreview {
+    path: String,
+    bytes: Arc<[u8]>,
+    zoom: f32,
+}
+
+fn open_in_external_editor(path: &Path) -> Result<(), String> {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .map_err(|_| "set $EDITOR or $VISUAL to open files externally".to_string())?;
+    let mut parts = editor.split_whitespace();
+    let program = parts.next().ok_or_else(|| "$EDITOR is empty".to_string())?;
+    std::process::Command::new(program)
+        .args(parts)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("cannot open editor `{program}`: {error}"))
+}
+
+fn append_quote(input: &mut String, text: &str) {
+    let quoted = text
+        .lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !input.is_empty() {
+        input.push_str("\n\n");
+    }
+    input.push_str(&quoted);
+    input.push('\n');
+}
+
 struct ApatraApp {
     rt: tokio::runtime::Runtime,
     client: Option<Arc<tokio::sync::Mutex<EngineClient>>>,
@@ -343,6 +376,8 @@ struct ApatraApp {
     editor: EditorState,
     backup: BackupState,
     plugins: PluginsState,
+    palette: PaletteState,
+    image_preview: Option<ImagePreview>,
     goal_active: bool,
     goal_turns: u32,
     goal_max_turns: u32,
@@ -438,6 +473,8 @@ impl ApatraApp {
             editor: EditorState::default(),
             backup: BackupState::default(),
             plugins: PluginsState::default(),
+            palette: PaletteState::default(),
+            image_preview: None,
             goal_active: false,
             goal_turns: 0,
             goal_max_turns: 0,
@@ -1616,6 +1653,9 @@ impl ApatraApp {
         } else if ctrl && k {
             self.left_open = true;
             self.search_focus = true;
+        } else if ctrl && shift && p {
+            let items = self.palette_items();
+            self.palette.open_with(items);
         } else if ctrl && comma {
             self.settings_open = true;
         } else if ctrl && p {
@@ -2087,6 +2127,18 @@ impl ApatraApp {
                                             json!({"cwd": self.cwd, "path": path}),
                                         );
                                     }
+                                    if ui.small_button(tr("Quote")).clicked() {
+                                        let snippet = file
+                                            .diff
+                                            .lines()
+                                            .take(80)
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        append_quote(
+                                            &mut self.input,
+                                            &format!("```diff\n{snippet}\n```"),
+                                        );
+                                    }
                                     ui.with_layout(
                                         Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -2336,6 +2388,13 @@ impl ApatraApp {
                 && let Some(params) = self.editor.begin_save(&self.cwd)
             {
                 self.request(RespKind::FileSaved, rpc::FILE_WRITE, params);
+            }
+            if ui.button(tr("Open in editor")).clicked() {
+                let path = Path::new(&self.cwd).join(&file.path);
+                match open_in_external_editor(&path) {
+                    Ok(()) => self.notice(tr("Opened in editor")),
+                    Err(error) => self.editor.set_error(error),
+                }
             }
             if ui.button(tr("Revert")).clicked() {
                 self.editor.revert();
@@ -2711,6 +2770,9 @@ impl ApatraApp {
                                                 if ui.small_button(tr("Copy")).clicked() {
                                                     ui.ctx().copy_text(text.clone());
                                                 }
+                                                if ui.small_button(tr("Quote")).clicked() {
+                                                    append_quote(&mut self.input, text);
+                                                }
                                                 if last_user_index == Some(index) && !self.running {
                                                     if ui.small_button(tr("Retry")).clicked() {
                                                         self.start_turn_text(text.clone());
@@ -2750,6 +2812,9 @@ impl ApatraApp {
                                         ui.horizontal(|ui| {
                                             if ui.small_button(tr("Copy")).clicked() {
                                                 ui.ctx().copy_text(text.clone());
+                                            }
+                                            if ui.small_button(tr("Quote")).clicked() {
+                                                append_quote(&mut self.input, text);
                                             }
                                             if ui.small_button(tr("Save answer")).clicked()
                                                 && let Some(path) = rfd::FileDialog::new()
@@ -3094,6 +3159,7 @@ impl ApatraApp {
         if !self.attached.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 let mut remove = None;
+                let mut open_preview = None;
                 for (index, path) in self.attached.iter().enumerate() {
                     let name = Path::new(path)
                         .file_name()
@@ -3108,17 +3174,33 @@ impl ApatraApp {
                     let size = std::fs::metadata(path).ok().map(|meta| meta.len());
                     let label = match size {
                         Some(bytes) if bytes >= 1024 => {
-                            format!("{shown} · {:.1} KB ✕", bytes as f64 / 1024.0)
+                            format!("{shown} · {:.1} KB", bytes as f64 / 1024.0)
                         }
-                        Some(bytes) => format!("{shown} · {bytes} B ✕"),
-                        None => format!("{shown} ✕"),
+                        Some(bytes) => format!("{shown} · {bytes} B"),
+                        None => shown,
                     };
-                    if ui.small_button(label).on_hover_text(path.clone()).clicked() {
+                    let is_png = path.to_ascii_lowercase().ends_with(".png");
+                    if ui.small_button(label).on_hover_text(path.clone()).clicked() && is_png {
+                        open_preview = Some(path.clone());
+                    }
+                    if ui.small_button("✕").on_hover_text(tr("Remove")).clicked() {
                         remove = Some(index);
                     }
                 }
                 if let Some(index) = remove {
                     self.attached.remove(index);
+                }
+                if let Some(path) = open_preview {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            self.image_preview = Some(ImagePreview {
+                                path,
+                                bytes: Arc::from(bytes),
+                                zoom: 1.0,
+                            });
+                        }
+                        Err(error) => self.notice(format!("{}: {error}", tr("error"))),
+                    }
                 }
             });
         }
@@ -5253,6 +5335,12 @@ impl eframe::App for ApatraApp {
         if self.settings_open {
             self.settings_window(&ctx);
         }
+        if self.palette.open {
+            self.palette_window(&ctx);
+        }
+        if self.image_preview.is_some() {
+            self.image_preview_window(&ctx);
+        }
     }
 }
 
@@ -5303,6 +5391,233 @@ fn window_icon() -> Option<egui::IconData> {
         width,
         height,
     })
+}
+
+impl ApatraApp {
+    fn palette_items(&self) -> Vec<PaletteItem> {
+        let mut items = vec![
+            PaletteItem {
+                id: "new_task".into(),
+                label: tr("New task"),
+                hint: "Ctrl+N".into(),
+            },
+            PaletteItem {
+                id: "settings".into(),
+                label: tr("Settings"),
+                hint: "Ctrl+,".into(),
+            },
+            PaletteItem {
+                id: "toggle_sidebar".into(),
+                label: tr("Toggle sidebar"),
+                hint: "Ctrl+B".into(),
+            },
+            PaletteItem {
+                id: "toggle_panel".into(),
+                label: tr("Toggle panel"),
+                hint: "Ctrl+Shift+B".into(),
+            },
+            PaletteItem {
+                id: "compact".into(),
+                label: tr("Compact now"),
+                hint: tr("session"),
+            },
+            PaletteItem {
+                id: "toggle_mode".into(),
+                label: tr("Toggle spark/inferno mode"),
+                hint: String::new(),
+            },
+            PaletteItem {
+                id: "cycle_permission".into(),
+                label: tr("Cycle permission preset"),
+                hint: String::new(),
+            },
+            PaletteItem {
+                id: "search_sessions".into(),
+                label: tr("Search sessions"),
+                hint: "Ctrl+K".into(),
+            },
+            PaletteItem {
+                id: "tab_changes".into(),
+                label: tr("Changes"),
+                hint: "Ctrl+1".into(),
+            },
+            PaletteItem {
+                id: "tab_terminal".into(),
+                label: tr("Terminal"),
+                hint: "Ctrl+2".into(),
+            },
+            PaletteItem {
+                id: "tab_files".into(),
+                label: tr("Files"),
+                hint: "Ctrl+3".into(),
+            },
+            PaletteItem {
+                id: "tab_context".into(),
+                label: tr("Context"),
+                hint: "Ctrl+4".into(),
+            },
+            PaletteItem {
+                id: "tab_find".into(),
+                label: tr("Find"),
+                hint: "Ctrl+5".into(),
+            },
+        ];
+        for entry in &self.sidebar.sessions {
+            items.push(PaletteItem {
+                id: format!("session:{}", entry.id),
+                label: entry.label(),
+                hint: tr("session"),
+            });
+        }
+        items
+    }
+
+    fn run_palette_item(&mut self, id: &str) {
+        match id {
+            "new_task" => self.new_task(),
+            "settings" => self.settings_open = true,
+            "toggle_sidebar" => self.left_open = !self.left_open,
+            "toggle_panel" => self.right_open = !self.right_open,
+            "compact" => {
+                if !self.session_id.is_empty() {
+                    self.request(
+                        RespKind::Plain,
+                        rpc::SESSION_COMPACT,
+                        json!({"session_id": self.session_id}),
+                    );
+                }
+            }
+            "toggle_mode" => self.toggle_mode(),
+            "cycle_permission" => self.cycle_permission(),
+            "search_sessions" => {
+                self.left_open = true;
+                self.search_focus = true;
+            }
+            "tab_changes" => {
+                self.side_tab = RightTab::Changes;
+                self.right_open = true;
+            }
+            "tab_terminal" => {
+                self.side_tab = RightTab::Terminal;
+                self.right_open = true;
+            }
+            "tab_files" => {
+                self.side_tab = RightTab::Files;
+                self.right_open = true;
+            }
+            "tab_context" => {
+                self.side_tab = RightTab::Context;
+                self.right_open = true;
+            }
+            "tab_find" => {
+                self.side_tab = RightTab::Find;
+                self.right_open = true;
+            }
+            other => {
+                if let Some(session_id) = other.strip_prefix("session:") {
+                    self.resume_session(session_id.to_string());
+                }
+            }
+        }
+    }
+
+    fn palette_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut escape = false;
+        let mut run: Option<PaletteItem> = None;
+        egui::Window::new(tr("Command palette"))
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 70.0])
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.palette.query)
+                        .hint_text(tr("Type a command…"))
+                        .desired_width(420.0),
+                );
+                if !response.has_focus() {
+                    response.request_focus();
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    escape = true;
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::ArrowDown)) {
+                    self.palette.move_selection(1);
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::ArrowUp)) {
+                    self.palette.move_selection(-1);
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    run = self.palette.selected_item();
+                }
+                let filtered = self.palette.filtered();
+                if filtered.is_empty() {
+                    ui.label(theme::text(tr("No matches"), 12.0, text_secondary()));
+                    return;
+                }
+                let selected = self.palette.selected.min(filtered.len() - 1);
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for (index, item) in filtered.iter().enumerate() {
+                            let text = if item.hint.is_empty() {
+                                item.label.clone()
+                            } else {
+                                format!("{}   {}", item.label, item.hint)
+                            };
+                            if ui.selectable_label(index == selected, text).clicked() {
+                                run = Some(item.clone());
+                            }
+                        }
+                    });
+            });
+        if let Some(item) = run {
+            self.palette.close();
+            self.run_palette_item(&item.id);
+        } else if !open || escape {
+            self.palette.close();
+        }
+    }
+
+    fn image_preview_window(&mut self, ctx: &egui::Context) {
+        let Some((path, bytes, zoom)) = self
+            .image_preview
+            .as_ref()
+            .map(|preview| (preview.path.clone(), preview.bytes.clone(), preview.zoom))
+        else {
+            return;
+        };
+        let mut zoom = zoom;
+        let mut open = true;
+        egui::Window::new(tr("Image preview"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(theme::mono(path.clone(), 12.0, accent2()));
+                ui.horizontal(|ui| {
+                    if ui.button("−").clicked() {
+                        zoom = (zoom - 0.25).max(0.5);
+                    }
+                    ui.label(format!("{:.0}%", zoom * 100.0));
+                    if ui.button("+").clicked() {
+                        zoom = (zoom + 0.25).min(3.0);
+                    }
+                });
+                let uri = format!("bytes://image-preview-{path}");
+                ui.add(
+                    egui::Image::from_bytes(uri, bytes)
+                        .max_size(egui::vec2(560.0 * zoom, 380.0 * zoom)),
+                );
+            });
+        if let Some(state) = self.image_preview.as_mut() {
+            state.zoom = zoom;
+        }
+        if !open {
+            self.image_preview = None;
+        }
+    }
 }
 
 fn main() -> eframe::Result {

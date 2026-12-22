@@ -2,6 +2,7 @@
 
 pub mod automation;
 pub mod backup;
+pub mod blob;
 pub mod config_state;
 pub mod context;
 pub mod doctor;

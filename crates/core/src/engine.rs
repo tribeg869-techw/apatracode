@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use apatracode_config::{PermissionEffect, PermissionPreset, SteeringMode};
+use apatracode_config::{PermissionEffect, PermissionPreset, SteeringMode, ToolFilter};
 use apatracode_mcp::McpManager;
 use apatracode_protocol::{
     ApprovalDecision, ApprovalRequest, QuestionRequest, TurnEnd, TurnEvent, VerificationEntry,
@@ -656,6 +656,14 @@ impl Engine {
         self.sessions.contains_key(id)
     }
 
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
     pub fn resume_session(&mut self, id: &str) -> Result<Session, EngineError> {
         let session = self.store.load(id)?;
         self.sessions.insert(id.to_string(), session.clone());
@@ -955,20 +963,14 @@ impl Engine {
         if agent.read_only && spec.risk != Risk::Read {
             return false;
         }
-        if agent
-            .tools
-            .deny
-            .iter()
-            .any(|pattern| tool_pattern_matches(spec, pattern))
-        {
-            return false;
-        }
-        agent.tools.allow.is_empty()
-            || agent
-                .tools
-                .allow
-                .iter()
-                .any(|pattern| tool_pattern_matches(spec, pattern))
+        tool_filter_allows(&agent.tools, spec)
+    }
+
+    fn tool_allowed_by_model(&self, model: &str, spec: &apatracode_tools::ToolSpec) -> bool {
+        self.config
+            .config
+            .model_tool_filter(model)
+            .map_or(true, |filter| tool_filter_allows(filter, spec))
     }
 
     fn permission_setting(&self, risk: Risk, tool_name: &str) -> Option<PermissionEffect> {
@@ -1291,10 +1293,7 @@ impl EngineAccess<'_> {
         }
     }
 
-    async fn lock_session(
-        &mut self,
-        session_id: &str,
-    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    async fn lock_session(&mut self, session_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
         match self {
             EngineAccess::Exclusive(_) => None,
             EngineAccess::Shared(engine) => {
@@ -1356,20 +1355,14 @@ impl SubagentEnv {
         if agent.read_only && spec.risk != Risk::Read {
             return false;
         }
-        if agent
-            .tools
-            .deny
-            .iter()
-            .any(|pattern| tool_pattern_matches(spec, pattern))
-        {
-            return false;
-        }
-        agent.tools.allow.is_empty()
-            || agent
-                .tools
-                .allow
-                .iter()
-                .any(|pattern| tool_pattern_matches(spec, pattern))
+        tool_filter_allows(&agent.tools, spec)
+    }
+
+    fn tool_allowed_by_model(&self, model: &str, spec: &apatracode_tools::ToolSpec) -> bool {
+        self.config
+            .config
+            .model_tool_filter(model)
+            .map_or(true, |filter| tool_filter_allows(filter, spec))
     }
 
     fn permission_rule(&self, risk: Risk, resource: &str) -> Option<PermissionEffect> {
@@ -1473,6 +1466,7 @@ impl SubagentEnv {
             .into_iter()
             .filter(|spec| allow_actions || spec.risk == Risk::Read)
             .filter(|spec| self.tool_allowed_by_agent(agent_name, spec))
+            .filter(|spec| self.tool_allowed_by_model(&model, spec))
             .map(|spec| ToolSchema {
                 name: spec.id.to_string(),
                 description: spec.description.to_string(),
@@ -2402,9 +2396,7 @@ async fn call_tool_with_access(
         Ok(output) => (true, output.content),
         Err(err) => (false, err.to_string()),
     };
-    let data_dir = access
-        .with_engine(|engine| engine.config.data_dir())
-        .await;
+    let data_dir = access.with_engine(|engine| engine.config.data_dir()).await;
     if outcome.0
         && let Some(data_dir) = &data_dir
     {
@@ -2528,7 +2520,9 @@ async fn run_turn_with_access(
 
     if cancel.is_cancelled() {
         return access
-            .with_engine(|engine| engine.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, &events))
+            .with_engine(|engine| {
+                engine.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, &events)
+            })
             .await;
     }
     run_plugin_hooks_with_access(access, &session_id, &cwd, "before_turn", &cancel, &events)
@@ -2561,6 +2555,10 @@ async fn run_turn_with_access(
             access
                 .with_engine(|engine| {
                     let mode = engine.mode(&session_id);
+                    let active_model = model_override
+                        .as_ref()
+                        .map(|(model, _)| model.clone())
+                        .unwrap_or_else(|| engine.model.clone());
                     let mut tools: Vec<ToolSchema> = engine
                         .tools
                         .specs()
@@ -2569,6 +2567,7 @@ async fn run_turn_with_access(
                         .filter(|spec| {
                             engine.tool_allowed_by_agent(active_agent_name.as_deref(), spec)
                         })
+                        .filter(|spec| engine.tool_allowed_by_model(&active_model, spec))
                         .map(|spec| ToolSchema {
                             name: spec.id.to_string(),
                             description: spec.description.to_string(),
@@ -2586,6 +2585,7 @@ async fn run_turn_with_access(
                             && engine.config.config.subagents.allow_action_tools)
                         && !task_agent_blocked
                         && engine.tool_allowed_by_agent(active_agent_name.as_deref(), &task_spec)
+                        && engine.tool_allowed_by_model(&active_model, &task_spec)
                     {
                         tools.push(ToolSchema {
                             name: "task".to_string(),
@@ -2627,10 +2627,6 @@ async fn run_turn_with_access(
                             "required": ["question", "options"]
                         }),
                     });
-                    let active_model = model_override
-                        .as_ref()
-                        .map(|(model, _)| model.clone())
-                        .unwrap_or_else(|| engine.model.clone());
                     let window = engine.effective_context_window(&active_model) as usize;
                     let trigger_percent = engine.config.config.compaction.trigger_percent as usize;
                     let messages_snapshot = engine
@@ -2870,7 +2866,9 @@ async fn run_turn_with_access(
                 continue 'steps;
             }
             return access
-                .with_engine(|engine| engine.end_turn(&session_id, &turn_id, TurnEnd::Error, &events))
+                .with_engine(|engine| {
+                    engine.end_turn(&session_id, &turn_id, TurnEnd::Error, &events)
+                })
                 .await;
         };
 
@@ -3031,14 +3029,8 @@ async fn run_turn_with_access(
                 turn_id: &turn_id,
                 agent: active_agent_name.as_deref(),
             };
-            let outcome = call_tool_with_access(
-                access,
-                call,
-                &ctx,
-                &events,
-                model_override.as_ref(),
-            )
-            .await?;
+            let outcome =
+                call_tool_with_access(access, call, &ctx, &events, model_override.as_ref()).await?;
             let Some((ok, content, change)) = outcome else {
                 return Ok(());
             };
@@ -3284,6 +3276,21 @@ fn calculate_cost(
     )
 }
 
+fn tool_filter_allows(filter: &ToolFilter, spec: &apatracode_tools::ToolSpec) -> bool {
+    if filter
+        .deny
+        .iter()
+        .any(|pattern| tool_pattern_matches(spec, pattern))
+    {
+        return false;
+    }
+    filter.allow.is_empty()
+        || filter
+            .allow
+            .iter()
+            .any(|pattern| tool_pattern_matches(spec, pattern))
+}
+
 fn tool_pattern_matches(spec: &apatracode_tools::ToolSpec, pattern: &str) -> bool {
     let pattern = pattern.trim();
     match pattern {
@@ -3304,7 +3311,18 @@ fn tool_pattern_matches(spec: &apatracode_tools::ToolSpec, pattern: &str) -> boo
 
 #[cfg(test)]
 mod rule_matches_tests {
-    use super::rule_matches;
+    use super::{rule_matches, tool_filter_allows};
+    use apatracode_config::ToolFilter;
+    use apatracode_tools::{Risk, ToolSpec};
+
+    fn spec(id: &'static str, risk: Risk) -> ToolSpec {
+        ToolSpec {
+            id,
+            description: "",
+            parameters: serde_json::json!({}),
+            risk,
+        }
+    }
 
     #[test]
     fn plain_rules_match_at_path_or_argument_boundaries() {
@@ -3316,5 +3334,31 @@ mod rule_matches_tests {
         assert!(!rule_matches("github status", "git"));
         assert!(!rule_matches("anything", ""));
         assert!(rule_matches("secrets/a.txt", "secrets/*"));
+    }
+
+    #[test]
+    fn tool_filter_policy_allows_and_denies_by_name_or_risk() {
+        let read = spec("read_file", Risk::Read);
+        let shell = spec("run_command", Risk::Execute);
+        let default = ToolFilter::default();
+        assert!(tool_filter_allows(&default, &read));
+        assert!(tool_filter_allows(&default, &shell));
+        let deny_shell = ToolFilter {
+            allow: vec![],
+            deny: vec!["shell".into()],
+        };
+        assert!(tool_filter_allows(&deny_shell, &read));
+        assert!(!tool_filter_allows(&deny_shell, &shell));
+        let allow_read = ToolFilter {
+            allow: vec!["read_file".into()],
+            deny: vec![],
+        };
+        assert!(tool_filter_allows(&allow_read, &read));
+        assert!(!tool_filter_allows(&allow_read, &shell));
+        let deny_wins = ToolFilter {
+            allow: vec!["run_*".into()],
+            deny: vec!["run_command".into()],
+        };
+        assert!(!tool_filter_allows(&deny_wins, &shell));
     }
 }

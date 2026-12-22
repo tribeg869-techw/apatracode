@@ -852,3 +852,30 @@ fn tool_arguments_repair_common_model_slips() {
     );
     assert!(parse_tool_arguments("not json at all").is_none());
 }
+
+#[tokio::test]
+async fn anthropic_marks_last_tool_with_prompt_cache_breakpoint() {
+    use apatracode_providers::{Anthropic, Provider, ProviderRequest, ToolSchema};
+    let (base, rx) =
+        capture_one("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n").await;
+    let request = ProviderRequest {
+        model: "m".into(),
+        messages: vec![Message::user("hi")],
+        tools: vec![ToolSchema {
+            name: "read_file".into(),
+            description: "read".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        }],
+        system: None,
+    };
+    let mut stream = Anthropic::new(base, Some("k".into()), "m".into()).stream(request);
+    while let Some(item) = stream.next().await {
+        let _ = item;
+    }
+    let body = rx.await.unwrap();
+    assert!(
+        body.contains("\"cache_control\":{\"type\":\"ephemeral\"}"),
+        "{body}"
+    );
+    assert!(body.contains("\"name\":\"read_file\""), "{body}");
+}

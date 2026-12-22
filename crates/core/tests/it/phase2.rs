@@ -257,6 +257,7 @@ async fn usage_cost_and_context_breakdown() {
         input_price: Some(1.5),
         output_price: Some(6.0),
         thinking: None,
+        tools: Default::default(),
     }];
     let cwd = temp_dir("usage-cwd");
     let session_id = engine.new_session(&cwd).unwrap();

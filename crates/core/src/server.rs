@@ -29,6 +29,7 @@ type CancelMap = Arc<Mutex<HashMap<String, CancellationToken>>>;
 type ApprovalMap = Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>;
 type QuestionMap = Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>;
 type SubagentCancelMap = Arc<Mutex<HashMap<String, CancellationToken>>>;
+static SERVE_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 async fn write_line<W: AsyncWrite + Unpin>(
     writer: &SharedWriter<W>,
@@ -95,6 +96,7 @@ where
     R: AsyncBufRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let _ = SERVE_START.set(std::time::Instant::now());
     let writer: SharedWriter<W> = Arc::new(Mutex::new(output));
     let approvals: ApprovalMap = Arc::new(Mutex::new(HashMap::new()));
     let approver = Arc::new(RpcApprover {
@@ -486,6 +488,7 @@ async fn dispatch<W: AsyncWrite + Unpin + Send + 'static>(
         | rpc::AUTOMATION_RUN_DUE
         | rpc::WORKSPACE_INIT_AGENTS
         | rpc::DOCTOR_RUN
+        | rpc::SERVICE_STATUS
         | rpc::LOG_GET
         | rpc::LOG_CLEAR
         | rpc::LOG_EXPORT
@@ -693,8 +696,8 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                     }
                 });
 
-                let _ = crate::engine::run_turn_shared(&engine, &session_id, prompt, tx, token)
-                    .await;
+                let _ =
+                    crate::engine::run_turn_shared(&engine, &session_id, prompt, tx, token).await;
                 let _ = forward.await;
                 cancels.lock().await.remove(&turn_id_for_task);
             });
@@ -716,10 +719,7 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
             } else {
                 arguments
             };
-            let prepared = engine
-                .lock()
-                .await
-                .prepare_read_tool(&session_id, &tool);
+            let prepared = engine.lock().await.prepare_read_tool(&session_id, &tool);
             let result = match prepared {
                 Ok(Ok((tool, cwd))) => match tool.execute(arguments, &cwd).await {
                     Ok(output) => Ok(Ok(output.content)),
@@ -924,6 +924,22 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                     }
                 }
             }
+        }
+        rpc::SERVICE_STATUS => {
+            let guard = engine.lock().await;
+            let uptime_ms = SERVE_START
+                .get_or_init(std::time::Instant::now)
+                .elapsed()
+                .as_millis() as u64;
+            let info = json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "uptime_ms": uptime_ms,
+                "pid": std::process::id(),
+                "model": guard.model(),
+                "sessions": guard.session_count(),
+            });
+            drop(guard);
+            write_line(writer, &Response::ok(id, info)).await?;
         }
         rpc::DOCTOR_RUN => {
             let cwd = request.params["cwd"].as_str().map(str::to_string);

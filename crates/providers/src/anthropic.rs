@@ -88,7 +88,7 @@ impl Anthropic {
             body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
         }
         if !request.tools.is_empty() {
-            let tools: Vec<Value> = request
+            let mut tools: Vec<Value> = request
                 .tools
                 .iter()
                 .map(|tool| {
@@ -99,6 +99,9 @@ impl Anthropic {
                     })
                 })
                 .collect();
+            if let Some(last) = tools.last_mut() {
+                last["cache_control"] = json!({"type": "ephemeral"});
+            }
             body["tools"] = Value::Array(tools);
         }
         body
