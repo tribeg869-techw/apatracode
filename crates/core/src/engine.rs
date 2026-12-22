@@ -970,7 +970,7 @@ impl Engine {
         self.config
             .config
             .model_tool_filter(model)
-            .map_or(true, |filter| tool_filter_allows(filter, spec))
+            .is_none_or(|filter| tool_filter_allows(filter, spec))
     }
 
     fn permission_setting(&self, risk: Risk, tool_name: &str) -> Option<PermissionEffect> {
@@ -1362,7 +1362,7 @@ impl SubagentEnv {
         self.config
             .config
             .model_tool_filter(model)
-            .map_or(true, |filter| tool_filter_allows(filter, spec))
+            .is_none_or(|filter| tool_filter_allows(filter, spec))
     }
 
     fn permission_rule(&self, risk: Risk, resource: &str) -> Option<PermissionEffect> {
