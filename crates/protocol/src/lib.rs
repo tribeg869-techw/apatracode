@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod ids;
 pub mod markdown;
 pub mod rpc;
 
