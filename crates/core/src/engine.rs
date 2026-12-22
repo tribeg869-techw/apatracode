@@ -1129,12 +1129,15 @@ impl Engine {
             && let Some((provider_id, model)) = model_spec.split_once(':')
         {
             if provider_id == primary_id {
-                targets.push(AttemptTarget {
-                    provider_id: provider_id.to_string(),
-                    model: model.to_string(),
-                    provider: base_provider,
-                });
-            } else if let Some(resolved) = self.config.resolved_for(provider_id, model)
+                if self.config.config.provider_allowed(provider_id, model) {
+                    targets.push(AttemptTarget {
+                        provider_id: provider_id.to_string(),
+                        model: model.to_string(),
+                        provider: base_provider,
+                    });
+                }
+            } else if self.config.config.provider_allowed(provider_id, model)
+                && let Some(resolved) = self.config.resolved_for(provider_id, model)
                 && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
             {
                 targets.push(AttemptTarget {
@@ -1144,10 +1147,22 @@ impl Engine {
                 });
             }
         }
-        if targets.is_empty() {
+        if targets.is_empty()
+            && self
+                .config
+                .config
+                .provider_allowed(&base_primary.provider_id, &base_primary.model)
+        {
             targets.push(base_primary);
         }
         for target in &self.config.config.fallback {
+            if !self
+                .config
+                .config
+                .provider_allowed(&target.provider, &target.model)
+            {
+                continue;
+            }
             if let Some(resolved) = self.config.resolved_for(&target.provider, &target.model)
                 && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
             {

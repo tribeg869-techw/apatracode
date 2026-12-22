@@ -18,6 +18,7 @@ pub mod debug_log;
 pub mod fallback;
 pub mod gemini;
 pub mod openai_compat;
+pub mod replay;
 pub mod sse;
 pub mod tool_args;
 

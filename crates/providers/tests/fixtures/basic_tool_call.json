@@ -1,0 +1,10 @@
+{
+  "events": [
+    { "type": "thinking_delta", "text": "read the file first " },
+    { "type": "text_delta", "text": "Checking " },
+    { "type": "text_delta", "text": "a.rs" },
+    { "type": "tool_call", "id": "call_1", "name": "read_file", "arguments": { "path": "a.rs" } },
+    { "type": "usage", "input_tokens": 42, "output_tokens": 7, "cached_tokens": 12 },
+    { "type": "finished", "stop": "tool_calls" }
+  ]
+}

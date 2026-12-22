@@ -254,6 +254,10 @@ impl ConfigState {
             self.config.permission_rules = serde_json::from_value(value.clone())
                 .map_err(|error| ConfigError::Parse(format!("permissionRules: {error}")))?;
         }
+        if let Some(value) = patch.get("providerPolicy") {
+            self.config.provider_policy = serde_json::from_value(value.clone())
+                .map_err(|error| ConfigError::Parse(format!("providerPolicy: {error}")))?;
+        }
         if let Some(providers) = patch.get("providers").and_then(Value::as_object) {
             for (id, value) in providers {
                 if value.is_null() {

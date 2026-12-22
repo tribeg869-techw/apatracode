@@ -879,3 +879,92 @@ async fn anthropic_marks_last_tool_with_prompt_cache_breakpoint() {
     );
     assert!(body.contains("\"name\":\"read_file\""), "{body}");
 }
+
+#[tokio::test]
+async fn replay_provider_serves_cassette_events_and_roundtrips() {
+    use apatracode_providers::replay::ReplayProvider;
+    use apatracode_providers::{Provider, ProviderEvent, StopReason};
+
+    let cassette = include_str!("../fixtures/basic_tool_call.json");
+    let provider = ReplayProvider::from_cassette(cassette).unwrap();
+    let roundtrip = ReplayProvider::from_cassette(&provider.to_cassette().to_string()).unwrap();
+    let mut stream = roundtrip.stream(request());
+    let mut events = Vec::new();
+    while let Some(item) = stream.next().await {
+        events.push(item.expect("replay event"));
+    }
+    assert_eq!(
+        events,
+        vec![
+            ProviderEvent::ThinkingDelta("read the file first ".into()),
+            ProviderEvent::TextDelta("Checking ".into()),
+            ProviderEvent::TextDelta("a.rs".into()),
+            ProviderEvent::ToolCall {
+                id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({"path": "a.rs"}),
+            },
+            ProviderEvent::Usage {
+                input_tokens: 42,
+                output_tokens: 7,
+                cached_tokens: 12,
+            },
+            ProviderEvent::Finished {
+                stop: StopReason::ToolCalls,
+            },
+        ]
+    );
+    assert!(ReplayProvider::from_cassette("not json").is_err());
+    assert!(ReplayProvider::from_cassette("{\"events\":[{\"type\":\"nope\"}]}").is_err());
+}
+
+#[tokio::test]
+async fn gateway_models_discovery_uses_provider_auth_and_parses_context() {
+    use apatracode_config::ProviderService;
+    use apatracode_providers::catalog::fetch_catalog;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let mut request = String::new();
+        loop {
+            let read = sock.read(&mut buf).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            request.push_str(&String::from_utf8_lossy(&buf[..read]));
+            if request.contains("\r\n\r\n") {
+                break;
+            }
+        }
+        let body = r#"{"data":[{"id":"custom-model","context_length":32000}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(response.as_bytes()).await;
+        let _ = sock.flush().await;
+        request
+    });
+    let base = format!("http://{addr}/v1");
+    let models = fetch_catalog(
+        ProviderService::OpenAiCompatible,
+        &base,
+        Some("gateway-key"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(models[0].id, "custom-model");
+    assert_eq!(models[0].context_window, Some(32_000));
+    let request = captured.await.unwrap();
+    assert!(request.starts_with("GET /v1/models "), "{request}");
+    let lower = request.to_lowercase();
+    assert!(
+        lower.contains("authorization: bearer gateway-key"),
+        "{request}"
+    );
+}

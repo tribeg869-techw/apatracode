@@ -4,8 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use apatracode_config::{
     AgentConfig, Config, Credentials, FallbackTarget, Language, McpServerConfig, ModelConfig,
-    PermissionPreset, ProviderConfig, ProviderService, ToolFilter, load, load_layered_with_env,
-    mask_key, resolve_model_with_env, save_config, save_credentials,
+    PermissionPreset, ProviderConfig, ProviderPolicyConfig, ProviderService, ToolFilter, load,
+    load_layered_with_env, mask_key, resolve_model_with_env, save_config, save_credentials,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -1371,4 +1371,36 @@ fn plugin_names_and_proxies_are_validated() {
         },
     );
     assert!(config.validate().unwrap_err().contains("invalid proxy"));
+}
+
+#[test]
+fn provider_policy_allow_deny_and_model_scope() {
+    let mut config = Config::default();
+    config.provider_policy = ProviderPolicyConfig {
+        allow: vec!["openai".into(), "openrouter:gpt-4o-mini".into()],
+        deny: vec!["openai:gpt-4o".into()],
+    };
+    assert!(config.provider_allowed("openai", "gpt-4o-mini"));
+    assert!(!config.provider_allowed("openai", "gpt-4o"));
+    assert!(config.provider_allowed("openrouter", "gpt-4o-mini"));
+    assert!(!config.provider_allowed("openrouter", "other"));
+    assert!(!config.provider_allowed("anthropic", "claude"));
+
+    config.provider_policy = ProviderPolicyConfig {
+        allow: vec![],
+        deny: vec!["anthropic".into()],
+    };
+    assert!(!config.provider_allowed("anthropic", "claude"));
+    assert!(config.provider_allowed("openai", "gpt-4o-mini"));
+
+    config.provider_policy = ProviderPolicyConfig {
+        allow: vec!["openai".into()],
+        deny: vec!["openai".into()],
+    };
+    assert!(!config.provider_allowed("openai", "gpt-4o-mini"));
+    config.provider_policy = ProviderPolicyConfig {
+        allow: vec![" ".into()],
+        deny: vec![],
+    };
+    assert!(config.validate().unwrap_err().contains("providerPolicy"));
 }

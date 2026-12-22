@@ -356,6 +356,13 @@ pub struct ReferenceConfig {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ProviderPolicyConfig {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ToolFilter {
     pub allow: Vec<String>,
     pub deny: Vec<String>,
@@ -452,6 +459,7 @@ pub struct Config {
     pub auto_continue: AutoContinueConfig,
     pub permission: PermissionPreset,
     pub permission_rules: Vec<PermissionRule>,
+    pub provider_policy: ProviderPolicyConfig,
     pub language: Language,
     pub theme: Theme,
     pub thinking: Option<String>,
@@ -538,6 +546,7 @@ impl Default for Config {
             auto_continue: AutoContinueConfig::default(),
             permission: PermissionPreset::Forge,
             permission_rules: Vec::new(),
+            provider_policy: ProviderPolicyConfig::default(),
             language: Language::En,
             theme: Theme::Dark,
             thinking: None,
@@ -610,6 +619,25 @@ impl Config {
         self.model_entry(model).map(|entry| &entry.tools)
     }
 
+    pub fn provider_allowed(&self, provider_id: &str, model: &str) -> bool {
+        let matches = |entry: &str| {
+            let entry = entry.trim();
+            entry == provider_id
+                || (!model.is_empty()
+                    && (entry == format!("{provider_id}:{model}")
+                        || entry == format!("{provider_id}/{model}")))
+        };
+        if self.provider_policy.deny.iter().any(|entry| matches(entry)) {
+            return false;
+        }
+        self.provider_policy.allow.is_empty()
+            || self
+                .provider_policy
+                .allow
+                .iter()
+                .any(|entry| matches(entry))
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.fallback.len() > 4 {
             return Err("fallback accepts at most 4 targets".into());
@@ -648,6 +676,16 @@ impl Config {
         }
         if self.oauth.redirect_port == Some(0) {
             return Err("oauth.redirectPort must be between 1 and 65535".into());
+        }
+        for entry in self
+            .provider_policy
+            .allow
+            .iter()
+            .chain(self.provider_policy.deny.iter())
+        {
+            if entry.trim().is_empty() {
+                return Err("providerPolicy entries must not be empty".into());
+            }
         }
         for path in &self.plugins.paths {
             if path.trim().is_empty() {
