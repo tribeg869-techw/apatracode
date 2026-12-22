@@ -69,6 +69,9 @@ Local packaging helpers: `packaging/linux/package-desktop.sh <version> <apatra-d
 builds the Linux desktop artifacts and `packaging/windows/package-desktop.ps1 -Version <version>`
 builds the Windows desktop zip and NSIS installer (needs `makensis`).
 
+Agent/build notes and repo guardrails live in [AGENTS.md](AGENTS.md) (`scripts/guardrails.sh`,
+optional `.githooks/pre-push`).
+
 Configuration lives in the data directory (`APATRACODE_DATA_DIR`, else XDG data dir):
 `config.jsonc` (comments and trailing commas allowed) and `credentials.json` (mode 0600 on unix).
 Environment variables still win over both: `APATRACODE_MODEL` (`provider:model` or a plain model),

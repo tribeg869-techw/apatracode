@@ -238,6 +238,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("you", "anda"),
     ("ai", "ai"),
     ("tool", "tool"),
+    ("diff", "diff"),
     ("running", "berjalan"),
     ("idle", "diam"),
     ("cwd", "cwd"),

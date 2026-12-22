@@ -129,6 +129,7 @@ fn context_stats(app: &App) -> (String, u32) {
                     | Block::Thinking(text)
                     | Block::ToolResult { content: text, .. } => text.chars().count(),
                     Block::ToolCall { tool } => tool.chars().count(),
+                    Block::Diff { diff: text, .. } => text.chars().count(),
                 })
                 .sum();
             (chars / 4, 128_000.0)
@@ -1415,9 +1416,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App, screen: &ScreenCtx<'_>, state: &m
         ))];
         let no_preview = t("(no diff preview)");
         let diff = request.diff.as_deref().unwrap_or(no_preview.as_str());
-        for line in diff.lines().take(10) {
-            approval_lines.push(Line::from(line.to_string()));
-        }
+        approval_lines.extend(styled_diff_lines(diff, 10));
         approval_lines.push(Line::from(t("y allow once · a allow session · n deny")));
         let paragraph = Paragraph::new(Text::from(approval_lines)).block(
             WidgetBlock::bordered()
@@ -1609,6 +1608,55 @@ fn markdown_lines(text: &str) -> Vec<String> {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffLineKind {
+    Added,
+    Removed,
+    Hunk,
+    FileHeader,
+    Context,
+}
+
+fn classify_diff_line(line: &str) -> DiffLineKind {
+    if line.starts_with("+++") || line.starts_with("---") {
+        DiffLineKind::FileHeader
+    } else if line.starts_with("@@") {
+        DiffLineKind::Hunk
+    } else if line.starts_with('+') {
+        DiffLineKind::Added
+    } else if line.starts_with('-') {
+        DiffLineKind::Removed
+    } else {
+        DiffLineKind::Context
+    }
+}
+
+fn diff_line_style(line: &str) -> Style {
+    match classify_diff_line(line) {
+        DiffLineKind::Added => Style::default().fg(Color::Green),
+        DiffLineKind::Removed => Style::default().fg(Color::Red),
+        DiffLineKind::Hunk => Style::default().fg(Color::Cyan),
+        DiffLineKind::FileHeader => Style::default().fg(Color::DarkGray),
+        DiffLineKind::Context => Style::default().fg(Color::Gray),
+    }
+}
+
+fn styled_diff_lines(diff: &str, max_lines: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = diff
+        .lines()
+        .take(max_lines)
+        .map(|line| Line::from(Span::styled(line.to_string(), diff_line_style(line))))
+        .collect();
+    let total = diff.lines().count();
+    if total > max_lines {
+        lines.push(Line::from(Span::styled(
+            format!("… {} more lines", total - max_lines),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+    lines
+}
+
 fn draw_transcript(frame: &mut ratatui::Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     for block in &app.transcript {
@@ -1641,6 +1689,18 @@ fn draw_transcript(frame: &mut ratatui::Frame, app: &App, area: Rect) {
                     if *ok { t("ok") } else { t("err") },
                     first
                 )));
+            }
+            Block::Diff {
+                path,
+                diff,
+                added,
+                removed,
+            } => {
+                lines.push(Line::from(Span::styled(
+                    format!("{}> {path} +{added} -{removed}", t("diff")),
+                    Style::default().fg(Color::Cyan),
+                )));
+                lines.extend(styled_diff_lines(diff, 40));
             }
             Block::Notice(text) => lines.push(Line::from(format!("· {text}"))),
         }
@@ -1762,5 +1822,34 @@ mod usage_tests {
         assert!(usage_text(UiLanguage::En).contains("USAGE:"));
         assert!(usage_text(UiLanguage::Id).contains("PENGGUNAAN:"));
         assert_ne!(usage_text(UiLanguage::En), usage_text(UiLanguage::Id));
+    }
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::{DiffLineKind, classify_diff_line, styled_diff_lines};
+
+    #[test]
+    fn classifies_unified_diff_lines() {
+        assert_eq!(
+            classify_diff_line("+++ b/src/lib.rs"),
+            DiffLineKind::FileHeader
+        );
+        assert_eq!(
+            classify_diff_line("--- a/src/lib.rs"),
+            DiffLineKind::FileHeader
+        );
+        assert_eq!(classify_diff_line("@@ -1,2 +1,2 @@"), DiffLineKind::Hunk);
+        assert_eq!(classify_diff_line("+added"), DiffLineKind::Added);
+        assert_eq!(classify_diff_line("-removed"), DiffLineKind::Removed);
+        assert_eq!(classify_diff_line(" context"), DiffLineKind::Context);
+    }
+
+    #[test]
+    fn styled_diff_lines_truncates_long_diffs() {
+        let diff = "@@ -1 +1 @@\n-a\n+b\n+c\n+d";
+        let lines = styled_diff_lines(diff, 2);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].to_string().contains("3 more lines"));
     }
 }

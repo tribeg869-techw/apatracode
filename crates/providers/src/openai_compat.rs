@@ -279,11 +279,8 @@ fn flush_tools(
     tx: &tokio::sync::mpsc::UnboundedSender<Result<ProviderEvent, ProviderError>>,
 ) {
     for call in acc.take() {
-        let arguments = if call.arguments.trim().is_empty() {
-            serde_json::json!({})
-        } else {
-            serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null)
-        };
+        let arguments = crate::tool_args::parse_tool_arguments(&call.arguments)
+            .unwrap_or(serde_json::Value::Null);
         let _ = tx.send(Ok(ProviderEvent::ToolCall {
             id: call.id,
             name: call.name,

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Pre-push hook: run guardrails before pushing.
+# Enable once with: git config core.hooksPath .githooks
+set -euo pipefail
+exec "$(dirname "$0")/../scripts/guardrails.sh"

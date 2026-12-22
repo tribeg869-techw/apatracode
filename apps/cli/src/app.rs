@@ -10,8 +10,19 @@ pub enum Block {
     User(String),
     Thinking(String),
     Assistant(String),
-    ToolCall { tool: String },
-    ToolResult { ok: bool, content: String },
+    ToolCall {
+        tool: String,
+    },
+    ToolResult {
+        ok: bool,
+        content: String,
+    },
+    Diff {
+        path: String,
+        diff: String,
+        added: u32,
+        removed: u32,
+    },
     Notice(String),
 }
 
@@ -115,7 +126,19 @@ impl App {
                     content: content.clone(),
                 });
             }
-            TurnEvent::FileChanged { .. } => {}
+            TurnEvent::FileChanged {
+                path,
+                diff,
+                added,
+                removed,
+            } => {
+                self.transcript.push(Block::Diff {
+                    path: path.clone(),
+                    diff: diff.clone(),
+                    added: *added,
+                    removed: *removed,
+                });
+            }
             TurnEvent::Subagent { .. } => {}
             TurnEvent::Hook {
                 plugin,
@@ -409,6 +432,30 @@ mod tests {
         assert!(
             matches!(&app.transcript[0], Block::Notice(text) if text.contains("100 → 20") && text.contains("short"))
         );
+    }
+
+    #[test]
+    fn file_changed_event_becomes_a_diff_block() {
+        let mut app = App::new();
+        app.apply(&TurnEvent::FileChanged {
+            path: "src/lib.rs".into(),
+            diff: "@@ -1 +1 @@\n-old\n+new".into(),
+            added: 1,
+            removed: 1,
+        });
+        match &app.transcript[0] {
+            Block::Diff {
+                path,
+                diff,
+                added,
+                removed,
+            } => {
+                assert_eq!(path, "src/lib.rs");
+                assert!(diff.contains("+new"));
+                assert_eq!((*added, *removed), (1, 1));
+            }
+            other => panic!("expected diff block, got {other:?}"),
+        }
     }
 }
 

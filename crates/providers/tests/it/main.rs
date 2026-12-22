@@ -819,3 +819,36 @@ async fn reasoning_content_streams_as_thinking_delta() {
         ]
     );
 }
+
+#[test]
+fn tool_arguments_repair_common_model_slips() {
+    use apatracode_providers::tool_args::parse_tool_arguments;
+    use serde_json::json;
+
+    assert_eq!(parse_tool_arguments("").unwrap(), json!({}));
+    assert_eq!(
+        parse_tool_arguments("{\"path\":\"a.rs\"}").unwrap(),
+        json!({"path": "a.rs"})
+    );
+    assert_eq!(
+        parse_tool_arguments("```json\n{\"path\":\"a.rs\",}\n```").unwrap(),
+        json!({"path": "a.rs"})
+    );
+    assert_eq!(
+        parse_tool_arguments("Here is the call: {\"path\":\"a.rs\"} thanks").unwrap(),
+        json!({"path": "a.rs"})
+    );
+    assert_eq!(
+        parse_tool_arguments("{\"path\":\"a.rs\" // note\n}").unwrap(),
+        json!({"path": "a.rs"})
+    );
+    assert_eq!(
+        parse_tool_arguments("{“path”:“a.rs”}").unwrap(),
+        json!({"path": "a.rs"})
+    );
+    assert_eq!(
+        parse_tool_arguments("\"{\\\"path\\\":\\\"a.rs\\\"}\"").unwrap(),
+        json!({"path": "a.rs"})
+    );
+    assert!(parse_tool_arguments("not json at all").is_none());
+}

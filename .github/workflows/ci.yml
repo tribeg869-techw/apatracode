@@ -12,6 +12,8 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
     steps:
       - uses: actions/checkout@v4
+      - name: Repo guardrails
+        run: scripts/guardrails.sh
       - name: Install build tools
         run: apt-get update && apt-get install -y build-essential curl pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libfontconfig1-dev libfreetype6-dev
       - uses: dtolnay/rust-toolchain@stable

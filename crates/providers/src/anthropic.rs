@@ -275,13 +275,13 @@ async fn run(
             "content_block_stop" => {
                 let index = value["index"].as_u64().unwrap_or(0);
                 if let Some(entry) = pending.remove(&index) {
-                    let arguments = if entry.json.trim().is_empty() {
-                        json!({})
-                    } else {
-                        serde_json::from_str(&entry.json).map_err(|error| {
-                            ProviderError::Invalid(format!("bad tool arguments: {error}"))
-                        })?
-                    };
+                    let arguments = crate::tool_args::parse_tool_arguments(&entry.json)
+                        .ok_or_else(|| {
+                            ProviderError::Invalid(format!(
+                                "bad tool arguments: {}",
+                                entry.json.chars().take(120).collect::<String>()
+                            ))
+                        })?;
                     saw_tool = true;
                     let _ = tx.send(Ok(ProviderEvent::ToolCall {
                         id: entry.id,

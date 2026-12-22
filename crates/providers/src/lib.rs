@@ -19,6 +19,7 @@ pub mod fallback;
 pub mod gemini;
 pub mod openai_compat;
 pub mod sse;
+pub mod tool_args;
 
 pub use anthropic::Anthropic;
 pub use gemini::Gemini;
