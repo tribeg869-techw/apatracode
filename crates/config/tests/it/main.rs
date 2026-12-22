@@ -1375,32 +1375,26 @@ fn plugin_names_and_proxies_are_validated() {
 
 #[test]
 fn provider_policy_allow_deny_and_model_scope() {
-    let mut config = Config::default();
-    config.provider_policy = ProviderPolicyConfig {
-        allow: vec!["openai".into(), "openrouter:gpt-4o-mini".into()],
-        deny: vec!["openai:gpt-4o".into()],
+    let with_policy = |allow: &[&str], deny: &[&str]| Config {
+        provider_policy: ProviderPolicyConfig {
+            allow: allow.iter().map(|value| value.to_string()).collect(),
+            deny: deny.iter().map(|value| value.to_string()).collect(),
+        },
+        ..Config::default()
     };
+    let config = with_policy(&["openai", "openrouter:gpt-4o-mini"], &["openai:gpt-4o"]);
     assert!(config.provider_allowed("openai", "gpt-4o-mini"));
     assert!(!config.provider_allowed("openai", "gpt-4o"));
     assert!(config.provider_allowed("openrouter", "gpt-4o-mini"));
     assert!(!config.provider_allowed("openrouter", "other"));
     assert!(!config.provider_allowed("anthropic", "claude"));
 
-    config.provider_policy = ProviderPolicyConfig {
-        allow: vec![],
-        deny: vec!["anthropic".into()],
-    };
+    let config = with_policy(&[], &["anthropic"]);
     assert!(!config.provider_allowed("anthropic", "claude"));
     assert!(config.provider_allowed("openai", "gpt-4o-mini"));
 
-    config.provider_policy = ProviderPolicyConfig {
-        allow: vec!["openai".into()],
-        deny: vec!["openai".into()],
-    };
+    let config = with_policy(&["openai"], &["openai"]);
     assert!(!config.provider_allowed("openai", "gpt-4o-mini"));
-    config.provider_policy = ProviderPolicyConfig {
-        allow: vec![" ".into()],
-        deny: vec![],
-    };
+    let config = with_policy(&[" "], &[]);
     assert!(config.validate().unwrap_err().contains("providerPolicy"));
 }
