@@ -297,6 +297,83 @@ async fn cancel_works_while_another_request_waits_for_the_engine() {
     assert!(saw_new_session, "the waiting session/new never completed");
 }
 
+#[tokio::test]
+async fn rpcs_complete_while_turn_is_running() {
+    let provider: Arc<dyn Provider> = Arc::new(InfiniteProvider);
+    let (engine, _store, cwd) = setup(provider, "rpc-non-blocking-turn");
+    let (mut w, mut r) = start(engine).await;
+    let session_id = new_session(&mut w, &mut r, &cwd).await;
+
+    send(
+        &mut w,
+        json!({"id": 2, "method": "turn/start", "params": {"session_id": session_id, "prompt": "go"}}),
+    )
+    .await;
+    let response = read_value(&mut r).await;
+    let turn_id = response["result"]["turn_id"].as_str().unwrap().to_string();
+    let first_note = read_value(&mut r).await;
+    assert_eq!(first_note["params"]["event"]["kind"], "text_delta");
+
+    // Without cancelling the running turn, session/new, queue/add, and session/cost
+    // must all answer immediately because the engine mutex is no longer held across awaits.
+    send(
+        &mut w,
+        json!({"id": 3, "method": "session/new", "params": {"cwd": cwd}}),
+    )
+    .await;
+    send(
+        &mut w,
+        json!({"id": 4, "method": "queue/add", "params": {"session_id": session_id, "content": "follow up"}}),
+    )
+    .await;
+    send(
+        &mut w,
+        json!({"id": 5, "method": "session/cost", "params": {"session_id": session_id}}),
+    )
+    .await;
+
+    let mut saw_new = false;
+    let mut saw_queue = false;
+    let mut saw_cost = false;
+    let deadline = tokio::time::sleep(std::time::Duration::from_secs(3));
+    tokio::pin!(deadline);
+    while !(saw_new && saw_queue && saw_cost) {
+        tokio::select! {
+            _ = &mut deadline => panic!(
+                "RPCs blocked while turn was running: new={saw_new} queue={saw_queue} cost={saw_cost}"
+            ),
+            value = read_value(&mut r) => {
+                if value["id"] == 3 {
+                    assert!(value["result"]["session_id"].as_str().is_some());
+                    saw_new = true;
+                } else if value["id"] == 4 {
+                    assert_eq!(value["result"]["content"], "follow up");
+                    saw_queue = true;
+                } else if value["id"] == 5 {
+                    assert!(value["result"]["messages"].as_u64().unwrap_or(0) >= 1);
+                    saw_cost = true;
+                }
+            }
+        }
+    }
+
+    send(
+        &mut w,
+        json!({"id": 6, "method": "turn/cancel", "params": {"session_id": session_id, "turn_id": turn_id}}),
+    )
+    .await;
+    for _ in 0..8 {
+        let value = read_value(&mut r).await;
+        if value["method"] == "turn/event"
+            && value["params"]["event"]["kind"] == "turn_finished"
+        {
+            assert_eq!(value["params"]["event"]["reason"], "cancelled");
+            return;
+        }
+    }
+    panic!("the running turn did not finish after cancel");
+}
+
 async fn drive_turn(
     w: &mut ClientWrite,
     r: &mut ClientReader,

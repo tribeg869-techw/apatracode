@@ -128,10 +128,16 @@ fn apply_hunks(original: &str, hunks: &[Hunk], path: &str) -> Result<String, Too
     let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
     let mut delta: isize = 0;
     for hunk in hunks {
-        let base = if hunk.old_count == 0 {
-            hunk.old_start as isize + delta
+        let raw_start = if hunk.old_count == 0 {
+            hunk.old_start
         } else {
-            hunk.old_start.saturating_sub(1) as isize + delta
+            hunk.old_start.saturating_sub(1)
+        };
+        let Ok(raw_start) = isize::try_from(raw_start) else {
+            return Err(ToolError(format!("`{path}`: hunk starts past end of file")));
+        };
+        let Some(base) = raw_start.checked_add(delta) else {
+            return Err(ToolError(format!("`{path}`: hunk starts past end of file")));
         };
         if base < 0 || base as usize > lines.len() {
             return Err(ToolError(format!("`{path}`: hunk starts past end of file")));

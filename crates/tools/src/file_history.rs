@@ -218,13 +218,13 @@ impl Tool for FileHistoryTool {
                     entry
                         .before_sha256
                         .as_deref()
-                        .map(|hash| &hash[..12])
-                        .unwrap_or("none"),
+                        .map(|hash| hash.chars().take(12).collect::<String>())
+                        .unwrap_or_else(|| "none".into()),
                     entry
                         .after_sha256
                         .as_deref()
-                        .map(|hash| &hash[..12])
-                        .unwrap_or("none")
+                        .map(|hash| hash.chars().take(12).collect::<String>())
+                        .unwrap_or_else(|| "none".into())
                 )
             })
             .collect();

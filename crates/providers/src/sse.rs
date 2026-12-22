@@ -7,6 +7,23 @@ use crate::{ProviderError, ProviderEvent};
 
 pub type Tx = UnboundedSender<Result<ProviderEvent, ProviderError>>;
 
+const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+fn process_sse_line<F>(line_bytes: &[u8], tx: &Tx, on_data: &mut F) -> Result<bool, ProviderError>
+where
+    F: FnMut(&str, &Tx) -> Result<bool, ProviderError>,
+{
+    let line = String::from_utf8_lossy(line_bytes);
+    let line = line.trim();
+    if let Some(payload) = line.strip_prefix("data:") {
+        let payload = payload.trim();
+        if !payload.is_empty() && payload != "[DONE]" && on_data(payload, tx)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Calls `on_data` for every `data:` line in the response. Returning `true`
 /// from `on_data` stops reading.
 pub async fn read_sse<F>(
@@ -24,20 +41,17 @@ where
         buffer.extend_from_slice(&chunk);
         while let Some(pos) = buffer.iter().position(|byte| *byte == b'\n') {
             let line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
-            let line = String::from_utf8_lossy(&line_bytes);
-            let line = line.trim();
-            if let Some(payload) = line.strip_prefix("data:") {
-                let payload = payload.trim();
-                if payload.is_empty() || payload == "[DONE]" {
-                    continue;
-                }
-                if on_data(payload, tx)? {
-                    return Ok(true);
-                }
+            if process_sse_line(&line_bytes, tx, &mut on_data)? {
+                return Ok(true);
             }
         }
+        if buffer.len() > MAX_SSE_LINE_BYTES {
+            return Err(ProviderError::Http(
+                "SSE line exceeded maximum allowed length".into(),
+            ));
+        }
     }
-    Ok(false)
+    Ok(!buffer.is_empty() && process_sse_line(&buffer, tx, &mut on_data)?)
 }
 
 pub async fn ensure_success(

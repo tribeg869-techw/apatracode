@@ -170,6 +170,9 @@ impl Approver for DenyAll {
     }
 }
 
+type PreparedReadTool = (Arc<dyn apatracode_tools::Tool>, std::path::PathBuf);
+type PendingApproval = (ApprovalRequest, Arc<dyn Approver>);
+
 pub struct Engine {
     provider: Arc<dyn Provider>,
     tools: Arc<Registry>,
@@ -188,6 +191,7 @@ pub struct Engine {
     automations: AutomationStore,
     goals: HashMap<String, GoalState>,
     subagent_cancels: Arc<tokio::sync::Mutex<HashMap<String, CancellationToken>>>,
+    session_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 struct CallContext<'a> {
@@ -250,7 +254,17 @@ impl Engine {
             automations: AutomationStore::default(),
             goals: HashMap::new(),
             subagent_cancels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            session_locks: HashMap::new(),
         }
+    }
+
+    /// Returns the per-session mutex used to serialize turns/compaction on a single session
+    /// without blocking unrelated sessions or RPCs.
+    pub fn session_lock(&mut self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.session_locks
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
@@ -574,17 +588,6 @@ impl Engine {
         Ok(item)
     }
 
-    fn pop_queued(&self, session: &mut Session) -> Result<QueuedMessage, EngineError> {
-        let item = session.queue.remove(0);
-        self.store.append(
-            &session.id,
-            Record::QueueRemove {
-                id: item.id.clone(),
-            },
-        )?;
-        Ok(item)
-    }
-
     pub fn session_cwd(&self, session_id: &str) -> Option<std::path::PathBuf> {
         self.sessions
             .get(session_id)
@@ -689,13 +692,13 @@ impl Engine {
         self.store.list_for_cwd(cwd)
     }
 
-    /// Runs a read-only tool on demand for a client panel (Files, Find).
-    pub async fn call_read_tool(
+    /// Resolves a read-only tool and session working directory without executing it,
+    /// allowing callers to drop any lock on `Engine` before awaiting the tool.
+    pub fn prepare_read_tool(
         &self,
         session_id: &str,
         tool_id: &str,
-        arguments: serde_json::Value,
-    ) -> Result<Result<String, String>, EngineError> {
+    ) -> Result<Result<PreparedReadTool, String>, EngineError> {
         let Some(session) = self.sessions.get(session_id) else {
             return Err(EngineError::UnknownSession(session_id.to_string()));
         };
@@ -705,10 +708,48 @@ impl Engine {
         if tool.spec().risk != Risk::Read {
             return Ok(Err("not allowed via tool/call".to_string()));
         }
-        match tool.execute(arguments, &session.cwd).await {
+        Ok(Ok((tool, session.cwd.clone())))
+    }
+
+    /// Runs a read-only tool on demand for a client panel (Files, Find).
+    pub async fn call_read_tool(
+        &self,
+        session_id: &str,
+        tool_id: &str,
+        arguments: serde_json::Value,
+    ) -> Result<Result<String, String>, EngineError> {
+        let (tool, cwd) = match self.prepare_read_tool(session_id, tool_id)? {
+            Ok(ready) => ready,
+            Err(error) => return Ok(Err(error)),
+        };
+        match tool.execute(arguments, &cwd).await {
             Ok(output) => Ok(Ok(output.content)),
             Err(err) => Ok(Err(err.to_string())),
         }
+    }
+
+    fn append_message(&mut self, session_id: &str, message: Message) -> Result<(), EngineError> {
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.messages.push(message.clone());
+        }
+        self.persist(session_id, &message)
+    }
+
+    fn pop_queued_for(&mut self, session_id: &str) -> Result<Option<QueuedMessage>, EngineError> {
+        let Some(session) = self.sessions.get_mut(session_id) else {
+            return Ok(None);
+        };
+        if session.queue.is_empty() {
+            return Ok(None);
+        }
+        let item = session.queue.remove(0);
+        self.store.append(
+            session_id,
+            Record::QueueRemove {
+                id: item.id.clone(),
+            },
+        )?;
+        Ok(Some(item))
     }
 
     fn persist(&self, session_id: &str, message: &Message) -> Result<(), EngineError> {
@@ -749,42 +790,15 @@ impl Engine {
         events: UnboundedSender<TurnEvent>,
         cancel: CancellationToken,
     ) -> Result<(), EngineError> {
-        let cwd = self
-            .sessions
-            .get(session_id)
-            .map(|session| session.cwd.clone())
-            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
-        self.config
-            .reload_workspace_config(&cwd)
-            .map_err(|error| EngineError::Config(error.to_string()))?;
-        let mut workspace_names = apatracode_config::workspace_mcp_servers(&cwd);
-        workspace_names.extend(apatracode_config::plugins::workspace_plugin_mcp_servers(
-            &self.config.config,
-            self.config.data_dir().as_deref(),
-            &cwd,
-        ));
-        workspace_names.sort();
-        workspace_names.dedup();
-        let workspace_key = cwd.to_string_lossy().to_string();
-        let mcp = self.mcp.clone();
-        mcp.set_context(apatracode_mcp::secrets::SecretContext::new(
-            self.config.credentials.clone(),
-            Some(cwd.clone()),
-            self.config.data_dir(),
-        ));
-        mcp.sync_config(
-            &self.config.config.mcp.servers,
-            Some(&workspace_key),
-            &workspace_names,
+        run_turn_with_access(
+            &mut EngineAccess::Exclusive(self),
+            session_id,
+            prompt,
+            events,
+            cancel,
+            None,
         )
-        .await;
-        let mut session = self
-            .sessions
-            .remove(session_id)
-            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
-        let result = self.run_on(&mut session, prompt, &events, &cancel).await;
-        self.sessions.insert(session.id.clone(), session);
-        result
+        .await
     }
 
     pub fn set_autocompact(
@@ -872,23 +886,17 @@ impl Engine {
 
     /// Runs compaction on demand for a session.
     pub async fn compact(&mut self, session_id: &str) -> Result<CompactionInfo, EngineError> {
-        let mut session = self
-            .sessions
-            .remove(session_id)
-            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
-        let result = self.compact_session_data(&mut session, None).await;
-        self.sessions.insert(session.id.clone(), session);
-        result
+        compact_with_access(&mut EngineAccess::Exclusive(self), session_id, None, None).await
     }
 
-    async fn compact_session_data(
-        &self,
-        session: &mut Session,
+    fn apply_compaction(
+        &mut self,
+        session_id: &str,
+        messages: &[Message],
+        summary: String,
         keep_override: Option<usize>,
     ) -> Result<CompactionInfo, EngineError> {
-        let messages = session.messages.clone();
-        let tokens_before = estimate_tokens(&messages);
-        let summary = self.summarize_messages(&messages).await?;
+        let tokens_before = estimate_tokens(messages);
         let keep_tokens =
             keep_override.unwrap_or(self.config.config.compaction.keep_tokens as usize);
         let mut tail = Vec::new();
@@ -913,57 +921,22 @@ impl Engine {
         effective.extend(tail);
         let tokens_after = estimate_tokens(&effective);
         self.store.append(
-            &session.id,
+            session_id,
             Record::Compaction {
                 summary: summary.clone(),
                 up_to,
                 tokens_before,
             },
         )?;
+        let session = self
+            .sessions
+            .get_mut(session_id)
+            .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
         session.messages = effective;
         Ok(CompactionInfo {
             summary,
             tokens_before,
             tokens_after,
-        })
-    }
-
-    async fn summarize_messages(&self, messages: &[Message]) -> Result<String, EngineError> {
-        let mut transcript = String::new();
-        for message in messages {
-            let role = match message.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-                Role::Tool => "tool",
-            };
-            transcript.push_str(&format!("{role}: {}\n", message.content));
-            for call in &message.tool_calls {
-                transcript.push_str(&format!("tool_call {} {}\n", call.name, call.arguments));
-            }
-        }
-        let prompt = format!(
-            "Summarize this conversation concisely for continuing the work. Keep decisions, files touched, commands run, and open tasks.\n\n{transcript}"
-        );
-        let request = ProviderRequest {
-            model: self.model.clone(),
-            messages: vec![Message::user(prompt)],
-            tools: Vec::new(),
-            system: None,
-        };
-        let mut stream = self.provider.stream(request);
-        let mut summary = String::new();
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(ProviderEvent::TextDelta(text)) => summary.push_str(&text),
-                Ok(_) => {}
-                Err(error) => return Err(EngineError::Compaction(error.to_string())),
-            }
-        }
-        let summary = summary.trim();
-        Ok(if summary.is_empty() {
-            "(empty summary)".to_string()
-        } else {
-            summary.to_string()
         })
     }
 
@@ -1087,49 +1060,8 @@ impl Engine {
         now_minute: i64,
         metered: bool,
     ) -> Result<Vec<String>, EngineError> {
-        let due = self.automations.due(now_minute);
-        let mut ran = Vec::new();
-        for automation in due {
-            if automation.unmetered_only && metered {
-                continue;
-            }
-            self.automations.mark_run(&automation.id, now_minute);
-            self.persist_automations()?;
-            let cwd = std::path::PathBuf::from(
-                automation.workspace.clone().unwrap_or_else(|| ".".into()),
-            );
-            let session_id = if let Some(session) = self.store.latest_for_cwd(&cwd) {
-                let id = session.id.clone();
-                self.sessions.insert(id.clone(), session);
-                id
-            } else {
-                self.new_session(&cwd)?
-            };
-            let previous = automation.model.as_deref().and_then(|spec| {
-                let (provider_id, model) = spec.split_once(':')?;
-                let resolved = self.config.resolved_for(provider_id, model)?;
-                let provider = apatracode_providers::try_from_resolved(&resolved).ok()?;
-                Some((model.to_string(), provider))
-            });
-            let saved = previous.as_ref().map(|(model, provider)| {
-                (
-                    std::mem::replace(&mut self.model, model.clone()),
-                    std::mem::replace(&mut self.provider, provider.clone()),
-                )
-            });
-            let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let cancel = CancellationToken::new();
-            let result = self
-                .run_turn(&session_id, automation.prompt.clone(), events, cancel)
-                .await;
-            if let Some((old_model, old_provider)) = saved {
-                self.model = old_model;
-                self.provider = old_provider;
-            }
-            result?;
-            ran.push(automation.id);
-        }
-        Ok(ran)
+        run_due_automations_with_access(&mut EngineAccess::Exclusive(self), now_minute, metered)
+            .await
     }
 
     pub fn set_goal(
@@ -1167,36 +1099,227 @@ impl Engine {
         self.goals.get(session_id)
     }
 
-    async fn run_goal_check(
+    fn candidate_targets(
         &self,
-        session_id: &str,
-        command: &str,
-        cwd: &Path,
-        cancel: &CancellationToken,
-    ) -> (bool, String) {
-        if let Err(reason) = self
-            .authorize_execute(
-                session_id,
-                "goal_check",
-                Risk::Execute,
-                command,
-                format!("goal check: {command}"),
-                cancel,
-            )
-            .await
-        {
-            return (false, reason);
-        }
-        let hook = apatracode_config::plugins::PluginHook {
-            event: apatracode_config::plugins::HookEvent::BeforeTurn,
-            command: command.to_string(),
-            timeout_seconds: 120,
-            plugin: "goal".to_string(),
+        agent_name: Option<&str>,
+        model_override: Option<&(String, Arc<dyn Provider>)>,
+    ) -> Vec<AttemptTarget> {
+        let (base_model, base_provider) = match model_override {
+            Some((model, provider)) => (model.clone(), provider.clone()),
+            None => (self.model.clone(), self.provider.clone()),
         };
-        let (ok, output) = self.run_hook_command(&hook, cwd, cancel).await;
-        (ok, output.chars().take(500).collect())
+        let primary_id = self
+            .config
+            .config
+            .default_model
+            .as_deref()
+            .and_then(|value| value.split_once(':'))
+            .map(|(provider, _)| provider.to_string())
+            .unwrap_or_else(|| "primary".to_string());
+        let base_primary = AttemptTarget {
+            provider_id: primary_id.clone(),
+            model: base_model,
+            provider: base_provider.clone(),
+        };
+        let mut targets: Vec<AttemptTarget> = Vec::new();
+        if let Some(agent) = self.agent_by_name(agent_name)
+            && let Some(model_spec) = &agent.model
+            && let Some((provider_id, model)) = model_spec.split_once(':')
+        {
+            if provider_id == primary_id {
+                targets.push(AttemptTarget {
+                    provider_id: provider_id.to_string(),
+                    model: model.to_string(),
+                    provider: base_provider,
+                });
+            } else if let Some(resolved) = self.config.resolved_for(provider_id, model)
+                && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
+            {
+                targets.push(AttemptTarget {
+                    provider_id: provider_id.to_string(),
+                    model: model.to_string(),
+                    provider,
+                });
+            }
+        }
+        if targets.is_empty() {
+            targets.push(base_primary);
+        }
+        for target in &self.config.config.fallback {
+            if let Some(resolved) = self.config.resolved_for(&target.provider, &target.model)
+                && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
+            {
+                let duplicate = targets.iter().any(|existing| {
+                    existing.provider_id == target.provider && existing.model == target.model
+                });
+                if !duplicate {
+                    targets.push(AttemptTarget {
+                        provider_id: target.provider.clone(),
+                        model: target.model.clone(),
+                        provider,
+                    });
+                }
+            }
+        }
+        targets
     }
 
+    fn permission_rule(&self, risk: Risk, resource: &str) -> Option<PermissionEffect> {
+        let action = match risk {
+            Risk::Read => "read",
+            Risk::Write => "edit",
+            Risk::Execute => "shell",
+        };
+        self.config
+            .config
+            .permission_rules
+            .iter()
+            .rfind(|rule| rule.action == action && rule_matches(resource, &rule.resource))
+            .map(|rule| rule.effect)
+    }
+
+    fn prepare_authorization(
+        &self,
+        session_id: &str,
+        tool_id: &str,
+        risk: Risk,
+        resource: &str,
+        summary: String,
+        diff: Option<String>,
+    ) -> Result<Option<PendingApproval>, String> {
+        let rule = self.permission_rule(risk, resource);
+        if matches!(rule, Some(PermissionEffect::Deny)) {
+            return Err("Denied by permission rules".to_string());
+        }
+        let preset = self.permission(session_id);
+        let default_auto = matches!(
+            (preset, risk),
+            (_, Risk::Read) | (PermissionPreset::Blaze, _) | (PermissionPreset::Forge, Risk::Write)
+        );
+        let ask = match rule {
+            Some(PermissionEffect::Allow) => false,
+            Some(PermissionEffect::Ask) => true,
+            _ => match self.permission_setting(risk, tool_id) {
+                Some(PermissionEffect::Deny) => {
+                    return Err("Denied by permission settings".to_string());
+                }
+                Some(PermissionEffect::Ask) => true,
+                _ => !default_auto,
+            },
+        };
+        if ask && !self.is_allowed(session_id, tool_id) {
+            let request = ApprovalRequest {
+                approval_id: uuid::Uuid::new_v4().to_string(),
+                session_id: session_id.to_string(),
+                tool: tool_id.to_string(),
+                risk: match risk {
+                    Risk::Read => "read",
+                    Risk::Write => "write",
+                    Risk::Execute => "execute",
+                }
+                .to_string(),
+                summary,
+                diff,
+            };
+            return Ok(Some((request, self.approver.clone())));
+        }
+        Ok(None)
+    }
+
+    fn subagent_env(
+        &self,
+        session_id: &str,
+        model_override: Option<&(String, Arc<dyn Provider>)>,
+    ) -> SubagentEnv {
+        let (model, provider) = match model_override {
+            Some((model, provider)) => (model.clone(), provider.clone()),
+            None => (self.model.clone(), self.provider.clone()),
+        };
+        SubagentEnv {
+            provider,
+            model,
+            tools: self.tools.clone(),
+            approver: self.approver.clone(),
+            config: self.config.clone(),
+            preset: self.permission(session_id),
+            allowlist: self.allowlists.get(session_id).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Runs an executable plugin command (`!cmd`) after the same approval gate as hooks.
+    pub async fn run_plugin_command(
+        &mut self,
+        session_id: &str,
+        cwd: &Path,
+        name: &str,
+        arguments: &str,
+    ) -> Result<(bool, String), EngineError> {
+        run_plugin_command_with_access(
+            &mut EngineAccess::Exclusive(self),
+            session_id,
+            cwd,
+            name,
+            arguments,
+        )
+        .await
+    }
+}
+
+enum EngineAccess<'a> {
+    Exclusive(&'a mut Engine),
+    Shared(&'a Arc<tokio::sync::Mutex<Engine>>),
+}
+
+impl EngineAccess<'_> {
+    async fn with_engine<R>(&mut self, f: impl FnOnce(&Engine) -> R) -> R {
+        match self {
+            EngineAccess::Exclusive(engine) => f(engine),
+            EngineAccess::Shared(engine) => {
+                let guard = engine.lock().await;
+                f(&guard)
+            }
+        }
+    }
+
+    async fn with_engine_mut<R>(&mut self, f: impl FnOnce(&mut Engine) -> R) -> R {
+        match self {
+            EngineAccess::Exclusive(engine) => f(engine),
+            EngineAccess::Shared(engine) => {
+                let mut guard = engine.lock().await;
+                f(&mut guard)
+            }
+        }
+    }
+
+    async fn lock_session(
+        &mut self,
+        session_id: &str,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        match self {
+            EngineAccess::Exclusive(_) => None,
+            EngineAccess::Shared(engine) => {
+                let lock = {
+                    let mut guard = engine.lock().await;
+                    guard.session_lock(session_id)
+                };
+                Some(lock.lock_owned().await)
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SubagentEnv {
+    provider: Arc<dyn Provider>,
+    model: String,
+    tools: Arc<Registry>,
+    approver: Arc<dyn Approver>,
+    config: ConfigState,
+    preset: PermissionPreset,
+    allowlist: HashSet<String>,
+}
+
+impl SubagentEnv {
     fn subagent_target(&self, model_override: Option<&str>) -> (String, Arc<dyn Provider>) {
         let model_spec = model_override.or(self.config.config.subagents.model.as_deref());
         if let Some(spec) = model_spec
@@ -1220,6 +1343,115 @@ impl Engine {
             }
         }
         (self.model.clone(), self.provider.clone())
+    }
+
+    fn tool_allowed_by_agent(
+        &self,
+        agent_name: Option<&str>,
+        spec: &apatracode_tools::ToolSpec,
+    ) -> bool {
+        let Some(agent) = agent_name.and_then(|name| self.config.config.agents.get(name)) else {
+            return true;
+        };
+        if agent.read_only && spec.risk != Risk::Read {
+            return false;
+        }
+        if agent
+            .tools
+            .deny
+            .iter()
+            .any(|pattern| tool_pattern_matches(spec, pattern))
+        {
+            return false;
+        }
+        agent.tools.allow.is_empty()
+            || agent
+                .tools
+                .allow
+                .iter()
+                .any(|pattern| tool_pattern_matches(spec, pattern))
+    }
+
+    fn permission_rule(&self, risk: Risk, resource: &str) -> Option<PermissionEffect> {
+        let action = match risk {
+            Risk::Read => "read",
+            Risk::Write => "edit",
+            Risk::Execute => "shell",
+        };
+        self.config
+            .config
+            .permission_rules
+            .iter()
+            .rfind(|rule| rule.action == action && rule_matches(resource, &rule.resource))
+            .map(|rule| rule.effect)
+    }
+
+    fn permission_setting(&self, risk: Risk, tool_name: &str) -> Option<PermissionEffect> {
+        let permissions = &self.config.config.permissions;
+        match risk {
+            Risk::Read => permissions.read,
+            Risk::Write if tool_name == "delete_file" => permissions.delete,
+            Risk::Write => permissions.edit,
+            Risk::Execute
+                if matches!(
+                    tool_name,
+                    "web_search" | "web_fetch" | "http_request" | "git_push" | "git_pull"
+                ) =>
+            {
+                permissions.network
+            }
+            Risk::Execute => permissions.shell,
+        }
+    }
+
+    async fn authorize_execute(
+        &self,
+        session_id: &str,
+        tool_id: &str,
+        risk: Risk,
+        resource: &str,
+        summary: String,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        let rule = self.permission_rule(risk, resource);
+        let default_auto = matches!(
+            (self.preset, risk),
+            (_, Risk::Read) | (PermissionPreset::Blaze, _) | (PermissionPreset::Forge, Risk::Write)
+        );
+        let ask = match rule {
+            Some(PermissionEffect::Allow) => false,
+            Some(PermissionEffect::Ask) => true,
+            _ => match self.permission_setting(risk, tool_id) {
+                Some(PermissionEffect::Deny) => {
+                    return Err("Denied by permission settings".to_string());
+                }
+                Some(PermissionEffect::Ask) => true,
+                _ => !default_auto,
+            },
+        };
+        if ask && !self.allowlist.contains(tool_id) {
+            let request = ApprovalRequest {
+                approval_id: uuid::Uuid::new_v4().to_string(),
+                session_id: session_id.to_string(),
+                tool: tool_id.to_string(),
+                risk: match risk {
+                    Risk::Read => "read",
+                    Risk::Write => "write",
+                    Risk::Execute => "execute",
+                }
+                .to_string(),
+                summary,
+                diff: None,
+            };
+            let decision = tokio::select! {
+                decision = self.approver.approve(request) => decision,
+                _ = cancel.cancelled() => return Err("(cancelled)".to_string()),
+            };
+            if matches!(decision, ApprovalDecision::Deny) {
+                return Err("Denied by the user.".to_string());
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1341,1254 +1573,1537 @@ impl Engine {
             last_text
         }
     }
+}
 
-    fn candidate_targets(&self, agent_name: Option<&str>) -> Vec<AttemptTarget> {
-        let primary_id = self
-            .config
-            .config
-            .default_model
-            .as_deref()
-            .and_then(|value| value.split_once(':'))
-            .map(|(provider, _)| provider.to_string())
-            .unwrap_or_else(|| "primary".to_string());
-        let base_primary = AttemptTarget {
-            provider_id: primary_id.clone(),
-            model: self.model.clone(),
-            provider: self.provider.clone(),
+/// Runs a turn against a shared `Arc<Mutex<Engine>>`, acquiring the engine mutex
+/// only for brief synchronous state reads/writes and serializing only per session.
+pub async fn run_turn_shared(
+    engine: &Arc<tokio::sync::Mutex<Engine>>,
+    session_id: &str,
+    prompt: String,
+    events: UnboundedSender<TurnEvent>,
+    cancel: CancellationToken,
+) -> Result<(), EngineError> {
+    run_turn_with_access(
+        &mut EngineAccess::Shared(engine),
+        session_id,
+        prompt,
+        events,
+        cancel,
+        None,
+    )
+    .await
+}
+
+/// Runs compaction against a shared `Arc<Mutex<Engine>>` without holding the
+/// engine lock while summarizing.
+pub async fn compact_shared(
+    engine: &Arc<tokio::sync::Mutex<Engine>>,
+    session_id: &str,
+) -> Result<CompactionInfo, EngineError> {
+    let mut access = EngineAccess::Shared(engine);
+    let _session_guard = access.lock_session(session_id).await;
+    compact_with_access(&mut access, session_id, None, None).await
+}
+
+/// Runs an executable plugin command against a shared `Arc<Mutex<Engine>>`
+/// without holding the engine lock during approval or command execution.
+pub async fn run_plugin_command_shared(
+    engine: &Arc<tokio::sync::Mutex<Engine>>,
+    session_id: &str,
+    cwd: &Path,
+    name: &str,
+    arguments: &str,
+) -> Result<(bool, String), EngineError> {
+    run_plugin_command_with_access(
+        &mut EngineAccess::Shared(engine),
+        session_id,
+        cwd,
+        name,
+        arguments,
+    )
+    .await
+}
+
+/// Runs due automations against a shared `Arc<Mutex<Engine>>` without holding
+/// the engine lock across automation turns or mutating the shared default model.
+pub async fn run_due_automations_shared(
+    engine: &Arc<tokio::sync::Mutex<Engine>>,
+    now_minute: i64,
+    metered: Option<bool>,
+) -> Result<Vec<String>, EngineError> {
+    let metered = metered.unwrap_or_else(network_is_metered);
+    run_due_automations_with_access(&mut EngineAccess::Shared(engine), now_minute, metered).await
+}
+
+async fn summarize_messages_with(
+    provider: &Arc<dyn Provider>,
+    model: &str,
+    messages: &[Message],
+) -> Result<String, EngineError> {
+    let mut transcript = String::new();
+    for message in messages {
+        let role = match message.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Tool => "tool",
         };
-        let mut targets: Vec<AttemptTarget> = Vec::new();
-        if let Some(agent) = self.agent_by_name(agent_name)
-            && let Some(model_spec) = &agent.model
-            && let Some((provider_id, model)) = model_spec.split_once(':')
-        {
-            if provider_id == primary_id {
-                targets.push(AttemptTarget {
-                    provider_id: provider_id.to_string(),
-                    model: model.to_string(),
-                    provider: self.provider.clone(),
-                });
-            } else if let Some(resolved) = self.config.resolved_for(provider_id, model)
-                && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
-            {
-                targets.push(AttemptTarget {
-                    provider_id: provider_id.to_string(),
-                    model: model.to_string(),
-                    provider,
-                });
-            }
+        transcript.push_str(&format!("{role}: {}\n", message.content));
+        for call in &message.tool_calls {
+            transcript.push_str(&format!("tool_call {} {}\n", call.name, call.arguments));
         }
-        if targets.is_empty() {
-            targets.push(base_primary);
-        }
-        for target in &self.config.config.fallback {
-            if let Some(resolved) = self.config.resolved_for(&target.provider, &target.model)
-                && let Ok(provider) = apatracode_providers::try_from_resolved(&resolved)
-            {
-                let duplicate = targets.iter().any(|existing| {
-                    existing.provider_id == target.provider && existing.model == target.model
-                });
-                if !duplicate {
-                    targets.push(AttemptTarget {
-                        provider_id: target.provider.clone(),
-                        model: target.model.clone(),
-                        provider,
-                    });
-                }
-            }
-        }
-        targets
     }
-
-    async fn stream_attempt(
-        &self,
-        target: &AttemptTarget,
-        input: &AttemptInput<'_>,
-    ) -> AttemptResult {
-        let request = ProviderRequest {
-            model: target.model.clone(),
-            messages: input.messages.to_vec(),
-            tools: input.tools.to_vec(),
-            system: input.system.clone(),
-        };
-        let events = input.events;
-        let cancel = input.cancel;
-        let mut stream = target.provider.stream(request);
-        let stall_ms = self.config.config.retry.stream_stall_timeout_ms.max(1);
-        let mut result = AttemptResult::default();
-        loop {
-            let next = tokio::select! {
-                _ = cancel.cancelled() => {
-                    result.cancelled = true;
-                    break;
-                }
-                item = tokio::time::timeout(Duration::from_millis(stall_ms), stream.next()) => item,
-            };
-            match next {
-                Err(_) => {
-                    result.error = Some(format!("provider stream stalled after {stall_ms} ms"));
-                    break;
-                }
-                Ok(None) => break,
-                Ok(Some(Ok(ProviderEvent::ThinkingDelta(text)))) => {
-                    let _ = events.send(TurnEvent::ThinkingDelta { text });
-                }
-                Ok(Some(Ok(ProviderEvent::TextDelta(text)))) => {
-                    result.text.push_str(&text);
-                    result.emitted_any = true;
-                    let _ = events.send(TurnEvent::TextDelta { text });
-                }
-                Ok(Some(Ok(ProviderEvent::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                }))) => {
-                    result.emitted_any = true;
-                    let _ = events.send(TurnEvent::ToolCall {
-                        call_id: id.clone(),
-                        tool: name.clone(),
-                        arguments: arguments.clone(),
-                    });
-                    result.tool_calls.push(ToolCall {
-                        id,
-                        name,
-                        arguments,
-                    });
-                }
-                Ok(Some(Ok(ProviderEvent::Usage {
-                    input_tokens,
-                    output_tokens,
-                    cached_tokens,
-                }))) => {
-                    result.usage = Some((input_tokens, output_tokens, cached_tokens));
-                }
-                Ok(Some(Ok(ProviderEvent::Finished { .. }))) => break,
-                Ok(Some(Err(error))) => {
-                    result.error = Some(error.to_string());
-                    break;
-                }
-            }
+    let prompt = format!(
+        "Summarize this conversation concisely for continuing the work. Keep decisions, files touched, commands run, and open tasks.\n\n{transcript}"
+    );
+    let request = ProviderRequest {
+        model: model.to_string(),
+        messages: vec![Message::user(prompt)],
+        tools: Vec::new(),
+        system: None,
+    };
+    let mut stream = provider.stream(request);
+    let mut summary = String::new();
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(ProviderEvent::TextDelta(text)) => summary.push_str(&text),
+            Ok(_) => {}
+            Err(error) => return Err(EngineError::Compaction(error.to_string())),
         }
-        result
     }
+    let summary = summary.trim();
+    Ok(if summary.is_empty() {
+        "(empty summary)".to_string()
+    } else {
+        summary.to_string()
+    })
+}
 
-    fn permission_rule(&self, risk: Risk, resource: &str) -> Option<PermissionEffect> {
-        let action = match risk {
-            Risk::Read => "read",
-            Risk::Write => "edit",
-            Risk::Execute => "shell",
-        };
-        self.config
-            .config
-            .permission_rules
-            .iter()
-            .rfind(|rule| rule.action == action && rule_matches(resource, &rule.resource))
-            .map(|rule| rule.effect)
-    }
+async fn compact_with_access(
+    access: &mut EngineAccess<'_>,
+    session_id: &str,
+    keep_override: Option<usize>,
+    model_override: Option<&(String, Arc<dyn Provider>)>,
+) -> Result<CompactionInfo, EngineError> {
+    let (messages, model, provider) = access
+        .with_engine(|engine| {
+            let session = engine
+                .sessions
+                .get(session_id)
+                .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+            let (model, provider) = match model_override {
+                Some((model, provider)) => (model.clone(), provider.clone()),
+                None => (engine.model.clone(), engine.provider.clone()),
+            };
+            Ok::<_, EngineError>((session.messages.clone(), model, provider))
+        })
+        .await?;
+    let summary = summarize_messages_with(&provider, &model, &messages).await?;
+    access
+        .with_engine_mut(|engine| {
+            engine.apply_compaction(session_id, &messages, summary, keep_override)
+        })
+        .await
+}
 
-    async fn authorize_execute(
-        &self,
-        session_id: &str,
-        tool_id: &str,
-        risk: Risk,
-        resource: &str,
-        summary: String,
-        cancel: &CancellationToken,
-    ) -> Result<(), String> {
-        let rule = self.permission_rule(risk, resource);
-        let preset = self.permission(session_id);
-        let default_auto = matches!(
-            (preset, risk),
-            (_, Risk::Read) | (PermissionPreset::Blaze, _) | (PermissionPreset::Forge, Risk::Write)
-        );
-        let ask = match rule {
-            Some(PermissionEffect::Allow) => false,
-            Some(PermissionEffect::Ask) => true,
-            _ => match self.permission_setting(risk, tool_id) {
-                Some(PermissionEffect::Deny) => {
-                    return Err("Denied by permission settings".to_string());
-                }
-                Some(PermissionEffect::Ask) => true,
-                _ => !default_auto,
-            },
-        };
-        if ask && !self.is_allowed(session_id, tool_id) {
-            let request = ApprovalRequest {
-                approval_id: uuid::Uuid::new_v4().to_string(),
-                session_id: session_id.to_string(),
-                tool: tool_id.to_string(),
-                risk: match risk {
-                    Risk::Read => "read",
-                    Risk::Write => "write",
-                    Risk::Execute => "execute",
-                }
-                .to_string(),
-                summary,
-                diff: None,
-            };
-            let approver = self.approver.clone();
-            let decision = tokio::select! {
-                decision = approver.approve(request) => decision,
-                _ = cancel.cancelled() => return Err("(cancelled)".to_string()),
-            };
-            if matches!(decision, ApprovalDecision::Deny) {
-                return Err("Denied by the user.".to_string());
-            }
+async fn run_due_automations_with_access(
+    access: &mut EngineAccess<'_>,
+    now_minute: i64,
+    metered: bool,
+) -> Result<Vec<String>, EngineError> {
+    let due = access
+        .with_engine(|engine| engine.automations.due(now_minute))
+        .await;
+    let mut ran = Vec::new();
+    for automation in due {
+        if automation.unmetered_only && metered {
+            continue;
         }
-        Ok(())
-    }
-
-    async fn call_tool(
-        &mut self,
-        call: &ToolCall,
-        ctx: &CallContext<'_>,
-        events: &UnboundedSender<TurnEvent>,
-    ) -> Result<Option<(bool, String, Option<TurnEvent>)>, EngineError> {
-        if call.name == "task" {
-            if !self.config.config.subagents.enabled {
-                return Ok(Some((false, "subagents are disabled".to_string(), None)));
-            }
-            let task_spec = task_tool_spec();
-            if !self.tool_allowed_by_agent(ctx.agent, &task_spec) {
-                return Ok(Some((
-                    false,
-                    "tool `task` is not allowed for this agent".to_string(),
-                    None,
-                )));
-            }
-            let parent_read_only = self
-                .agent_by_name(ctx.agent)
-                .is_some_and(|agent| agent.read_only);
-            let allow_actions =
-                self.config.config.subagents.allow_action_tools && !parent_read_only;
-            if allow_actions && ctx.mode == Mode::Spark {
-                return Ok(Some((
-                    false,
-                    "action subagents are not available in spark mode".to_string(),
-                    None,
-                )));
-            }
-            let mut tasks: Vec<(String, Option<String>)> = Vec::new();
-            if let Some(items) = call.arguments["tasks"].as_array() {
-                for item in items {
-                    if let Some(prompt) = item["prompt"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|prompt| !prompt.is_empty())
-                    {
-                        tasks.push((
-                            prompt.to_string(),
-                            item["model"].as_str().map(str::to_string),
-                        ));
-                    }
-                }
-            } else if let Some(prompt) = call.arguments["prompt"]
-                .as_str()
-                .map(str::trim)
-                .filter(|prompt| !prompt.is_empty())
-            {
-                tasks.push((prompt.to_string(), None));
-            }
-            if tasks.is_empty() || tasks.len() > 8 {
-                return Ok(Some((
-                    false,
-                    "task needs 1-8 prompts (`prompt` or `tasks[{prompt, model?}]`)".to_string(),
-                    None,
-                )));
-            }
-            let cwd = ctx.cwd.to_path_buf();
-            let total = tasks.len() as u32;
-            let call_id = call.id.clone();
-            let mut tokens: Vec<(String, CancellationToken)> = Vec::new();
-            for index in 0..tasks.len() {
-                let token = ctx.cancel.child_token();
-                let key = format!("{call_id}:{index}");
-                self.subagent_cancels
-                    .lock()
-                    .await
-                    .insert(key.clone(), token.clone());
-                tokens.push((key, token));
-            }
-            let this: &Engine = &*self;
-            let subagent_session = ctx.session_id.to_string();
-            let subagent_agent = ctx.agent.map(str::to_string);
-            let futures: Vec<_> = tasks
-                .into_iter()
-                .enumerate()
-                .map(|(index, (prompt, model))| {
-                    let events = events.clone();
-                    let call_id = call_id.clone();
-                    let token = tokens[index].1.clone();
-                    let subagent_cwd = cwd.clone();
-                    let subagent_session = subagent_session.clone();
-                    let subagent_agent = subagent_agent.clone();
-                    let model_label = model
-                        .clone()
-                        .or_else(|| this.config.config.subagents.model.clone())
-                        .unwrap_or_else(|| this.model.clone());
-                    async move {
-                        let _ = events.send(TurnEvent::Subagent {
-                            call_id: call_id.clone(),
-                            index: index as u32,
-                            total,
-                            model: model_label.clone(),
-                            status: "running".to_string(),
-                            detail: String::new(),
-                        });
-                        let result = this
-                            .run_subagent(
-                                &subagent_session,
-                                subagent_agent.as_deref(),
-                                prompt,
-                                model,
-                                allow_actions,
-                                &subagent_cwd,
-                                &token,
-                            )
-                            .await;
-                        let status = if token.is_cancelled() {
-                            "cancelled"
-                        } else if result.starts_with("subagent error:") {
-                            "error"
-                        } else if result == "(max subagent steps reached)" {
-                            "max-steps"
-                        } else {
-                            "done"
-                        };
-                        let _ = events.send(TurnEvent::Subagent {
-                            call_id,
-                            index: index as u32,
-                            total,
-                            model: model_label,
-                            status: status.to_string(),
-                            detail: result.clone(),
-                        });
-                        result
-                    }
-                })
-                .collect();
-            let results = tokio::select! {
-                _ = ctx.cancel.cancelled() => {
-                    for (key, token) in &tokens {
-                        token.cancel();
-                        self.subagent_cancels.lock().await.remove(key);
-                    }
-                    self.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)?;
-                    return Ok(None);
-                }
-                results = futures_util::future::join_all(futures) => results,
-            };
-            for (key, _) in &tokens {
-                self.subagent_cancels.lock().await.remove(key);
-            }
-            let combined = results
-                .into_iter()
-                .enumerate()
-                .map(|(index, result)| format!("Task {}:\n{result}", index + 1))
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            return Ok(Some((true, combined, None)));
-        }
-        if call.name == "ask_user" {
-            let question = call.arguments["question"]
-                .as_str()
-                .map(str::trim)
-                .filter(|question| !question.is_empty())
-                .unwrap_or("Please choose:")
-                .to_string();
-            let options: Vec<String> = call.arguments["options"]
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let recommended = call.arguments["recommended"]
-                .as_str()
-                .map(str::to_string)
-                .or_else(|| options.first().cloned());
-            let request = QuestionRequest {
-                question_id: uuid::Uuid::new_v4().to_string(),
-                session_id: ctx.session_id.to_string(),
-                question,
-                options,
-                recommended: recommended.clone(),
-            };
-            let asker = self.asker.clone();
-            let timeout_secs = self.config.config.ask_user_timeout_secs.max(1);
-            let answer = tokio::select! {
-                result = tokio::time::timeout(Duration::from_secs(timeout_secs), asker.ask(request)) => {
-                    result.ok().flatten()
-                }
-                _ = ctx.cancel.cancelled() => {
-                    self.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)?;
-                    return Ok(None);
-                }
-            };
-            let answer = answer
-                .filter(|answer| !answer.trim().is_empty())
-                .or(recommended)
-                .unwrap_or_else(|| "(no answer)".to_string());
-            return Ok(Some((true, format!("User answered: {answer}"), None)));
-        }
-        let Some(tool) = self.tools.get(&call.name) else {
-            return Ok(Some((false, format!("unknown tool `{}`", call.name), None)));
-        };
-        let spec = tool.spec();
-        if !self.tool_allowed_by_agent(ctx.agent, &spec) {
-            return Ok(Some((
-                false,
-                format!("tool `{}` is not allowed for this agent", spec.id),
-                None,
-            )));
-        }
-
-        if ctx.mode == Mode::Spark && spec.risk == Risk::Write {
-            return Ok(Some((
-                false,
-                format!("`{}` is not available in spark mode", spec.id),
-                None,
-            )));
-        }
-
-        let resource = tool_resource(call);
-        let rule = self.permission_rule(spec.risk, &resource);
-        if matches!(rule, Some(PermissionEffect::Deny)) {
-            return Ok(Some((
-                false,
-                "Denied by permission rules".to_string(),
-                None,
-            )));
-        }
-        let default_auto = matches!(
-            (self.permission(ctx.session_id), spec.risk),
-            (_, Risk::Read) | (PermissionPreset::Blaze, _) | (PermissionPreset::Forge, Risk::Write)
-        );
-        let ask = match rule {
-            Some(PermissionEffect::Allow) => false,
-            Some(PermissionEffect::Ask) => true,
-            _ => match self.permission_setting(spec.risk, &call.name) {
-                Some(PermissionEffect::Deny) => {
-                    return Ok(Some((
-                        false,
-                        "Denied by permission settings".to_string(),
-                        None,
-                    )));
-                }
-                Some(PermissionEffect::Ask) => true,
-                _ => !default_auto,
-            },
-        };
-
-        if ask && !self.is_allowed(ctx.session_id, spec.id) {
-            let request = ApprovalRequest {
-                approval_id: uuid::Uuid::new_v4().to_string(),
-                session_id: ctx.session_id.to_string(),
-                tool: spec.id.to_string(),
-                risk: match spec.risk {
-                    Risk::Read => "read",
-                    Risk::Write => "write",
-                    Risk::Execute => "execute",
-                }
-                .to_string(),
-                summary: tool.summary(&call.arguments),
-                diff: tool.preview(&call.arguments, ctx.cwd),
-            };
-            let approver = self.approver.clone();
-            let decision = tokio::select! {
-                decision = approver.approve(request) => decision,
-                _ = ctx.cancel.cancelled() => {
-                    self.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)?;
-                    return Ok(None);
-                }
-            };
-            match decision {
-                ApprovalDecision::Deny => {
-                    return Ok(Some((false, "Denied by the user.".to_string(), None)));
-                }
-                ApprovalDecision::AllowSession => {
-                    self.allowlists
-                        .entry(ctx.session_id.to_string())
-                        .or_default()
-                        .insert(spec.id.to_string());
-                }
-                ApprovalDecision::AllowOnce => {}
-            }
-        }
-
-        let preview_before_write = if spec.risk == Risk::Write {
-            tool.preview(&call.arguments, ctx.cwd)
-        } else {
-            None
-        };
-        let history_paths: Vec<String> = if spec.risk == Risk::Write {
-            if call.name == "apply_patch" {
-                call.arguments["patch"]
-                    .as_str()
-                    .and_then(|patch| apatracode_tools::patch::affected_paths(patch).ok())
-                    .unwrap_or_default()
-            } else {
-                call.arguments["path"]
-                    .as_str()
-                    .map(|path| vec![path.to_string()])
-                    .unwrap_or_default()
-            }
-        } else {
-            Vec::new()
-        };
-        let history_before: Vec<(String, Option<Vec<u8>>)> = history_paths
-            .iter()
-            .map(|path| {
-                let bytes = apatracode_tools::resolve_in_cwd(ctx.cwd, path)
-                    .ok()
-                    .and_then(|target| std::fs::read(target).ok());
-                (path.clone(), bytes)
-            })
-            .collect();
-        let mut outcome = match tool.execute(call.arguments.clone(), ctx.cwd).await {
-            Ok(output) => (true, output.content),
-            Err(err) => (false, err.to_string()),
-        };
-        if outcome.0
-            && let Some(data_dir) = self.config.data_dir()
-        {
-            let root = apatracode_tools::file_history::history_root(&data_dir);
-            for (path, before) in &history_before {
-                let after = apatracode_tools::resolve_in_cwd(ctx.cwd, path)
-                    .ok()
-                    .and_then(|target| std::fs::read(target).ok());
-                let _ = apatracode_tools::file_history::record(
-                    &root,
-                    path,
-                    before.as_deref(),
-                    after.as_deref(),
+        let (session_id, model_override) = access
+            .with_engine_mut(|engine| {
+                engine.automations.mark_run(&automation.id, now_minute);
+                engine.persist_automations()?;
+                let cwd = std::path::PathBuf::from(
+                    automation.workspace.clone().unwrap_or_else(|| ".".into()),
                 );
-            }
-        }
-        // Persist long outputs and point the model at read_tool_output.
-        if outcome.0
-            && outcome.1.chars().count() > 4000
-            && let Some(data_dir) = self.config.data_dir()
-        {
-            let root = data_dir.join("tool-outputs");
-            if std::fs::create_dir_all(&root).is_ok() {
-                let safe: String = call
-                    .id
-                    .chars()
-                    .map(|ch| {
-                        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-                            ch
-                        } else {
-                            '_'
-                        }
-                    })
-                    .collect();
-                if std::fs::write(root.join(format!("{safe}.txt")), &outcome.1).is_ok() {
-                    let preview: String = outcome.1.chars().take(3000).collect();
-                    outcome.1 = format!(
-                        "{preview}\n… output truncated ({} chars); call read_tool_output with call_id \"{}\" to page it",
-                        outcome.1.chars().count(),
-                        call.id
-                    );
-                }
-            }
-        }
-        let change = if outcome.0 {
-            preview_before_write.and_then(|diff| {
-                let path = call.arguments["path"].as_str()?.to_string();
-                let (added, removed) = diff_counts(&diff);
-                Some(TurnEvent::FileChanged {
-                    path,
-                    diff,
-                    added,
-                    removed,
-                })
+                let session_id = if let Some(session) = engine.store.latest_for_cwd(&cwd) {
+                    let id = session.id.clone();
+                    engine.sessions.insert(id.clone(), session);
+                    id
+                } else {
+                    engine.new_session(&cwd)?
+                };
+                let model_override = automation.model.as_deref().and_then(|spec| {
+                    let (provider_id, model) = spec.split_once(':')?;
+                    let resolved = engine.config.resolved_for(provider_id, model)?;
+                    let provider = apatracode_providers::try_from_resolved(&resolved).ok()?;
+                    Some((model.to_string(), provider))
+                });
+                Ok::<_, EngineError>((session_id, model_override))
             })
-        } else {
-            None
-        };
-        Ok(Some((outcome.0, outcome.1, change)))
-    }
-
-    /// Runs an executable plugin command (`!cmd`) after the same approval gate as hooks.
-    pub async fn run_plugin_command(
-        &mut self,
-        session_id: &str,
-        cwd: &Path,
-        name: &str,
-        arguments: &str,
-    ) -> Result<(bool, String), EngineError> {
-        let data_dir = self.config.data_dir();
-        let commands = apatracode_config::plugins::plugin_commands(
-            &self.config.config,
-            data_dir.as_deref(),
-            Some(cwd),
+            .await?;
+        let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        run_turn_with_access(
+            access,
+            &session_id,
+            automation.prompt.clone(),
+            events,
+            cancel,
+            model_override,
         )
-        .map_err(|error| EngineError::Config(error.to_string()))?;
-        let Some(command) = commands.into_iter().find(|command| command.name == name) else {
-            return Err(EngineError::Config(format!(
-                "unknown plugin command `{name}`"
-            )));
-        };
-        let Some(shell) = command.shell.clone() else {
-            return Err(EngineError::Config(format!(
-                "plugin command `{name}` is not an executable command"
-            )));
-        };
-        if !self.config.config.plugins.hooks_enabled {
-            return Err(EngineError::Config(
-                "plugin commands are disabled; set plugins.hooksEnabled to true".into(),
-            ));
-        }
-        let allow_key = format!("command:{}:{}", command.plugin, command.name);
-        let auto = matches!(self.permission(session_id), PermissionPreset::Blaze);
-        if !auto && !self.is_allowed(session_id, &allow_key) {
-            let request = ApprovalRequest {
-                approval_id: uuid::Uuid::new_v4().to_string(),
-                session_id: session_id.to_string(),
-                tool: allow_key.clone(),
-                risk: "execute".to_string(),
-                summary: format!(
-                    "run plugin command {}/{} — {shell}",
-                    command.plugin, command.name
-                ),
-                diff: None,
+        .await?;
+        ran.push(automation.id);
+    }
+    Ok(ran)
+}
+
+async fn run_plugin_command_with_access(
+    access: &mut EngineAccess<'_>,
+    session_id: &str,
+    cwd: &Path,
+    name: &str,
+    arguments: &str,
+) -> Result<(bool, String), EngineError> {
+    let (command, shell, allow_key, pending_approval) = access
+        .with_engine(|engine| {
+            let data_dir = engine.config.data_dir();
+            let commands = apatracode_config::plugins::plugin_commands(
+                &engine.config.config,
+                data_dir.as_deref(),
+                Some(cwd),
+            )
+            .map_err(|error| EngineError::Config(error.to_string()))?;
+            let Some(command) = commands.into_iter().find(|command| command.name == name) else {
+                return Err(EngineError::Config(format!(
+                    "unknown plugin command `{name}`"
+                )));
             };
-            let approver = self.approver.clone();
-            match approver.approve(request).await {
-                ApprovalDecision::Deny => {
-                    return Ok((false, "denied by the user".to_string()));
-                }
-                ApprovalDecision::AllowSession => {
-                    self.allowlists
-                        .entry(session_id.to_string())
-                        .or_default()
-                        .insert(allow_key);
-                }
-                ApprovalDecision::AllowOnce => {}
+            let Some(shell) = command.shell.clone() else {
+                return Err(EngineError::Config(format!(
+                    "plugin command `{name}` is not an executable command"
+                )));
+            };
+            if !engine.config.config.plugins.hooks_enabled {
+                return Err(EngineError::Config(
+                    "plugin commands are disabled; set plugins.hooksEnabled to true".into(),
+                ));
             }
-        }
-        let hook = apatracode_config::plugins::PluginHook {
-            event: apatracode_config::plugins::HookEvent::BeforeTurn,
-            command: shell.replace("$ARGUMENTS", arguments.trim()),
-            timeout_seconds: 30,
-            plugin: command.plugin.clone(),
-        };
-        let token = CancellationToken::new();
-        Ok(self.run_hook_command(&hook, cwd, &token).await)
-    }
-
-    /// Runs enabled plugin hooks for `event`. Hooks are denied unless explicitly
-    /// enabled in config, then approved (Blaze auto-runs) with a timeout and no secrets in env.
-    async fn run_plugin_hooks(
-        &mut self,
-        session_id: &str,
-        cwd: &Path,
-        event: &str,
-        cancel: &CancellationToken,
-        events: &UnboundedSender<TurnEvent>,
-    ) -> Result<(), EngineError> {
-        let data_dir = self.config.data_dir();
-        let hooks = apatracode_config::plugins::plugin_hooks(
-            &self.config.config,
-            data_dir.as_deref(),
-            Some(cwd),
-        )
-        .map_err(|error| EngineError::Config(error.to_string()))?;
-        for hook in hooks
-            .into_iter()
-            .filter(|hook| hook.event.as_str() == event)
-        {
-            if cancel.is_cancelled() {
-                break;
-            }
-            let allow_key = format!("hook:{}:{}", hook.plugin, hook.event.as_str());
-            let auto = matches!(self.permission(session_id), PermissionPreset::Blaze);
-            if !auto && !self.is_allowed(session_id, &allow_key) {
+            let allow_key = format!("command:{}:{}", command.plugin, command.name);
+            let auto = matches!(engine.permission(session_id), PermissionPreset::Blaze);
+            let pending_approval = if !auto && !engine.is_allowed(session_id, &allow_key) {
                 let request = ApprovalRequest {
                     approval_id: uuid::Uuid::new_v4().to_string(),
                     session_id: session_id.to_string(),
                     tool: allow_key.clone(),
                     risk: "execute".to_string(),
                     summary: format!(
-                        "run plugin hook {} ({}) — {}",
-                        hook.plugin,
-                        hook.event.as_str(),
-                        hook.command
+                        "run plugin command {}/{} — {shell}",
+                        command.plugin, command.name
                     ),
                     diff: None,
                 };
-                let approver = self.approver.clone();
-                let decision = tokio::select! {
-                    decision = approver.approve(request) => decision,
-                    _ = cancel.cancelled() => return Ok(()),
-                };
-                match decision {
-                    ApprovalDecision::Deny => {
-                        let _ = events.send(TurnEvent::Hook {
-                            plugin: hook.plugin.clone(),
-                            event: hook.event.as_str().to_string(),
-                            ok: false,
-                            output: "denied by the user".to_string(),
-                        });
-                        continue;
-                    }
-                    ApprovalDecision::AllowSession => {
-                        self.allowlists
+                Some((request, engine.approver.clone()))
+            } else {
+                None
+            };
+            Ok((command, shell, allow_key, pending_approval))
+        })
+        .await?;
+    if let Some((request, approver)) = pending_approval {
+        match approver.approve(request).await {
+            ApprovalDecision::Deny => {
+                return Ok((false, "denied by the user".to_string()));
+            }
+            ApprovalDecision::AllowSession => {
+                access
+                    .with_engine_mut(|engine| {
+                        engine
+                            .allowlists
                             .entry(session_id.to_string())
                             .or_default()
                             .insert(allow_key);
-                    }
-                    ApprovalDecision::AllowOnce => {}
-                }
+                    })
+                    .await;
             }
-            let (ok, output) = self.run_hook_command(&hook, cwd, cancel).await;
-            let _ = events.send(TurnEvent::Hook {
-                plugin: hook.plugin.clone(),
-                event: hook.event.as_str().to_string(),
-                ok,
-                output,
-            });
-        }
-        Ok(())
-    }
-
-    async fn run_hook_command(
-        &self,
-        hook: &apatracode_config::plugins::PluginHook,
-        cwd: &Path,
-        cancel: &CancellationToken,
-    ) -> (bool, String) {
-        #[cfg(windows)]
-        let mut command = {
-            let mut command = tokio::process::Command::new("cmd");
-            command.arg("/C").arg(&hook.command);
-            command
-        };
-        #[cfg(not(windows))]
-        let mut command = {
-            let mut command = tokio::process::Command::new("sh");
-            command.arg("-c").arg(&hook.command);
-            command
-        };
-        command
-            .current_dir(cwd)
-            .env_clear()
-            .env("APATRA_HOOK_EVENT", hook.event.as_str())
-            .env("APATRA_HOOK_PLUGIN", &hook.plugin)
-            .env("APATRA_WORKSPACE", cwd)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        for (key, value) in std::env::vars() {
-            if !apatracode_tools::file_util::is_sensitive_env_name(&key) {
-                command.env(key, value);
-            }
-        }
-        let child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => return (false, format!("could not start hook: {error}")),
-        };
-        let wait = child.wait_with_output();
-        let deadline = tokio::time::sleep(std::time::Duration::from_secs(
-            hook.timeout_seconds.clamp(1, 120),
-        ));
-        tokio::pin!(wait);
-        tokio::select! {
-            _ = cancel.cancelled() => (false, "hook cancelled".to_string()),
-            _ = deadline => (false, format!("hook timed out after {}s", hook.timeout_seconds)),
-            result = &mut wait => match result {
-                Ok(output) => {
-                    let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    if !stderr.trim().is_empty() {
-                        if !text.trim().is_empty() {
-                            text.push('\n');
-                        }
-                        text.push_str(&stderr);
-                    }
-                    let text: String = text.chars().take(4000).collect();
-                    (output.status.success(), text.trim().to_string())
-                }
-                Err(error) => (false, format!("hook failed: {error}")),
-            },
+            ApprovalDecision::AllowOnce => {}
         }
     }
+    let hook = apatracode_config::plugins::PluginHook {
+        event: apatracode_config::plugins::HookEvent::BeforeTurn,
+        command: shell.replace("$ARGUMENTS", arguments.trim()),
+        timeout_seconds: 30,
+        plugin: command.plugin,
+    };
+    let token = CancellationToken::new();
+    Ok(run_hook_command_detached(&hook, cwd, &token).await)
+}
 
-    async fn run_on(
-        &mut self,
-        session: &mut Session,
-        prompt: String,
-        events: &UnboundedSender<TurnEvent>,
-        cancel: &CancellationToken,
-    ) -> Result<(), EngineError> {
-        let session_id = session.id.clone();
-        let turn_id = uuid::Uuid::new_v4().to_string();
-        let active_agent_name = session
-            .agent
-            .clone()
-            .or_else(|| self.config.config.default_agent.clone());
-
-        let user = Message::user(prompt);
-        session.messages.push(user.clone());
-        self.persist(&session_id, &user)?;
-
+async fn run_plugin_hooks_with_access(
+    access: &mut EngineAccess<'_>,
+    session_id: &str,
+    cwd: &Path,
+    event: &str,
+    cancel: &CancellationToken,
+    events: &UnboundedSender<TurnEvent>,
+) -> Result<(), EngineError> {
+    let hooks = access
+        .with_engine(|engine| {
+            let data_dir = engine.config.data_dir();
+            apatracode_config::plugins::plugin_hooks(
+                &engine.config.config,
+                data_dir.as_deref(),
+                Some(cwd),
+            )
+            .map_err(|error| EngineError::Config(error.to_string()))
+        })
+        .await?;
+    for hook in hooks
+        .into_iter()
+        .filter(|hook| hook.event.as_str() == event)
+    {
         if cancel.is_cancelled() {
-            return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
+            break;
         }
-        let hook_cwd = session.cwd.clone();
-        self.run_plugin_hooks(&session_id, &hook_cwd, "before_turn", cancel, events)
-            .await?;
-
-        let system_prompt = crate::context::build_system_prompt_for(
-            &session.cwd,
-            &self.config.config,
-            active_agent_name.as_deref(),
-        );
-        let mut context_retries = 0u8;
-        let mut auto_continue_retries = 0u8;
-        let mut verification: Vec<VerificationEntry> = Vec::new();
-        let mut rounds_without_todo = 0u8;
-        let mut todo_reminded = false;
-        'steps: for _ in 0..MAX_STEPS {
-            if cancel.is_cancelled() {
-                return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
-            }
-
-            let mode = self.mode(&session_id);
-            let mut tools: Vec<ToolSchema> = self
-                .tools
-                .specs()
-                .into_iter()
-                .filter(|spec| !(mode == Mode::Spark && spec.risk == Risk::Write))
-                .filter(|spec| self.tool_allowed_by_agent(active_agent_name.as_deref(), spec))
-                .map(|spec| ToolSchema {
-                    name: spec.id.to_string(),
-                    description: spec.description.to_string(),
-                    parameters: spec.parameters,
-                })
-                .collect();
-            let task_spec = task_tool_spec();
-            let task_agent_blocked = self
-                .agent_by_name(active_agent_name.as_deref())
-                .is_some_and(|agent| {
-                    agent.read_only && self.config.config.subagents.allow_action_tools
-                });
-            if self.config.config.subagents.enabled
-                && !(mode == Mode::Spark && self.config.config.subagents.allow_action_tools)
-                && !task_agent_blocked
-                && self.tool_allowed_by_agent(active_agent_name.as_deref(), &task_spec)
-            {
-                tools.push(ToolSchema {
-                    name: "task".to_string(),
-                    description: "Run 1-8 parallel read-only subagents; each returns a concise result. Args: prompt or tasks[{prompt, model?}]."
-                        .to_string(),
-                    parameters: serde_json::json!({
-                        "type": "object",
-                        "properties": {
-                            "prompt": {"type": "string"},
-                            "tasks": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "prompt": {"type": "string"},
-                                        "model": {"type": "string"}
-                                    },
-                                    "required": ["prompt"]
-                                }
-                            }
-                        }
-                    }),
-                });
-            }
-            tools.push(ToolSchema {
-                name: "ask_user".to_string(),
-                description: "Ask the user a multiple-choice question (2-4 options) with an optional recommended answer. Args: question, options[], recommended?.".to_string(),
-                parameters: serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "question": {"type": "string"},
-                        "options": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "minItems": 2,
-                            "maxItems": 4
-                        },
-                        "recommended": {"type": "string"}
-                    },
-                    "required": ["question", "options"]
-                }),
-            });
-            let window = self.effective_context_window(&self.model) as usize;
-            let trigger_percent = self.config.config.compaction.trigger_percent as usize;
-            let estimate = estimate_tokens(&session.messages) as usize;
-            let auto_trigger = match self.autocompact(&session_id) {
-                Some(limit) => estimate >= limit as usize,
-                None => {
-                    self.config.config.compaction.auto
-                        && trigger_percent > 0
-                        && estimate * 100 >= window * trigger_percent
+        let allow_key = format!("hook:{}:{}", hook.plugin, hook.event.as_str());
+        let pending_approval = access
+            .with_engine(|engine| {
+                let auto = matches!(engine.permission(session_id), PermissionPreset::Blaze);
+                if !auto && !engine.is_allowed(session_id, &allow_key) {
+                    let request = ApprovalRequest {
+                        approval_id: uuid::Uuid::new_v4().to_string(),
+                        session_id: session_id.to_string(),
+                        tool: allow_key.clone(),
+                        risk: "execute".to_string(),
+                        summary: format!(
+                            "run plugin hook {} ({}) — {}",
+                            hook.plugin,
+                            hook.event.as_str(),
+                            hook.command
+                        ),
+                        diff: None,
+                    };
+                    Some((request, engine.approver.clone()))
+                } else {
+                    None
                 }
+            })
+            .await;
+        if let Some((request, approver)) = pending_approval {
+            let decision = tokio::select! {
+                decision = approver.approve(request) => decision,
+                _ = cancel.cancelled() => return Ok(()),
             };
-            if auto_trigger {
-                let info = self.compact_session_data(session, None).await?;
-                let _ = events.send(TurnEvent::ContextCompacted {
-                    summary: info.summary,
-                    tokens_before: info.tokens_before,
-                    tokens_after: info.tokens_after,
+            match decision {
+                ApprovalDecision::Deny => {
+                    let _ = events.send(TurnEvent::Hook {
+                        plugin: hook.plugin.clone(),
+                        event: hook.event.as_str().to_string(),
+                        ok: false,
+                        output: "denied by the user".to_string(),
+                    });
+                    continue;
+                }
+                ApprovalDecision::AllowSession => {
+                    access
+                        .with_engine_mut(|engine| {
+                            engine
+                                .allowlists
+                                .entry(session_id.to_string())
+                                .or_default()
+                                .insert(allow_key);
+                        })
+                        .await;
+                }
+                ApprovalDecision::AllowOnce => {}
+            }
+        }
+        let (ok, output) = run_hook_command_detached(&hook, cwd, cancel).await;
+        let _ = events.send(TurnEvent::Hook {
+            plugin: hook.plugin.clone(),
+            event: hook.event.as_str().to_string(),
+            ok,
+            output,
+        });
+    }
+    Ok(())
+}
+
+async fn run_goal_check_with_access(
+    access: &mut EngineAccess<'_>,
+    session_id: &str,
+    command: &str,
+    cwd: &Path,
+    cancel: &CancellationToken,
+) -> (bool, String) {
+    let auth = access
+        .with_engine(|engine| {
+            engine.prepare_authorization(
+                session_id,
+                "goal_check",
+                Risk::Execute,
+                command,
+                format!("goal check: {command}"),
+                None,
+            )
+        })
+        .await;
+    match auth {
+        Err(reason) => return (false, reason),
+        Ok(Some((request, approver))) => {
+            let decision = tokio::select! {
+                decision = approver.approve(request) => decision,
+                _ = cancel.cancelled() => return (false, "(cancelled)".to_string()),
+            };
+            if matches!(decision, ApprovalDecision::Deny) {
+                return (false, "Denied by the user.".to_string());
+            }
+        }
+        Ok(None) => {}
+    }
+    let hook = apatracode_config::plugins::PluginHook {
+        event: apatracode_config::plugins::HookEvent::BeforeTurn,
+        command: command.to_string(),
+        timeout_seconds: 120,
+        plugin: "goal".to_string(),
+    };
+    let (ok, output) = run_hook_command_detached(&hook, cwd, cancel).await;
+    (ok, output.chars().take(500).collect())
+}
+
+async fn run_hook_command_detached(
+    hook: &apatracode_config::plugins::PluginHook,
+    cwd: &Path,
+    cancel: &CancellationToken,
+) -> (bool, String) {
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = tokio::process::Command::new("cmd");
+        command.arg("/C").arg(&hook.command);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = tokio::process::Command::new("sh");
+        command.arg("-c").arg(&hook.command);
+        command
+    };
+    command
+        .current_dir(cwd)
+        .env_clear()
+        .env("APATRA_HOOK_EVENT", hook.event.as_str())
+        .env("APATRA_HOOK_PLUGIN", &hook.plugin)
+        .env("APATRA_WORKSPACE", cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    for (key, value) in std::env::vars() {
+        if !apatracode_tools::file_util::is_sensitive_env_name(&key) {
+            command.env(key, value);
+        }
+    }
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return (false, format!("could not start hook: {error}")),
+    };
+    let wait = child.wait_with_output();
+    let deadline = tokio::time::sleep(std::time::Duration::from_secs(
+        hook.timeout_seconds.clamp(1, 120),
+    ));
+    tokio::pin!(wait);
+    tokio::select! {
+        _ = cancel.cancelled() => (false, "hook cancelled".to_string()),
+        _ = deadline => (false, format!("hook timed out after {}s", hook.timeout_seconds)),
+        result = &mut wait => match result {
+            Ok(output) => {
+                let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if !stderr.trim().is_empty() {
+                    if !text.trim().is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&stderr);
+                }
+                let text: String = text.chars().take(4000).collect();
+                (output.status.success(), text.trim().to_string())
+            }
+            Err(error) => (false, format!("hook failed: {error}")),
+        },
+    }
+}
+
+async fn stream_attempt_with(
+    target: &AttemptTarget,
+    stall_ms: u64,
+    input: &AttemptInput<'_>,
+) -> AttemptResult {
+    let request = ProviderRequest {
+        model: target.model.clone(),
+        messages: input.messages.to_vec(),
+        tools: input.tools.to_vec(),
+        system: input.system.clone(),
+    };
+    let events = input.events;
+    let cancel = input.cancel;
+    let mut stream = target.provider.stream(request);
+    let stall_ms = stall_ms.max(1);
+    let mut result = AttemptResult::default();
+    loop {
+        let next = tokio::select! {
+            _ = cancel.cancelled() => {
+                result.cancelled = true;
+                break;
+            }
+            item = tokio::time::timeout(Duration::from_millis(stall_ms), stream.next()) => item,
+        };
+        match next {
+            Err(_) => {
+                result.error = Some(format!("provider stream stalled after {stall_ms} ms"));
+                break;
+            }
+            Ok(None) => break,
+            Ok(Some(Ok(ProviderEvent::ThinkingDelta(text)))) => {
+                let _ = events.send(TurnEvent::ThinkingDelta { text });
+            }
+            Ok(Some(Ok(ProviderEvent::TextDelta(text)))) => {
+                result.text.push_str(&text);
+                result.emitted_any = true;
+                let _ = events.send(TurnEvent::TextDelta { text });
+            }
+            Ok(Some(Ok(ProviderEvent::ToolCall {
+                id,
+                name,
+                arguments,
+            }))) => {
+                result.emitted_any = true;
+                let _ = events.send(TurnEvent::ToolCall {
+                    call_id: id.clone(),
+                    tool: name.clone(),
+                    arguments: arguments.clone(),
+                });
+                result.tool_calls.push(ToolCall {
+                    id,
+                    name,
+                    arguments,
                 });
             }
-            let candidates = self.candidate_targets(active_agent_name.as_deref());
-            let retry_cfg = self.config.config.retry.clone();
-            let max_retries = retry_cfg.max_retries.min(5) as usize;
-            let mut success: Option<(AttemptResult, AttemptTarget)> = None;
-            let mut cancelled_attempt: Option<AttemptResult> = None;
-            let mut context_error: Option<(String, Option<u32>)> = None;
-            let mut partial_failure = false;
+            Ok(Some(Ok(ProviderEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cached_tokens,
+            }))) => {
+                result.usage = Some((input_tokens, output_tokens, cached_tokens));
+            }
+            Ok(Some(Ok(ProviderEvent::Finished { .. }))) => break,
+            Ok(Some(Err(error))) => {
+                result.error = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    result
+}
 
-            'candidates: for (index, target) in candidates.iter().enumerate() {
-                let mut attempt_no = 0usize;
-                loop {
-                    attempt_no += 1;
-                    let started = Instant::now();
-                    let result = self
-                        .stream_attempt(
-                            target,
-                            &AttemptInput {
-                                messages: &session.messages,
-                                tools: &tools,
-                                events,
-                                cancel,
-                                system: &system_prompt,
-                            },
+async fn call_tool_with_access(
+    access: &mut EngineAccess<'_>,
+    call: &ToolCall,
+    ctx: &CallContext<'_>,
+    events: &UnboundedSender<TurnEvent>,
+    model_override: Option<&(String, Arc<dyn Provider>)>,
+) -> Result<Option<(bool, String, Option<TurnEvent>)>, EngineError> {
+    if call.name == "task" {
+        let task_plan = access
+            .with_engine(|engine| {
+                if !engine.config.config.subagents.enabled {
+                    return Err("subagents are disabled".to_string());
+                }
+                let task_spec = task_tool_spec();
+                if !engine.tool_allowed_by_agent(ctx.agent, &task_spec) {
+                    return Err("tool `task` is not allowed for this agent".to_string());
+                }
+                let parent_read_only = engine
+                    .agent_by_name(ctx.agent)
+                    .is_some_and(|agent| agent.read_only);
+                let allow_actions =
+                    engine.config.config.subagents.allow_action_tools && !parent_read_only;
+                if allow_actions && ctx.mode == Mode::Spark {
+                    return Err("action subagents are not available in spark mode".to_string());
+                }
+                Ok((
+                    allow_actions,
+                    engine.subagent_env(ctx.session_id, model_override),
+                    engine.subagent_cancels.clone(),
+                ))
+            })
+            .await;
+        let (allow_actions, subagent_env, subagent_cancels) = match task_plan {
+            Ok(plan) => plan,
+            Err(reason) => return Ok(Some((false, reason, None))),
+        };
+        let mut tasks: Vec<(String, Option<String>)> = Vec::new();
+        if let Some(items) = call.arguments["tasks"].as_array() {
+            for item in items {
+                if let Some(prompt) = item["prompt"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|prompt| !prompt.is_empty())
+                {
+                    tasks.push((
+                        prompt.to_string(),
+                        item["model"].as_str().map(str::to_string),
+                    ));
+                }
+            }
+        } else if let Some(prompt) = call.arguments["prompt"]
+            .as_str()
+            .map(str::trim)
+            .filter(|prompt| !prompt.is_empty())
+        {
+            tasks.push((prompt.to_string(), None));
+        }
+        if tasks.is_empty() || tasks.len() > 8 {
+            return Ok(Some((
+                false,
+                "task needs 1-8 prompts (`prompt` or `tasks[{prompt, model?}]`)".to_string(),
+                None,
+            )));
+        }
+        let cwd = ctx.cwd.to_path_buf();
+        let total = tasks.len() as u32;
+        let call_id = call.id.clone();
+        let mut tokens: Vec<(String, CancellationToken)> = Vec::new();
+        for index in 0..tasks.len() {
+            let token = ctx.cancel.child_token();
+            let key = format!("{call_id}:{index}");
+            subagent_cancels
+                .lock()
+                .await
+                .insert(key.clone(), token.clone());
+            tokens.push((key, token));
+        }
+        let subagent_session = ctx.session_id.to_string();
+        let subagent_agent = ctx.agent.map(str::to_string);
+        let futures: Vec<_> = tasks
+            .into_iter()
+            .enumerate()
+            .map(|(index, (prompt, model))| {
+                let events = events.clone();
+                let call_id = call_id.clone();
+                let token = tokens[index].1.clone();
+                let subagent_cwd = cwd.clone();
+                let subagent_session = subagent_session.clone();
+                let subagent_agent = subagent_agent.clone();
+                let env = subagent_env.clone();
+                let model_label = model
+                    .clone()
+                    .or_else(|| env.config.config.subagents.model.clone())
+                    .unwrap_or_else(|| env.model.clone());
+                async move {
+                    let _ = events.send(TurnEvent::Subagent {
+                        call_id: call_id.clone(),
+                        index: index as u32,
+                        total,
+                        model: model_label.clone(),
+                        status: "running".to_string(),
+                        detail: String::new(),
+                    });
+                    let result = env
+                        .run_subagent(
+                            &subagent_session,
+                            subagent_agent.as_deref(),
+                            prompt,
+                            model,
+                            allow_actions,
+                            &subagent_cwd,
+                            &token,
                         )
                         .await;
-                    let duration_ms = started.elapsed().as_millis() as u64;
-                    let action = if result.cancelled {
+                    let status = if token.is_cancelled() {
                         "cancelled"
-                    } else if result.error.is_none() {
-                        "request"
-                    } else {
+                    } else if result.starts_with("subagent error:") {
                         "error"
+                    } else if result == "(max subagent steps reached)" {
+                        "max-steps"
+                    } else {
+                        "done"
                     };
+                    let _ = events.send(TurnEvent::Subagent {
+                        call_id,
+                        index: index as u32,
+                        total,
+                        model: model_label,
+                        status: status.to_string(),
+                        detail: result.clone(),
+                    });
+                    result
+                }
+            })
+            .collect();
+        let results = tokio::select! {
+            _ = ctx.cancel.cancelled() => {
+                for (key, token) in &tokens {
+                    token.cancel();
+                    subagent_cancels.lock().await.remove(key);
+                }
+                access.with_engine(|engine| engine.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)).await?;
+                return Ok(None);
+            }
+            results = futures_util::future::join_all(futures) => results,
+        };
+        for (key, _) in &tokens {
+            subagent_cancels.lock().await.remove(key);
+        }
+        let combined = results
+            .into_iter()
+            .enumerate()
+            .map(|(index, result)| format!("Task {}:\n{result}", index + 1))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        return Ok(Some((true, combined, None)));
+    }
+    if call.name == "ask_user" {
+        let question = call.arguments["question"]
+            .as_str()
+            .map(str::trim)
+            .filter(|question| !question.is_empty())
+            .unwrap_or("Please choose:")
+            .to_string();
+        let options: Vec<String> = call.arguments["options"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let recommended = call.arguments["recommended"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| options.first().cloned());
+        let request = QuestionRequest {
+            question_id: uuid::Uuid::new_v4().to_string(),
+            session_id: ctx.session_id.to_string(),
+            question,
+            options,
+            recommended: recommended.clone(),
+        };
+        let (asker, timeout_secs) = access
+            .with_engine(|engine| {
+                (
+                    engine.asker.clone(),
+                    engine.config.config.ask_user_timeout_secs.max(1),
+                )
+            })
+            .await;
+        let answer = tokio::select! {
+            result = tokio::time::timeout(Duration::from_secs(timeout_secs), asker.ask(request)) => {
+                result.ok().flatten()
+            }
+            _ = ctx.cancel.cancelled() => {
+                access.with_engine(|engine| engine.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)).await?;
+                return Ok(None);
+            }
+        };
+        let answer = answer
+            .filter(|answer| !answer.trim().is_empty())
+            .or(recommended)
+            .unwrap_or_else(|| "(no answer)".to_string());
+        return Ok(Some((true, format!("User answered: {answer}"), None)));
+    }
+
+    let prepared = access
+        .with_engine(|engine| {
+            let Some(tool) = engine.tools.get(&call.name) else {
+                return Err(format!("unknown tool `{}`", call.name));
+            };
+            let spec = tool.spec();
+            if !engine.tool_allowed_by_agent(ctx.agent, &spec) {
+                return Err(format!("tool `{}` is not allowed for this agent", spec.id));
+            }
+            if ctx.mode == Mode::Spark && spec.risk == Risk::Write {
+                return Err(format!("`{}` is not available in spark mode", spec.id));
+            }
+            let resource = tool_resource(call);
+            let pending_approval = engine.prepare_authorization(
+                ctx.session_id,
+                spec.id,
+                spec.risk,
+                &resource,
+                tool.summary(&call.arguments),
+                tool.preview(&call.arguments, ctx.cwd),
+            )?;
+            Ok((tool, spec, pending_approval))
+        })
+        .await;
+    let (tool, spec, pending_approval) = match prepared {
+        Ok(ready) => ready,
+        Err(reason) => return Ok(Some((false, reason, None))),
+    };
+
+    if let Some((request, approver)) = pending_approval {
+        let decision = tokio::select! {
+            decision = approver.approve(request) => decision,
+            _ = ctx.cancel.cancelled() => {
+                access.with_engine(|engine| engine.end_turn(ctx.session_id, ctx.turn_id, TurnEnd::Cancelled, events)).await?;
+                return Ok(None);
+            }
+        };
+        match decision {
+            ApprovalDecision::Deny => {
+                return Ok(Some((false, "Denied by the user.".to_string(), None)));
+            }
+            ApprovalDecision::AllowSession => {
+                access
+                    .with_engine_mut(|engine| {
+                        engine
+                            .allowlists
+                            .entry(ctx.session_id.to_string())
+                            .or_default()
+                            .insert(spec.id.to_string());
+                    })
+                    .await;
+            }
+            ApprovalDecision::AllowOnce => {}
+        }
+    }
+
+    let preview_before_write = if spec.risk == Risk::Write {
+        tool.preview(&call.arguments, ctx.cwd)
+    } else {
+        None
+    };
+    let history_paths: Vec<String> = if spec.risk == Risk::Write {
+        if call.name == "apply_patch" {
+            call.arguments["patch"]
+                .as_str()
+                .and_then(|patch| apatracode_tools::patch::affected_paths(patch).ok())
+                .unwrap_or_default()
+        } else {
+            call.arguments["path"]
+                .as_str()
+                .map(|path| vec![path.to_string()])
+                .unwrap_or_default()
+        }
+    } else {
+        Vec::new()
+    };
+    let history_before: Vec<(String, Option<Vec<u8>>)> = history_paths
+        .iter()
+        .map(|path| {
+            let bytes = apatracode_tools::resolve_in_cwd(ctx.cwd, path)
+                .ok()
+                .and_then(|target| std::fs::read(target).ok());
+            (path.clone(), bytes)
+        })
+        .collect();
+    let mut outcome = match tool.execute(call.arguments.clone(), ctx.cwd).await {
+        Ok(output) => (true, output.content),
+        Err(err) => (false, err.to_string()),
+    };
+    let data_dir = access
+        .with_engine(|engine| engine.config.data_dir())
+        .await;
+    if outcome.0
+        && let Some(data_dir) = &data_dir
+    {
+        let root = apatracode_tools::file_history::history_root(data_dir);
+        for (path, before) in &history_before {
+            let after = apatracode_tools::resolve_in_cwd(ctx.cwd, path)
+                .ok()
+                .and_then(|target| std::fs::read(target).ok());
+            let _ = apatracode_tools::file_history::record(
+                &root,
+                path,
+                before.as_deref(),
+                after.as_deref(),
+            );
+        }
+    }
+    // Persist long outputs and point the model at read_tool_output.
+    if outcome.0
+        && outcome.1.chars().count() > 4000
+        && let Some(data_dir) = &data_dir
+    {
+        let root = data_dir.join("tool-outputs");
+        if std::fs::create_dir_all(&root).is_ok() {
+            let safe: String = call
+                .id
+                .chars()
+                .map(|ch| {
+                    if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                        ch
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            if std::fs::write(root.join(format!("{safe}.txt")), &outcome.1).is_ok() {
+                let preview: String = outcome.1.chars().take(3000).collect();
+                outcome.1 = format!(
+                    "{preview}\n… output truncated ({} chars); call read_tool_output with call_id \"{}\" to page it",
+                    outcome.1.chars().count(),
+                    call.id
+                );
+            }
+        }
+    }
+    let change = if outcome.0 {
+        preview_before_write.and_then(|diff| {
+            let path = call.arguments["path"].as_str()?.to_string();
+            let (added, removed) = diff_counts(&diff);
+            Some(TurnEvent::FileChanged {
+                path,
+                diff,
+                added,
+                removed,
+            })
+        })
+    } else {
+        None
+    };
+    Ok(Some((outcome.0, outcome.1, change)))
+}
+
+async fn run_turn_with_access(
+    access: &mut EngineAccess<'_>,
+    session_id: &str,
+    prompt: String,
+    events: UnboundedSender<TurnEvent>,
+    cancel: CancellationToken,
+    model_override: Option<(String, Arc<dyn Provider>)>,
+) -> Result<(), EngineError> {
+    let _session_guard = access.lock_session(session_id).await;
+    let (cwd, mcp, workspace_key, workspace_names, servers) = access
+        .with_engine_mut(|engine| {
+            let cwd = engine
+                .sessions
+                .get(session_id)
+                .map(|session| session.cwd.clone())
+                .ok_or_else(|| EngineError::UnknownSession(session_id.to_string()))?;
+            engine
+                .config
+                .reload_workspace_config(&cwd)
+                .map_err(|error| EngineError::Config(error.to_string()))?;
+            let mut workspace_names = apatracode_config::workspace_mcp_servers(&cwd);
+            workspace_names.extend(apatracode_config::plugins::workspace_plugin_mcp_servers(
+                &engine.config.config,
+                engine.config.data_dir().as_deref(),
+                &cwd,
+            ));
+            workspace_names.sort();
+            workspace_names.dedup();
+            let workspace_key = cwd.to_string_lossy().to_string();
+            let mcp = engine.mcp.clone();
+            mcp.set_context(apatracode_mcp::secrets::SecretContext::new(
+                engine.config.credentials.clone(),
+                Some(cwd.clone()),
+                engine.config.data_dir(),
+            ));
+            let servers = engine.config.config.mcp.servers.clone();
+            Ok::<_, EngineError>((cwd, mcp, workspace_key, workspace_names, servers))
+        })
+        .await?;
+    mcp.sync_config(&servers, Some(&workspace_key), &workspace_names)
+        .await;
+
+    let session_id = session_id.to_string();
+    let turn_id = uuid::Uuid::new_v4().to_string();
+    let active_agent_name = access
+        .with_engine_mut(|engine| {
+            let session = engine
+                .sessions
+                .get(&session_id)
+                .ok_or_else(|| EngineError::UnknownSession(session_id.clone()))?;
+            let agent = session
+                .agent
+                .clone()
+                .or_else(|| engine.config.config.default_agent.clone());
+            let user = Message::user(prompt);
+            engine.append_message(&session_id, user)?;
+            Ok::<_, EngineError>(agent)
+        })
+        .await?;
+
+    if cancel.is_cancelled() {
+        return access
+            .with_engine(|engine| engine.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, &events))
+            .await;
+    }
+    run_plugin_hooks_with_access(access, &session_id, &cwd, "before_turn", &cancel, &events)
+        .await?;
+
+    let system_prompt = access
+        .with_engine(|engine| {
+            crate::context::build_system_prompt_for(
+                &cwd,
+                &engine.config.config,
+                active_agent_name.as_deref(),
+            )
+        })
+        .await;
+    let mut context_retries = 0u8;
+    let mut auto_continue_retries = 0u8;
+    let mut verification: Vec<VerificationEntry> = Vec::new();
+    let mut rounds_without_todo = 0u8;
+    let mut todo_reminded = false;
+    'steps: for _ in 0..MAX_STEPS {
+        if cancel.is_cancelled() {
+            return access
+                .with_engine(|engine| {
+                    engine.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, &events)
+                })
+                .await;
+        }
+
+        let (mode, tools, auto_trigger, candidates, retry_cfg, config_snapshot, active_model, messages_snapshot) =
+            access
+                .with_engine(|engine| {
+                    let mode = engine.mode(&session_id);
+                    let mut tools: Vec<ToolSchema> = engine
+                        .tools
+                        .specs()
+                        .into_iter()
+                        .filter(|spec| !(mode == Mode::Spark && spec.risk == Risk::Write))
+                        .filter(|spec| {
+                            engine.tool_allowed_by_agent(active_agent_name.as_deref(), spec)
+                        })
+                        .map(|spec| ToolSchema {
+                            name: spec.id.to_string(),
+                            description: spec.description.to_string(),
+                            parameters: spec.parameters,
+                        })
+                        .collect();
+                    let task_spec = task_tool_spec();
+                    let task_agent_blocked = engine
+                        .agent_by_name(active_agent_name.as_deref())
+                        .is_some_and(|agent| {
+                            agent.read_only && engine.config.config.subagents.allow_action_tools
+                        });
+                    if engine.config.config.subagents.enabled
+                        && !(mode == Mode::Spark
+                            && engine.config.config.subagents.allow_action_tools)
+                        && !task_agent_blocked
+                        && engine.tool_allowed_by_agent(active_agent_name.as_deref(), &task_spec)
+                    {
+                        tools.push(ToolSchema {
+                            name: "task".to_string(),
+                            description: "Run 1-8 parallel read-only subagents; each returns a concise result. Args: prompt or tasks[{prompt, model?}].".to_string(),
+                            parameters: serde_json::json!({
+                                "type": "object",
+                                "properties": {
+                                    "prompt": {"type": "string"},
+                                    "tasks": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "prompt": {"type": "string"},
+                                                "model": {"type": "string"}
+                                            },
+                                            "required": ["prompt"]
+                                        }
+                                    }
+                                }
+                            }),
+                        });
+                    }
+                    tools.push(ToolSchema {
+                        name: "ask_user".to_string(),
+                        description: "Ask the user a multiple-choice question (2-4 options) with an optional recommended answer. Args: question, options[], recommended?.".to_string(),
+                        parameters: serde_json::json!({
+                            "type": "object",
+                            "properties": {
+                                "question": {"type": "string"},
+                                "options": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "minItems": 2,
+                                    "maxItems": 4
+                                },
+                                "recommended": {"type": "string"}
+                            },
+                            "required": ["question", "options"]
+                        }),
+                    });
+                    let active_model = model_override
+                        .as_ref()
+                        .map(|(model, _)| model.clone())
+                        .unwrap_or_else(|| engine.model.clone());
+                    let window = engine.effective_context_window(&active_model) as usize;
+                    let trigger_percent = engine.config.config.compaction.trigger_percent as usize;
+                    let messages_snapshot = engine
+                        .sessions
+                        .get(&session_id)
+                        .map(|session| session.messages.clone())
+                        .unwrap_or_default();
+                    let estimate = estimate_tokens(&messages_snapshot) as usize;
+                    let auto_trigger = match engine.autocompact(&session_id) {
+                        Some(limit) => estimate >= limit as usize,
+                        None => {
+                            engine.config.config.compaction.auto
+                                && trigger_percent > 0
+                                && estimate * 100 >= window * trigger_percent
+                        }
+                    };
+                    let candidates = engine.candidate_targets(
+                        active_agent_name.as_deref(),
+                        model_override.as_ref(),
+                    );
+                    let retry_cfg = engine.config.config.retry.clone();
+                    let config_snapshot = engine.config.clone();
+                    (
+                        mode,
+                        tools,
+                        auto_trigger,
+                        candidates,
+                        retry_cfg,
+                        config_snapshot,
+                        active_model,
+                        messages_snapshot,
+                    )
+                })
+                .await;
+
+        let mut messages_snapshot = messages_snapshot;
+        if auto_trigger {
+            let info =
+                compact_with_access(access, &session_id, None, model_override.as_ref()).await?;
+            let _ = events.send(TurnEvent::ContextCompacted {
+                summary: info.summary,
+                tokens_before: info.tokens_before,
+                tokens_after: info.tokens_after,
+            });
+            messages_snapshot = access
+                .with_engine(|engine| {
+                    engine
+                        .sessions
+                        .get(&session_id)
+                        .map(|session| session.messages.clone())
+                        .unwrap_or_default()
+                })
+                .await;
+        }
+
+        let max_retries = retry_cfg.max_retries.min(5) as usize;
+        let stall_ms = retry_cfg.stream_stall_timeout_ms;
+        let mut success: Option<(AttemptResult, AttemptTarget)> = None;
+        let mut cancelled_attempt: Option<AttemptResult> = None;
+        let mut context_error: Option<(String, Option<u32>)> = None;
+        let mut partial_failure = false;
+
+        'candidates: for (index, target) in candidates.iter().enumerate() {
+            let mut attempt_no = 0usize;
+            loop {
+                attempt_no += 1;
+                let started = Instant::now();
+                let result = stream_attempt_with(
+                    target,
+                    stall_ms,
+                    &AttemptInput {
+                        messages: &messages_snapshot,
+                        tools: &tools,
+                        events: &events,
+                        cancel: &cancel,
+                        system: &system_prompt,
+                    },
+                )
+                .await;
+                let duration_ms = started.elapsed().as_millis() as u64;
+                let action = if result.cancelled {
+                    "cancelled"
+                } else if result.error.is_none() {
+                    "request"
+                } else {
+                    "error"
+                };
+                write_provider_log(
+                    &config_snapshot,
+                    ProviderLog {
+                        session_id: &session_id,
+                        turn_id: &turn_id,
+                        provider_id: &target.provider_id,
+                        model: &target.model,
+                        action,
+                        attempt: attempt_no,
+                        duration_ms,
+                        error: result.error.as_deref(),
+                        messages: &messages_snapshot,
+                        tools: &tools,
+                    },
+                );
+                if result.cancelled {
+                    cancelled_attempt = Some(result);
+                    break 'candidates;
+                }
+                if result.error.is_none() {
+                    success = Some((result, target.clone()));
+                    break 'candidates;
+                }
+                let error = result.error.clone().unwrap_or_default();
+                if result.emitted_any {
+                    // A partial streamed response is never retried or replayed.
+                    partial_failure = true;
+                    break 'candidates;
+                }
+                let kind = apatracode_providers::fallback::classify_text(&error);
+                if kind == apatracode_providers::fallback::FailureKind::ContextTooLong {
+                    let limit = apatracode_providers::fallback::parse_context_limit(&error);
+                    context_error = Some((error, limit));
+                    break 'candidates;
+                }
+                let retryable = apatracode_providers::fallback::is_retryable(kind);
+                if retryable && attempt_no <= max_retries {
                     write_provider_log(
-                        &self.config,
+                        &config_snapshot,
                         ProviderLog {
                             session_id: &session_id,
                             turn_id: &turn_id,
                             provider_id: &target.provider_id,
                             model: &target.model,
-                            action,
+                            action: "retry",
                             attempt: attempt_no,
                             duration_ms,
-                            error: result.error.as_deref(),
-                            messages: &session.messages,
+                            error: Some(&error),
+                            messages: &messages_snapshot,
                             tools: &tools,
                         },
                     );
-                    if result.cancelled {
-                        cancelled_attempt = Some(result);
-                        break 'candidates;
-                    }
-                    if result.error.is_none() {
-                        success = Some((result, target.clone()));
-                        break 'candidates;
-                    }
-                    let error = result.error.clone().unwrap_or_default();
-                    if result.emitted_any {
-                        // A partial streamed response is never retried or replayed.
-                        partial_failure = true;
-                        break 'candidates;
-                    }
-                    let kind = apatracode_providers::fallback::classify_text(&error);
-                    if kind == apatracode_providers::fallback::FailureKind::ContextTooLong {
-                        let limit = apatracode_providers::fallback::parse_context_limit(&error);
-                        context_error = Some((error, limit));
-                        break 'candidates;
-                    }
-                    let retryable = apatracode_providers::fallback::is_retryable(kind);
-                    if retryable && attempt_no <= max_retries {
-                        write_provider_log(
-                            &self.config,
-                            ProviderLog {
-                                session_id: &session_id,
-                                turn_id: &turn_id,
-                                provider_id: &target.provider_id,
-                                model: &target.model,
-                                action: "retry",
-                                attempt: attempt_no,
-                                duration_ms,
-                                error: Some(&error),
-                                messages: &session.messages,
-                                tools: &tools,
-                            },
-                        );
-                        let shift = attempt_no.saturating_sub(1).min(6) as u32;
-                        let delay = retry_cfg.base_delay_ms.saturating_mul(1u64 << shift);
-                        let sleep = tokio::time::sleep(Duration::from_millis(delay));
-                        tokio::select! {
-                            _ = cancel.cancelled() => {
-                                cancelled_attempt = Some(AttemptResult {
-                                    cancelled: true,
-                                    ..AttemptResult::default()
-                                });
-                                break 'candidates;
-                            }
-                            _ = sleep => {}
+                    let shift = attempt_no.saturating_sub(1).min(6) as u32;
+                    let delay = retry_cfg.base_delay_ms.saturating_mul(1u64 << shift);
+                    let sleep = tokio::time::sleep(Duration::from_millis(delay));
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            cancelled_attempt = Some(AttemptResult {
+                                cancelled: true,
+                                ..AttemptResult::default()
+                            });
+                            break 'candidates;
                         }
-                        continue;
+                        _ = sleep => {}
                     }
-                    if index + 1 < candidates.len() {
-                        let next = &candidates[index + 1];
-                        let from = format!("{}:{}", target.provider_id, target.model);
-                        let to = format!("{}:{}", next.provider_id, next.model);
-                        write_provider_log(
-                            &self.config,
-                            ProviderLog {
-                                session_id: &session_id,
-                                turn_id: &turn_id,
-                                provider_id: &target.provider_id,
-                                model: &target.model,
-                                action: "fallback",
-                                attempt: attempt_no,
-                                duration_ms,
-                                error: Some(&error),
-                                messages: &session.messages,
-                                tools: &tools,
-                            },
-                        );
-                        let _ = events.send(TurnEvent::ModelFallback {
-                            from,
-                            to,
-                            reason: error,
-                        });
-                        break;
-                    }
-                    break 'candidates;
+                    continue;
                 }
-            }
-
-            if let Some(result) = cancelled_attempt {
-                if !result.text.is_empty() {
-                    let partial = Message::assistant(result.text);
-                    session.messages.push(partial.clone());
-                    self.persist(&session_id, &partial)?;
-                }
-                return self.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, events);
-            }
-
-            if let Some((_error, limit)) = context_error
-                && context_retries < 2
-            {
-                context_retries += 1;
-                if let Some(limit) = limit {
-                    let model = self.model.clone();
-                    self.learn_context_limit(&model, limit);
-                }
-                let keep_override = limit.map(|limit| ((limit as usize) / 4).max(100));
-                let info = self.compact_session_data(session, keep_override).await?;
-                let _ = events.send(TurnEvent::ContextCompacted {
-                    summary: info.summary,
-                    tokens_before: info.tokens_before,
-                    tokens_after: info.tokens_after,
-                });
-                continue 'steps;
-            }
-
-            let Some((result, target)) = success else {
-                if !partial_failure
-                    && self.config.config.auto_continue.enabled
-                    && auto_continue_retries < self.config.config.auto_continue.max_retries.min(5)
-                {
-                    auto_continue_retries += 1;
-                    let message = Message::user("Continue from where you left off.");
-                    session.messages.push(message.clone());
-                    self.persist(&session_id, &message)?;
-                    continue 'steps;
-                }
-                return self.end_turn(&session_id, &turn_id, TurnEnd::Error, events);
-            };
-            let assistant_text = result.text;
-            let tool_calls = result.tool_calls;
-            let estimated_input = estimate_request_tokens(&session.messages, &tools);
-            let estimated_output = (assistant_text.chars().count() / 4).max(1) as u32;
-            let (input_tokens, output_tokens, cached_tokens) = match result.usage {
-                Some((input, output, cached)) => (input, output, cached),
-                None => (estimated_input, estimated_output, 0),
-            };
-            let cost = calculate_cost(
-                &self.config.config,
-                &target.model,
-                input_tokens,
-                output_tokens,
-            );
-            let usage = self.usage.entry(session_id.clone()).or_default();
-            usage.input_tokens += input_tokens as u64;
-            usage.output_tokens += output_tokens as u64;
-            usage.cached_tokens += cached_tokens as u64;
-            if let Some(cost) = cost {
-                usage.cost_usd += cost;
-            }
-            let _ = events.send(TurnEvent::Usage {
-                input_tokens,
-                output_tokens,
-                cached_tokens,
-                cost,
-            });
-
-            if tool_calls.is_empty() {
-                if !assistant_text.is_empty() {
-                    let reply = Message::assistant(assistant_text);
-                    session.messages.push(reply.clone());
-                    self.persist(&session_id, &reply)?;
-                }
-                if let Some(goal) = self.goals.get(&session_id).cloned()
-                    && goal.active
-                {
-                    let used = self
-                        .usage
-                        .get(&session_id)
-                        .map(|usage| usage.input_tokens + usage.output_tokens)
-                        .unwrap_or(0);
-                    let budget_exceeded = goal
-                        .max_budget_tokens
-                        .is_some_and(|budget| used >= budget as u64);
-                    if budget_exceeded {
-                        self.goals.remove(&session_id);
-                        let _ = events.send(TurnEvent::GoalStatus {
-                            active: false,
-                            turns: goal.turns,
-                            max_turns: goal.max_turns,
-                            message: "goal stopped at token budget".into(),
-                        });
-                    } else {
-                        let (ok, detail) = self
-                            .run_goal_check(&session_id, &goal.check_command, &session.cwd, cancel)
-                            .await;
-                        let turns = goal.turns + 1;
-                        if ok {
-                            self.goals.remove(&session_id);
-                            let _ = events.send(TurnEvent::GoalStatus {
-                                active: false,
-                                turns,
-                                max_turns: goal.max_turns,
-                                message: "goal check passed".into(),
-                            });
-                        } else if turns >= goal.max_turns {
-                            self.goals.remove(&session_id);
-                            let _ = events.send(TurnEvent::GoalStatus {
-                                active: false,
-                                turns,
-                                max_turns: goal.max_turns,
-                                message: format!("goal stopped at max turns: {detail}"),
-                            });
-                        } else {
-                            if let Some(state) = self.goals.get_mut(&session_id) {
-                                state.turns = turns;
-                            }
-                            let _ = events.send(TurnEvent::GoalStatus {
-                                active: true,
-                                turns,
-                                max_turns: goal.max_turns,
-                                message: format!("goal check failed: {detail}"),
-                            });
-                            let message = Message::user(format!(
-                                "Goal check failed: {detail}\nContinue improving toward the goal: {}",
-                                goal.goal
-                            ));
-                            session.messages.push(message.clone());
-                            self.persist(&session_id, &message)?;
-                            continue 'steps;
-                        }
-                    }
-                }
-                if !session.queue.is_empty() {
-                    let next = self.pop_queued(session)?;
-                    let message = Message::user(next.content);
-                    session.messages.push(message.clone());
-                    self.persist(&session_id, &message)?;
-                    continue 'steps;
-                }
-                if !verification.is_empty() {
-                    let _ = events.send(TurnEvent::Verification {
-                        commands: verification.clone(),
+                if index + 1 < candidates.len() {
+                    let next = &candidates[index + 1];
+                    let from = format!("{}:{}", target.provider_id, target.model);
+                    let to = format!("{}:{}", next.provider_id, next.model);
+                    write_provider_log(
+                        &config_snapshot,
+                        ProviderLog {
+                            session_id: &session_id,
+                            turn_id: &turn_id,
+                            provider_id: &target.provider_id,
+                            model: &target.model,
+                            action: "fallback",
+                            attempt: attempt_no,
+                            duration_ms,
+                            error: Some(&error),
+                            messages: &messages_snapshot,
+                            tools: &tools,
+                        },
+                    );
+                    let _ = events.send(TurnEvent::ModelFallback {
+                        from,
+                        to,
+                        reason: error,
                     });
+                    break;
                 }
-                let hook_cwd = session.cwd.clone();
-                self.run_plugin_hooks(&session_id, &hook_cwd, "after_turn", cancel, events)
-                    .await?;
-                return self.end_turn(&session_id, &turn_id, TurnEnd::Completed, events);
-            }
-
-            let assistant = Message::assistant_tool_calls(tool_calls.clone(), assistant_text);
-            session.messages.push(assistant.clone());
-            self.persist(&session_id, &assistant)?;
-
-            for call in &tool_calls {
-                let ctx = CallContext {
-                    session_id: &session_id,
-                    cwd: &session.cwd,
-                    mode,
-                    cancel,
-                    turn_id: &turn_id,
-                    agent: active_agent_name.as_deref(),
-                };
-                let outcome = self.call_tool(call, &ctx, events).await?;
-                let Some((ok, content, change)) = outcome else {
-                    return Ok(());
-                };
-                if call.name == "run_command" {
-                    let command = call.arguments["command"].as_str().unwrap_or("").to_string();
-                    verification.push(VerificationEntry { command, ok });
-                } else if ok
-                    && matches!(
-                        call.name.as_str(),
-                        "write_file" | "edit_file" | "apply_patch" | "move_file" | "delete_file"
-                    )
-                {
-                    verification.clear();
-                }
-                let mut content = content;
-                if call.name == "todo_write" {
-                    rounds_without_todo = 0;
-                    todo_reminded = false;
-                } else {
-                    rounds_without_todo = rounds_without_todo.saturating_add(1);
-                    if rounds_without_todo >= 3
-                        && !todo_reminded
-                        && !apatracode_tools::todo::snapshot(ctx.cwd).is_empty()
-                    {
-                        content.push_str(
-                            "\n\n[todo reminder: update the task list with todo_write when steps finish]",
-                        );
-                        todo_reminded = true;
-                    }
-                }
-                let _ = events.send(TurnEvent::ToolResult {
-                    call_id: call.id.clone(),
-                    ok,
-                    content: content.clone(),
-                });
-                let result = Message::tool(call.id.clone(), content);
-                session.messages.push(result.clone());
-                self.persist(&session_id, &result)?;
-                if let Some(change) = change {
-                    let _ = events.send(change);
-                }
-            }
-            if self.config.config.steering == SteeringMode::Steer && !session.queue.is_empty() {
-                let next = self.pop_queued(session)?;
-                let message = Message::user(next.content);
-                session.messages.push(message.clone());
-                self.persist(&session_id, &message)?;
+                break 'candidates;
             }
         }
 
-        self.end_turn(&session_id, &turn_id, TurnEnd::Error, events)
+        if let Some(result) = cancelled_attempt {
+            access
+                .with_engine_mut(|engine| {
+                    if !result.text.is_empty() {
+                        engine.append_message(&session_id, Message::assistant(result.text))?;
+                    }
+                    engine.end_turn(&session_id, &turn_id, TurnEnd::Cancelled, &events)
+                })
+                .await?;
+            return Ok(());
+        }
+
+        if let Some((_error, limit)) = context_error
+            && context_retries < 2
+        {
+            context_retries += 1;
+            if let Some(limit) = limit {
+                access
+                    .with_engine_mut(|engine| engine.learn_context_limit(&active_model, limit))
+                    .await;
+            }
+            let keep_override = limit.map(|limit| ((limit as usize) / 4).max(100));
+            let info =
+                compact_with_access(access, &session_id, keep_override, model_override.as_ref())
+                    .await?;
+            let _ = events.send(TurnEvent::ContextCompacted {
+                summary: info.summary,
+                tokens_before: info.tokens_before,
+                tokens_after: info.tokens_after,
+            });
+            continue 'steps;
+        }
+
+        let Some((result, target)) = success else {
+            let should_continue = access
+                .with_engine(|engine| {
+                    !partial_failure
+                        && engine.config.config.auto_continue.enabled
+                        && auto_continue_retries
+                            < engine.config.config.auto_continue.max_retries.min(5)
+                })
+                .await;
+            if should_continue {
+                auto_continue_retries += 1;
+                access
+                    .with_engine_mut(|engine| {
+                        engine.append_message(
+                            &session_id,
+                            Message::user("Continue from where you left off."),
+                        )
+                    })
+                    .await?;
+                continue 'steps;
+            }
+            return access
+                .with_engine(|engine| engine.end_turn(&session_id, &turn_id, TurnEnd::Error, &events))
+                .await;
+        };
+
+        let assistant_text = result.text;
+        let tool_calls = result.tool_calls;
+        let estimated_input = estimate_request_tokens(&messages_snapshot, &tools);
+        let estimated_output = (assistant_text.chars().count() / 4).max(1) as u32;
+        let (input_tokens, output_tokens, cached_tokens) = match result.usage {
+            Some((input, output, cached)) => (input, output, cached),
+            None => (estimated_input, estimated_output, 0),
+        };
+        let (cost, goal_and_used) = access
+            .with_engine_mut(|engine| {
+                let cost = calculate_cost(
+                    &engine.config.config,
+                    &target.model,
+                    input_tokens,
+                    output_tokens,
+                );
+                let usage = engine.usage.entry(session_id.clone()).or_default();
+                usage.input_tokens += input_tokens as u64;
+                usage.output_tokens += output_tokens as u64;
+                usage.cached_tokens += cached_tokens as u64;
+                if let Some(cost) = cost {
+                    usage.cost_usd += cost;
+                }
+                let used = usage.input_tokens + usage.output_tokens;
+                let goal = engine.goals.get(&session_id).cloned();
+                (cost, (goal, used))
+            })
+            .await;
+        let _ = events.send(TurnEvent::Usage {
+            input_tokens,
+            output_tokens,
+            cached_tokens,
+            cost,
+        });
+
+        if tool_calls.is_empty() {
+            if !assistant_text.is_empty() {
+                access
+                    .with_engine_mut(|engine| {
+                        engine.append_message(&session_id, Message::assistant(assistant_text))
+                    })
+                    .await?;
+            }
+            if let (Some(goal), used) = goal_and_used
+                && goal.active
+            {
+                let budget_exceeded = goal
+                    .max_budget_tokens
+                    .is_some_and(|budget| used >= budget as u64);
+                if budget_exceeded {
+                    access
+                        .with_engine_mut(|engine| {
+                            engine.goals.remove(&session_id);
+                        })
+                        .await;
+                    let _ = events.send(TurnEvent::GoalStatus {
+                        active: false,
+                        turns: goal.turns,
+                        max_turns: goal.max_turns,
+                        message: "goal stopped at token budget".into(),
+                    });
+                } else {
+                    let (ok, detail) = run_goal_check_with_access(
+                        access,
+                        &session_id,
+                        &goal.check_command,
+                        &cwd,
+                        &cancel,
+                    )
+                    .await;
+                    let turns = goal.turns + 1;
+                    if ok {
+                        access
+                            .with_engine_mut(|engine| {
+                                engine.goals.remove(&session_id);
+                            })
+                            .await;
+                        let _ = events.send(TurnEvent::GoalStatus {
+                            active: false,
+                            turns,
+                            max_turns: goal.max_turns,
+                            message: "goal check passed".into(),
+                        });
+                    } else if turns >= goal.max_turns {
+                        access
+                            .with_engine_mut(|engine| {
+                                engine.goals.remove(&session_id);
+                            })
+                            .await;
+                        let _ = events.send(TurnEvent::GoalStatus {
+                            active: false,
+                            turns,
+                            max_turns: goal.max_turns,
+                            message: format!("goal stopped at max turns: {detail}"),
+                        });
+                    } else {
+                        access
+                            .with_engine_mut(|engine| {
+                                if let Some(state) = engine.goals.get_mut(&session_id) {
+                                    state.turns = turns;
+                                }
+                                let message = Message::user(format!(
+                                    "Goal check failed: {detail}\nContinue improving toward the goal: {}",
+                                    goal.goal
+                                ));
+                                engine.append_message(&session_id, message)
+                            })
+                            .await?;
+                        let _ = events.send(TurnEvent::GoalStatus {
+                            active: true,
+                            turns,
+                            max_turns: goal.max_turns,
+                            message: format!("goal check failed: {detail}"),
+                        });
+                        continue 'steps;
+                    }
+                }
+            }
+            let queued = access
+                .with_engine_mut(|engine| engine.pop_queued_for(&session_id))
+                .await?;
+            if let Some(next) = queued {
+                access
+                    .with_engine_mut(|engine| {
+                        engine.append_message(&session_id, Message::user(next.content))
+                    })
+                    .await?;
+                continue 'steps;
+            }
+            if !verification.is_empty() {
+                let _ = events.send(TurnEvent::Verification {
+                    commands: verification.clone(),
+                });
+            }
+            run_plugin_hooks_with_access(access, &session_id, &cwd, "after_turn", &cancel, &events)
+                .await?;
+            return access
+                .with_engine(|engine| {
+                    engine.end_turn(&session_id, &turn_id, TurnEnd::Completed, &events)
+                })
+                .await;
+        }
+
+        let assistant = Message::assistant_tool_calls(tool_calls.clone(), assistant_text);
+        access
+            .with_engine_mut(|engine| engine.append_message(&session_id, assistant))
+            .await?;
+
+        for call in &tool_calls {
+            let ctx = CallContext {
+                session_id: &session_id,
+                cwd: &cwd,
+                mode,
+                cancel: &cancel,
+                turn_id: &turn_id,
+                agent: active_agent_name.as_deref(),
+            };
+            let outcome = call_tool_with_access(
+                access,
+                call,
+                &ctx,
+                &events,
+                model_override.as_ref(),
+            )
+            .await?;
+            let Some((ok, content, change)) = outcome else {
+                return Ok(());
+            };
+            if call.name == "run_command" {
+                let command = call.arguments["command"].as_str().unwrap_or("").to_string();
+                verification.push(VerificationEntry { command, ok });
+            } else if ok
+                && matches!(
+                    call.name.as_str(),
+                    "write_file" | "edit_file" | "apply_patch" | "move_file" | "delete_file"
+                )
+            {
+                verification.clear();
+            }
+            let mut content = content;
+            if call.name == "todo_write" {
+                rounds_without_todo = 0;
+                todo_reminded = false;
+            } else {
+                rounds_without_todo = rounds_without_todo.saturating_add(1);
+                if rounds_without_todo >= 3
+                    && !todo_reminded
+                    && !apatracode_tools::todo::snapshot(ctx.cwd).is_empty()
+                {
+                    content.push_str(
+                        "\n\n[todo reminder: update the task list with todo_write when steps finish]",
+                    );
+                    todo_reminded = true;
+                }
+            }
+            let _ = events.send(TurnEvent::ToolResult {
+                call_id: call.id.clone(),
+                ok,
+                content: content.clone(),
+            });
+            access
+                .with_engine_mut(|engine| {
+                    engine.append_message(&session_id, Message::tool(call.id.clone(), content))
+                })
+                .await?;
+            if let Some(change) = change {
+                let _ = events.send(change);
+            }
+        }
+        let steered = access
+            .with_engine_mut(|engine| {
+                if engine.config.config.steering == SteeringMode::Steer {
+                    engine.pop_queued_for(&session_id)
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
+        if let Some(next) = steered {
+            access
+                .with_engine_mut(|engine| {
+                    engine.append_message(&session_id, Message::user(next.content))
+                })
+                .await?;
+        }
     }
+
+    access
+        .with_engine(|engine| engine.end_turn(&session_id, &turn_id, TurnEnd::Error, &events))
+        .await
 }
 
 fn diff_counts(diff: &str) -> (u32, u32) {

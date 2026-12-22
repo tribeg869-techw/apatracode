@@ -130,7 +130,7 @@ where
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|duration| (duration.as_secs() / 60) as i64)
                         .unwrap_or(0);
-                    let _ = engine.lock().await.run_due_automations(now).await;
+                    let _ = crate::engine::run_due_automations_shared(&engine, now, None).await;
                 });
                 continue;
             }
@@ -693,10 +693,8 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                     }
                 });
 
-                {
-                    let mut guard = engine.lock().await;
-                    let _ = guard.run_turn(&session_id, prompt, tx, token).await;
-                }
+                let _ = crate::engine::run_turn_shared(&engine, &session_id, prompt, tx, token)
+                    .await;
                 let _ = forward.await;
                 cancels.lock().await.remove(&turn_id_for_task);
             });
@@ -718,11 +716,18 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
             } else {
                 arguments
             };
-            let result = engine
+            let prepared = engine
                 .lock()
                 .await
-                .call_read_tool(&session_id, &tool, arguments)
-                .await;
+                .prepare_read_tool(&session_id, &tool);
+            let result = match prepared {
+                Ok(Ok((tool, cwd))) => match tool.execute(arguments, &cwd).await {
+                    Ok(output) => Ok(Ok(output.content)),
+                    Err(err) => Ok(Err(err.to_string())),
+                },
+                Ok(Err(error)) => Ok(Err(error)),
+                Err(error) => Err(error),
+            };
             match result {
                 Ok(Ok(content)) => {
                     write_line(
@@ -787,7 +792,7 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 )
                 .await;
             };
-            let result = engine.lock().await.compact(&session_id).await;
+            let result = crate::engine::compact_shared(engine, &session_id).await;
             match result {
                 Ok(info) => {
                     write_line(
@@ -1797,11 +1802,8 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                         .unwrap_or(0)
                 });
             let metered = request.params["metered"].as_bool();
-            let mut guard = engine.lock().await;
-            let result = match metered {
-                Some(metered) => guard.run_due_automations_with(now_minute, metered).await,
-                None => guard.run_due_automations(now_minute).await,
-            };
+            let result =
+                crate::engine::run_due_automations_shared(engine, now_minute, metered).await;
             match result {
                 Ok(ran) => {
                     write_line(writer, &Response::ok(id, json!({ "ran": ran }))).await?;
@@ -2824,11 +2826,14 @@ async fn handle_engine_request<W: AsyncWrite + Unpin + Send + 'static>(
                 )
                 .await;
             };
-            match engine
-                .lock()
-                .await
-                .run_plugin_command(&session_id, Path::new(&cwd), &name, &arguments)
-                .await
+            match crate::engine::run_plugin_command_shared(
+                engine,
+                &session_id,
+                Path::new(&cwd),
+                &name,
+                &arguments,
+            )
+            .await
             {
                 Ok((ok, output)) => {
                     write_line(
