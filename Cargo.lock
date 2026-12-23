@@ -221,6 +221,7 @@ dependencies = [
  "apatracode-client",
  "apatracode-config",
  "apatracode-core",
+ "apatracode-desktop-state",
  "apatracode-i18n",
  "apatracode-protocol",
  "crossterm 0.28.1",

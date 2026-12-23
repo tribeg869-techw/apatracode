@@ -28,4 +28,5 @@ tachyonfx = { version = "0.25", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "io-std", "sync", "time", "fs", "net"] }
 
 [dev-dependencies]
+apatracode-desktop-state = { path = "../../crates/desktop-state" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
