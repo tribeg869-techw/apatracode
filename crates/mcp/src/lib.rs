@@ -656,6 +656,23 @@ Content-Length: {}
         statuses
     }
 
+    /// Server-provided instructions from connected clients, sorted by server name.
+    pub fn instructions(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .servers()
+            .iter()
+            .filter_map(|(name, server)| {
+                let instructions = server._client.as_ref()?.instructions()?.trim();
+                if instructions.is_empty() {
+                    return None;
+                }
+                Some((name.clone(), instructions.to_string()))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     /// UI-owned server; user action implies approval.
     pub async fn set_server(&self, name: &str, config: McpServerConfig) {
         self.set_server_internal(name, config, "ui", None, true)

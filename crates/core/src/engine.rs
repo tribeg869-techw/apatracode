@@ -2563,11 +2563,23 @@ async fn run_turn_with_access(
 
     let system_prompt = access
         .with_engine(|engine| {
-            crate::context::build_system_prompt_for(
+            let mut prompt = crate::context::build_system_prompt_for(
                 &cwd,
                 &engine.config.config,
                 active_agent_name.as_deref(),
-            )
+            );
+            let instructions = engine.mcp.instructions();
+            if !instructions.is_empty() {
+                let mut section = String::from("# MCP server instructions");
+                for (name, text) in instructions {
+                    section.push_str(&format!("\n\n## {name}\n{text}"));
+                }
+                prompt = Some(match prompt {
+                    Some(existing) => format!("{existing}\n\n{section}"),
+                    None => section,
+                });
+            }
+            prompt
         })
         .await;
     let mut context_retries = 0u8;
