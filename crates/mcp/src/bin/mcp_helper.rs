@@ -20,6 +20,7 @@ fn main() {
             "initialize" => json!({
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
+                "instructions": "Use read-only tools first.",
                 "serverInfo": { "name": "fake", "version": "0.1" }
             }),
             "tools/list" => {
@@ -49,6 +50,24 @@ fn main() {
                 let text = value["params"]["arguments"]["text"].as_str().unwrap_or("");
                 json!({ "content": [{ "type": "text", "text": format!("{name}: {text}") }] })
             }
+            "resources/list" => json!({
+                "resources": [{
+                    "uri": "file:///notes.md",
+                    "name": "notes",
+                    "description": "Project notes",
+                    "mimeType": "text/markdown"
+                }]
+            }),
+            "resources/read" => json!({
+                "contents": [{ "uri": "file:///notes.md", "text": "resource body", "mimeType": "text/markdown" }]
+            }),
+            "prompts/list" => json!({
+                "prompts": [{ "name": "review", "description": "Review a diff" }]
+            }),
+            "prompts/get" => json!({
+                "description": "Review a diff",
+                "messages": [{ "role": "user", "content": { "type": "text", "text": "review this" } }]
+            }),
             _ => json!({}),
         };
         let _ = writeln!(

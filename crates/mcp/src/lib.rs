@@ -79,10 +79,27 @@ impl Transport {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpResourceInfo {
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpPromptInfo {
+    pub name: String,
+    pub description: String,
+}
+
 pub struct McpClient {
     pub name: String,
     transport: AsyncMutex<Transport>,
     tools: Vec<McpToolInfo>,
+    resources: Vec<McpResourceInfo>,
+    prompts: Vec<McpPromptInfo>,
+    instructions: Option<String>,
 }
 
 impl McpClient {
@@ -125,7 +142,7 @@ impl McpClient {
                 }
             }
         };
-        transport
+        let initialize = transport
             .request(
                 "initialize",
                 json!({
@@ -135,6 +152,7 @@ impl McpClient {
                 }),
             )
             .await?;
+        let instructions = initialize["instructions"].as_str().map(str::to_string);
         transport
             .notify("notifications/initialized", json!({}))
             .await?;
@@ -172,15 +190,97 @@ impl McpClient {
                 break;
             }
         }
+        let mut resources = Vec::new();
+        if let Ok(list) = transport.request("resources/list", json!({})).await {
+            if let Some(items) = list["resources"].as_array() {
+                for item in items {
+                    let Some(uri) = item["uri"].as_str() else {
+                        continue;
+                    };
+                    resources.push(McpResourceInfo {
+                        uri: uri.to_string(),
+                        name: item["name"].as_str().unwrap_or(uri).to_string(),
+                        description: item["description"].as_str().unwrap_or("").to_string(),
+                        mime_type: item["mimeType"].as_str().map(str::to_string),
+                    });
+                }
+            }
+        }
+        let mut prompts = Vec::new();
+        if let Ok(list) = transport.request("prompts/list", json!({})).await {
+            if let Some(items) = list["prompts"].as_array() {
+                for item in items {
+                    let Some(prompt_name) = item["name"].as_str() else {
+                        continue;
+                    };
+                    prompts.push(McpPromptInfo {
+                        name: prompt_name.to_string(),
+                        description: item["description"].as_str().unwrap_or("").to_string(),
+                    });
+                }
+            }
+        }
         Ok(Self {
             name: name.to_string(),
             transport: AsyncMutex::new(transport),
             tools,
+            resources,
+            prompts,
+            instructions,
         })
     }
 
     pub fn tools(&self) -> &[McpToolInfo] {
         &self.tools
+    }
+
+    pub fn resources(&self) -> &[McpResourceInfo] {
+        &self.resources
+    }
+
+    pub fn prompts(&self) -> &[McpPromptInfo] {
+        &self.prompts
+    }
+
+    pub fn instructions(&self) -> Option<&str> {
+        self.instructions.as_deref()
+    }
+
+    pub async fn read_resource(&self, uri: &str) -> Result<String, McpError> {
+        let result = self
+            .transport
+            .lock()
+            .await
+            .request("resources/read", json!({ "uri": uri }))
+            .await?;
+        let mut out = String::new();
+        if let Some(contents) = result["contents"].as_array() {
+            for item in contents {
+                if let Some(text) = item["text"].as_str() {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(text);
+                }
+            }
+        }
+        if out.is_empty() {
+            return Err(McpError::Tool(format!(
+                "no text content for resource `{uri}`"
+            )));
+        }
+        Ok(out)
+    }
+
+    pub async fn get_prompt(&self, name: &str, arguments: Value) -> Result<Value, McpError> {
+        self.transport
+            .lock()
+            .await
+            .request(
+                "prompts/get",
+                json!({ "name": name, "arguments": arguments }),
+            )
+            .await
     }
 
     pub async fn call(&self, name: &str, arguments: Value) -> Result<String, McpError> {

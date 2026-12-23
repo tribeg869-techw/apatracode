@@ -33,6 +33,17 @@ async fn stdio_connects_lists_tools_and_calls_one() {
         .await
         .expect("call");
     assert_eq!(reply, "echo: hi");
+    assert_eq!(client.instructions(), Some("Use read-only tools first."));
+    assert_eq!(client.resources().len(), 1);
+    assert_eq!(client.resources()[0].uri, "file:///notes.md");
+    assert_eq!(client.prompts().len(), 1);
+    assert_eq!(client.prompts()[0].name, "review");
+    assert_eq!(
+        client.read_resource("file:///notes.md").await.unwrap(),
+        "resource body"
+    );
+    let prompt = client.get_prompt("review", json!({})).await.unwrap();
+    assert!(prompt["messages"].is_array());
 }
 
 #[tokio::test]
