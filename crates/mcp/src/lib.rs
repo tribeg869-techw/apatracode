@@ -191,33 +191,33 @@ impl McpClient {
             }
         }
         let mut resources = Vec::new();
-        if let Ok(list) = transport.request("resources/list", json!({})).await {
-            if let Some(items) = list["resources"].as_array() {
-                for item in items {
-                    let Some(uri) = item["uri"].as_str() else {
-                        continue;
-                    };
-                    resources.push(McpResourceInfo {
-                        uri: uri.to_string(),
-                        name: item["name"].as_str().unwrap_or(uri).to_string(),
-                        description: item["description"].as_str().unwrap_or("").to_string(),
-                        mime_type: item["mimeType"].as_str().map(str::to_string),
-                    });
-                }
+        if let Ok(list) = transport.request("resources/list", json!({})).await
+            && let Some(items) = list["resources"].as_array()
+        {
+            for item in items {
+                let Some(uri) = item["uri"].as_str() else {
+                    continue;
+                };
+                resources.push(McpResourceInfo {
+                    uri: uri.to_string(),
+                    name: item["name"].as_str().unwrap_or(uri).to_string(),
+                    description: item["description"].as_str().unwrap_or("").to_string(),
+                    mime_type: item["mimeType"].as_str().map(str::to_string),
+                });
             }
         }
         let mut prompts = Vec::new();
-        if let Ok(list) = transport.request("prompts/list", json!({})).await {
-            if let Some(items) = list["prompts"].as_array() {
-                for item in items {
-                    let Some(prompt_name) = item["name"].as_str() else {
-                        continue;
-                    };
-                    prompts.push(McpPromptInfo {
-                        name: prompt_name.to_string(),
-                        description: item["description"].as_str().unwrap_or("").to_string(),
-                    });
-                }
+        if let Ok(list) = transport.request("prompts/list", json!({})).await
+            && let Some(items) = list["prompts"].as_array()
+        {
+            for item in items {
+                let Some(prompt_name) = item["name"].as_str() else {
+                    continue;
+                };
+                prompts.push(McpPromptInfo {
+                    name: prompt_name.to_string(),
+                    description: item["description"].as_str().unwrap_or("").to_string(),
+                });
             }
         }
         Ok(Self {
