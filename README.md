@@ -629,6 +629,14 @@ the desktop app `apatra-desktop`: Windows NSIS installer + portable zip, Linux
 `.deb`/`.AppImage`/`.tar.zst`, and `SHA256SUMS`. Releases are desktop-only; the terminal UI
 `apatra` is built from source. Phase 8 (plugins/LSP) is also complete.
 
+Post-M6 OpenCode-inspired work (local plan in `docs/superpowers/plans/2026-12-22-opencode-steal-list.md`):
+**Wave 1 complete except E1** (desktop headless snap/tree/script harness, deferred to Wave 2).
+**Wave 2 partially complete:** provider policy (`providerPolicy`), prompt-cache pricing, gateway
+discovery tests, replay provider cassettes, MCP resources/prompts + server instructions in the
+prompt, `apatra plugin check`, `before_tool`/`after_tool` hooks, protocol newtype IDs, TUI/desktop
+parity test, guardrails (`scripts/guardrails.sh`, optional `.githooks/pre-push`) and `AGENTS.md`.
+Remaining Wave 2 items are tracked in the plan status header.
+
 ## License
 
 MIT, except `assets/logo.png` and the fonts (OFL, see `assets/fonts/OFL.txt`).
