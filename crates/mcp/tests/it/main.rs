@@ -134,7 +134,7 @@ async fn http_streamable_uses_session_header_and_parses_sse() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        for _ in 0..4 {
+        for _ in 0..8 {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
